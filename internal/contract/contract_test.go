@@ -140,6 +140,48 @@ func TestOpenAPIAndSchemaConcurrency(t *testing.T) {
 	wg.Wait()
 }
 
+func TestIssue1MultiPortActionAndAppSchemas(t *testing.T) {
+	actSchema := invPropResolveSchema(t, infer(reflect.TypeFor[v.Action]()))
+	validActions := []map[string]any{
+		{"type": "deploy", "name": "rgnix", "image": "rgnix:v2", "replicas": 2, "track": "green", "port": 8080},
+		{"type": "deploy", "name": "rgnix", "image": "rgnix:v2", "replicas": 2, "track": "green", "ports": []any{
+			map[string]any{"name": "http", "port": 80, "containerPort": 8080, "targetPortName": "http"},
+			map[string]any{"name": "https", "port": 443, "containerPort": 8443, "targetPortName": "https"},
+		}},
+		{"type": "service", "name": "rgnix-public", "track": "green", "port": 80, "targetPort": 8080},
+		{"type": "service", "name": "rgnix-public", "track": "green", "localTrafficMode": "preserveNodes", "ports": []any{
+			map[string]any{"name": "http", "port": 80, "containerPort": 8080},
+		}},
+		{"type": "endpoints", "name": "rgnix-public", "minReady": 2, "ports": []any{
+			map[string]any{"name": "http", "port": 80, "containerPort": 8080},
+		}},
+	}
+	for i, a := range validActions {
+		if err := actSchema.Validate(a); err != nil {
+			t.Errorf("valid action[%d] rejected by schema: %v", i, err)
+		}
+	}
+	invalidActions := []map[string]any{
+		{"type": "deploy", "name": "rgnix", "image": "rgnix:v2", "replicas": 2, "track": "green"},
+		{"type": "deploy", "name": "rgnix", "image": "rgnix:v2", "replicas": 2, "track": "green", "port": 8080, "ports": []any{map[string]any{"port": 80, "containerPort": 8080}}},
+		{"type": "service", "name": "rgnix-public", "track": "green"},
+		{"type": "service", "name": "rgnix-public", "track": "green", "port": 80, "ports": []any{map[string]any{"port": 80, "containerPort": 8080}}},
+		{"type": "service", "name": "rgnix-public", "track": "green", "targetPort": 8080, "ports": []any{map[string]any{"port": 80, "containerPort": 8080}}},
+		{"type": "service", "name": "rgnix-public", "track": "green", "localTrafficMode": "bogus", "ports": []any{map[string]any{"port": 80, "containerPort": 8080}}},
+	}
+	for i, a := range invalidActions {
+		if err := actSchema.Validate(a); err == nil {
+			t.Errorf("invalid action[%d] accepted by schema: %v", i, a)
+		}
+	}
+	// app_inspect output schema includes optional services: []string.
+	op, _ := Lookup("app_inspect")
+	props := op.successSchema()["properties"].(schema)
+	if props["services"] == nil {
+		t.Fatal("app_inspect output schema missing services property")
+	}
+}
+
 func BenchmarkContractHotPaths(b *testing.B) {
 	op, _ := Lookup("release_submit")
 	hex64 := strings.Repeat("a", 64)

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	MaxParallel, MaxAttemptHistory, MaxVersions                           = 8, v.MaxAttempts + 32, 1024
+	MaxParallel, MaxAttemptHistory, MaxVersions, MaxPorts, MaxServices    = 8, v.MaxAttempts + 32, 1024, 8, 8
 	fName, fImage, fReplicas, fPort, fTrack                               = uint32(1 << 4), uint32(1 << 6), uint32(1 << 7), uint32(1 << 8), uint32(1 << 10)
 	cLow, cUp, cDig, cHex, cDash, cDot, cUnd, cSlash, cColon, cAt, cPrint = uint16(1 << 0), uint16(1 << 1), uint16(1 << 2), uint16(1 << 3), uint16(1 << 4), uint16(1 << 5), uint16(1 << 6), uint16(1 << 7), uint16(1 << 8), uint16(1 << 9), uint16(1 << 10)
 	cLoAn, cAlpha, cAlnum                                                 = cLow | cDig, cLow | cUp, cLow | cUp | cDig
@@ -39,7 +39,7 @@ var (
 	ascii         [256]uint16
 	tagCache      sync.Map
 	tagCount      atomic.Int32
-	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template")
+	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode")
 	actionAllowed = map[string]uint32{}
 )
 
@@ -81,6 +81,43 @@ func isDNS(s string, maxLen int, dots bool) bool {
 	return ok
 }
 func Name(s string) bool { return isDNS(s, 63, false) }
+func PortName(s string) bool {
+	if outRange(len(s), 1, 15) || ascii[s[0]]&cLoAn == 0 || ascii[s[len(s)-1]]&cLoAn == 0 {
+		return false
+	}
+	hasAlpha := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ascii[ch]&(cLoAn|cDash) == 0 || ch == '-' && i > 0 && s[i-1] == '-' {
+			return false
+		}
+		hasAlpha = hasAlpha || ascii[ch]&cLow != 0
+	}
+	return hasAlpha
+}
+func validLocalTrafficMode(s string) bool {
+	return c.OneOf(s, "", "requireOverlap", "preserveNodes", "anyNode")
+}
+func validatePorts(ports []v.PortSpec) error {
+	if outRange(len(ports), 1, MaxPorts) {
+		return Invalid("ports must contain 1..%d entries", MaxPorts)
+	}
+	seenPort, seenCP, seenName := make(map[int]bool, len(ports)), make(map[int]bool, len(ports)), make(map[string]bool, len(ports))
+	for _, p := range ports {
+		needName := len(ports) > 1 || p.TargetPortName != ""
+		if err := check(
+			rule{outRange(p.Port, 1, 65535) || seenPort[p.Port], "port must be unique and in 1..65535"},
+			rule{outRange(p.ContainerPort, 1, 65535) || seenCP[p.ContainerPort], "containerPort must be unique and in 1..65535"},
+			rule{needName && p.Name == "" || p.Name != "" && (!PortName(p.Name) || seenName[p.Name]), "port name must be a unique IANA_SVC_NAME"},
+			rule{p.TargetPortName != "" && !PortName(p.TargetPortName), "targetPortName must be a valid IANA_SVC_NAME"},
+		); err != nil {
+			return err
+		}
+		seenPort[p.Port], seenCP[p.ContainerPort] = true, true
+		c.PutIf(seenName, p.Name != "", p.Name, true)
+	}
+	return nil
+}
 func Target(t v.Target) error {
 	return check(rule{!Name(t.Namespace) || !Name(t.App), "namespace and app must be DNS labels"})
 }
@@ -120,27 +157,33 @@ func Action(a v.Action) error {
 		return Invalid("unsupported action %q", a.Type)
 	}
 	var present uint32
-	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != ""} {
+	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != ""} {
 		present |= c.Pick(set, uint32(1)<<i, 0)
 	}
 	if bad := present &^ allowed; bad != 0 {
 		return Invalid("%s does not accept %s", a.Type, fieldNames[bits.TrailingZeros32(bad)])
+	}
+	multiPortAct := a.Type == "deploy" || a.Type == "service"
+	var portsErr error
+	if len(a.Ports) > 0 {
+		portsErr = validatePorts(a.Ports)
 	}
 	badCfg := a.Type == "config" && (len(a.Data) == 0 || v.Size(a.Data) > 8192)
 	for k := range c.Pick(a.Type == "config" && !badCfg, a.Data, nil) {
 		badCfg = badCfg || k == "." || k == ".." || !matchBytes(k, 253, cAlnum|cDash|cUnd|cDot, cAlnum|cDash|cUnd|cDot)
 	}
 	tr := a.Traffic
-	return check(
+	return cmp.Or(check(
 		rule{badCfg, "invalid config data or key"},
 		rule{allowed&fName != 0 && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
 		rule{allowed&fImage != 0 && !matchBytes(a.Image, 512, cAlnum, cAlnum|cUnd|cDot|cSlash|cColon|cAt|cDash) || allowed&fTrack != 0 && !Name(a.Track), "image or track is required"},
-		rule{outRange(a.TargetPort, 0, 65535) || allowed&fPort != 0 && outRange(a.Port, 1, 65535) || allowed&fReplicas != 0 && (a.Replicas == nil || outRange(*a.Replicas, 0, 10000)) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240), "invalid port, replicas, minReady or drainSeconds"},
+		rule{multiPortAct && ((a.Port != 0) == (len(a.Ports) > 0) || len(a.Ports) > 0 && a.TargetPort != 0), "specify either port or ports (and omit targetPort with ports)"},
+		rule{outRange(a.TargetPort, 0, 65535) || (allowed&fPort != 0 && (!multiPortAct || a.Port != 0)) && outRange(a.Port, 1, 65535) || allowed&fReplicas != 0 && (a.Replicas == nil || outRange(*a.Replicas, 0, 10000)) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240) || !validLocalTrafficMode(a.LocalTrafficMode), "invalid port, replicas, minReady, drainSeconds or localTrafficMode"},
 		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || len(a.Path) > 512 || !strings.HasPrefix(a.Path, "/") || strings.ContainsAny(a.Path, "?# \r\n") || strings.Contains(a.Path, "//") || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
 		rule{a.Type == "configure" && a.ConfigMap == "" && a.Secret == "" || a.Type == "job" && !Name(a.Template), "missing configure reference or job template"},
 		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !strings.HasPrefix(a.Path, "/") || len(a.Path) > 512), "invalid service, host or path"},
-	)
+	), portsErr)
 }
 func Needs(plan v.Plan, i int) []string {
 	if plan.Steps[i].Needs == nil && i > 0 {
@@ -151,8 +194,33 @@ func Needs(plan v.Plan, i int) []string {
 func Index(p v.Plan, id string) int {
 	return slices.IndexFunc(p.Steps, func(s v.Step) bool { return s.ID == id })
 }
+func validateProtect(p *v.Availability) error {
+	if p == nil {
+		return nil
+	}
+	svcs := p.AllServices()
+	if err := check(
+		rule{(p.Service != "") == (len(p.Services) > 0), "protect must specify either service or services"},
+		rule{outRange(len(svcs), 1, MaxServices) || outRange(p.MinReady, 1, 10000), "protect requires 1..8 Services and minReady in 1..10000"},
+	); err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(svcs))
+	for _, s := range svcs {
+		if !Name(s) || seen[s] {
+			return Invalid("protect requires unique valid Service names")
+		}
+		seen[s] = true
+	}
+	for k, m := range p.LocalTrafficModes {
+		if !seen[k] || !c.OneOf(m, "requireOverlap", "preserveNodes", "anyNode") {
+			return Invalid("invalid localTrafficMode for protected Service %q", k)
+		}
+	}
+	return nil
+}
 func Plan(plan v.Plan) error {
-	if err := check(rule{plan.Protect != nil && (!Name(plan.Protect.Service) || outRange(plan.Protect.MinReady, 1, 10000)), "protect requires a Service name and minReady in 1..10000"}, rule{v.Size(plan) > v.MaxPlan || outRange(len(plan.Steps), 1, v.MaxSteps), "plan size or step count out of range"}); err != nil {
+	if err := cmp.Or(validateProtect(plan.Protect), check(rule{v.Size(plan) > v.MaxPlan || outRange(len(plan.Steps), 1, v.MaxSteps), "plan size or step count out of range"})); err != nil {
 		return err
 	}
 	seen, total := map[string]bool{}, 0
@@ -233,7 +301,62 @@ func (t ArtifactTemplate) Expand(version, digest string) (v.Artifact, error) {
 	})
 	return art, c.Pick(art.ConfigMap != "", func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()
 }
+func validateAppEndpoints(app v.Application) error {
+	if err := check(
+		rule{(app.Port != 0) == (len(app.Ports) > 0), "specify either port or ports"},
+		rule{len(app.Ports) > 0 && app.ServicePort != 0, "servicePort is only valid with single port"},
+		rule{(app.Service != "") == (len(app.Services) > 0), "specify either service or services"},
+		rule{!Name(app.PreviewService), "invalid previewService name"},
+	); err != nil {
+		return err
+	}
+	if len(app.Ports) > 0 {
+		if err := validatePorts(app.Ports); err != nil {
+			return err
+		}
+		if err := check(rule{app.Strategy == "canary" && len(app.Ports) > 1, "multi-port applications require blueGreen strategy"}); err != nil {
+			return err
+		}
+	} else if err := check(rule{outRange(app.Port, 1, 65535) || outRange(app.PublicPort(), 1, 65535), "invalid port or servicePort"}); err != nil {
+		return err
+	}
+	if len(app.Services) > 0 {
+		if err := check(
+			rule{app.Strategy != "blueGreen", "services requires blueGreen strategy"},
+			rule{outRange(len(app.Services), 1, MaxServices), fmt.Sprintf("services must contain 1..%d entries", MaxServices)},
+		); err != nil {
+			return err
+		}
+		portNames := make(map[string]bool, len(app.Ports))
+		for _, p := range app.Ports {
+			c.PutIf(portNames, p.Name != "", p.Name, true)
+		}
+		seenSvc := make(map[string]bool, len(app.Services))
+		for _, svc := range app.Services {
+			if err := check(
+				rule{!Name(svc.Name) || seenSvc[svc.Name] || svc.Name == app.PreviewService, "services must have unique DNS names distinct from previewService"},
+				rule{!validLocalTrafficMode(svc.LocalTrafficMode), "invalid service localTrafficMode"},
+				rule{len(svc.Ports) > 0 && len(app.Ports) == 0, "service ports subset requires named application ports"},
+			); err != nil {
+				return err
+			}
+			seenSvc[svc.Name] = true
+			seenSP := make(map[string]bool, len(svc.Ports))
+			for _, pn := range svc.Ports {
+				if !portNames[pn] || seenSP[pn] {
+					return Invalid("service %q references unknown or duplicate port %q", svc.Name, pn)
+				}
+				seenSP[pn] = true
+			}
+		}
+		return nil
+	}
+	return check(rule{!Name(app.Service) || app.Service == app.PreviewService, "invalid Service or duplicate previewService"})
+}
 func validateStrategy(app v.Application) error {
+	if err := validateAppEndpoints(app); err != nil {
+		return err
+	}
 	if app.Strategy != "canary" {
 		return check(rule{app.Strategy != "blueGreen" || app.Route != nil || len(app.Percentages) > 0, "choose blueGreen with a Service or canary with an HTTPRoute"})
 	}
@@ -251,7 +374,7 @@ func Application(app v.Application) error {
 	}))
 	if err := cmp.Or(check(
 		rule{!c.OneOf(a.Mode, "", "autonomous", "evidence", "independent", "dual") || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || badWin || !c.OneOf(p.Mode, "", "monitor", "enforce") || p.IntervalSeconds != 0 && (p.Mode == "" || outRange(p.IntervalSeconds, 5, 86400)), "invalid approval or artifactPolicy"},
-		rule{Target(app.Target) != nil || !Name(app.Container) || !Name(app.Service) || !Name(app.PreviewService) || app.Service == app.PreviewService || outRange(app.Port, 1, 65535) || outRange(app.PublicPort(), 1, 65535) || len(app.Slots) != 2 || app.Slots[0].Deployment == app.Slots[1].Deployment || app.Slots[0].Track == app.Slots[1].Track || !Name(app.Slots[0].Deployment) || !Name(app.Slots[0].Track) || !Name(app.Slots[1].Deployment) || !Name(app.Slots[1].Track), "invalid target, container, Service, port or slots"},
+		rule{Target(app.Target) != nil || !Name(app.Container) || len(app.Slots) != 2 || app.Slots[0].Deployment == app.Slots[1].Deployment || app.Slots[0].Track == app.Slots[1].Track || !Name(app.Slots[0].Deployment) || !Name(app.Slots[0].Track) || !Name(app.Slots[1].Deployment) || !Name(app.Slots[1].Track), "invalid target, container or slots"},
 		rule{app.MinReady < 1 || outRange(app.DrainSeconds, 1, 240) || outRange(r.DecisionTimeoutSeconds, 1, 86400) || r.OnDecisionTimeout != "rollback" && r.OnDecisionTimeout != "pause" || r.OnBreach != "rollback" && r.OnBreach != "pause" || outRange(r.MaxStepPercent, 1, 100) || outRange(r.MaxReplicas, 1, 10000) || outRange(r.MaxScaleDelta, 0, 10000) || outRange(r.MaxChangedResources, 1, v.MaxSteps) || len(app.Versions) == 0 && app.ArtifactSource == nil || len(app.Versions) > 2*MaxVersions, "invalid readiness, drain, risk limits or version catalog"},
 	), Maintenance(app), validateStrategy(app), ValidateSource(app, app.ArtifactSource)); err != nil {
 		return err
@@ -271,16 +394,34 @@ func Application(app v.Application) error {
 	return nil
 }
 func Topology(app v.Application) string {
-	return v.Digest([]any{app.Target, app.Strategy, app.Slots, app.Service, app.PreviewService, app.Container, app.Port, app.PublicPort(), app.Route, app.Secret, configured(app)})
+	if len(app.Services) == 0 && len(app.Ports) == 0 {
+		return v.Digest([]any{app.Target, app.Strategy, app.Slots, app.Service, app.PreviewService, app.Container, app.Port, app.PublicPort(), app.Route, app.Secret, configured(app)})
+	}
+	return v.Digest([]any{app.Target, app.Strategy, app.Slots, app.EffectiveServices(), app.PreviewService, app.Container, app.EffectivePorts(), app.Route, app.Secret, configured(app)})
 }
 func deployVersion(app v.Application, slot v.Slot, art v.Artifact) v.Action {
-	return v.Action{Type: "deploy", Name: slot.Deployment, Container: app.Container, Track: slot.Track, Port: app.Port, Image: art.Image, Replicas: &art.Replicas, ConfigMap: art.ConfigMap, Secret: app.Secret}
+	a := v.Action{Type: "deploy", Name: slot.Deployment, Container: app.Container, Track: slot.Track, Image: art.Image, Replicas: &art.Replicas, ConfigMap: art.ConfigMap, Secret: app.Secret}
+	if len(app.Ports) > 0 {
+		a.Ports = app.Ports
+	} else {
+		a.Port = app.Port
+	}
+	return a
 }
 func officialRoute(app v.Application) v.Action {
-	return v.Action{Type: "traffic", Name: app.Route.Name, Host: app.Route.Host, Path: app.Route.Path, Port: app.PublicPort(), MinReady: app.MinReady, Traffic: &v.Traffic{StableService: app.Service, CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: new(0)}}
+	return v.Action{Type: "traffic", Name: app.Route.Name, Host: app.Route.Host, Path: app.Route.Path, Port: app.PublicPort(), MinReady: app.MinReady, Traffic: &v.Traffic{StableService: app.PrimaryService(), CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: new(0)}}
 }
 func StableActions(app v.Application, ref v.VersionRef) []v.Action {
-	actions := []v.Action{deployVersion(app, ref.Slot, v.Artifact{Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap}), {Type: "service", Name: app.Service, Track: ref.Slot.Track, Port: app.PublicPort(), TargetPort: app.Port}}
+	actions := []v.Action{deployVersion(app, ref.Slot, v.Artifact{Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap})}
+	for _, svc := range app.EffectiveServices() {
+		sa := v.Action{Type: "service", Name: svc.Name, Track: ref.Slot.Track, LocalTrafficMode: svc.LocalTrafficMode}
+		if len(app.Ports) > 0 {
+			sa.Ports = app.ServicePorts(svc.Name)
+		} else {
+			sa.Port, sa.TargetPort = app.PublicPort(), app.Port
+		}
+		actions = append(actions, sa)
+	}
 	c.DoIf(app.Route != nil, func() { actions = append(actions, officialRoute(app)) })
 	return actions
 }
@@ -288,13 +429,21 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 	if err = cmp.Or(validateStrategy(app), check(rule{art.Replicas < app.MinReady, "candidate replicas are below minReady"})); err != nil {
 		return p, err
 	}
-	risk := EffectiveRisk(app)
+	risk, svcs := EffectiveRisk(app), app.EffectiveServices()
 	add := func(ok bool, id string, a v.Action) {
 		c.AddIf(&p.Steps, ok, v.Step{ID: id, Action: a, OnFailure: c.Pick(!bootstrap && a.Type == "decision", "", "pause"), Timeout: c.Pick(a.Type == "decision", risk.DecisionTimeoutSeconds, c.Pick(a.Type == "drain", a.Seconds+30, 0))})
 	}
-	addSvc := func(id, epID, name string, drain bool) {
-		add(true, id, v.Action{Type: "service", Name: name, Port: app.PublicPort(), TargetPort: c.Pick(app.PublicPort() != app.Port, app.Port, 0), Track: slot.Track, MinReady: app.MinReady, DrainSeconds: c.Pick(drain, app.DrainSeconds, 0)})
-		add(true, epID, v.Action{Type: "endpoints", Name: name, MinReady: app.MinReady})
+	addSvc := func(id, epID, name string, drain bool, localMode string) {
+		sa := v.Action{Type: "service", Name: name, Track: slot.Track, MinReady: app.MinReady, DrainSeconds: c.Pick(drain, app.DrainSeconds, 0), LocalTrafficMode: localMode}
+		ea := v.Action{Type: "endpoints", Name: name, MinReady: app.MinReady, LocalTrafficMode: localMode}
+		if len(app.Ports) > 0 {
+			ports := app.ServicePorts(name)
+			sa.Ports, ea.Ports = ports, ports
+		} else {
+			sa.Port, sa.TargetPort = app.PublicPort(), c.Pick(app.PublicPort() != app.Port, app.Port, 0)
+		}
+		add(true, id, sa)
+		add(true, epID, ea)
 	}
 	addRoute := func(id, accID string, w int, drain bool) {
 		rt := officialRoute(app)
@@ -306,8 +455,21 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 	add(true, "candidate", deployVersion(app, slot, art))
 	add(true, "ready", v.Action{Type: "ready", Name: slot.Deployment})
 	if !bootstrap {
-		p.Protect = &v.Availability{Service: app.Service, MinReady: app.MinReady}
-		addSvc("previewService", "backends", app.PreviewService, false)
+		var modes map[string]string
+		for _, svc := range svcs {
+			if svc.LocalTrafficMode != "" {
+				if modes == nil {
+					modes = map[string]string{}
+				}
+				modes[svc.Name] = svc.LocalTrafficMode
+			}
+		}
+		if len(svcs) == 1 {
+			p.Protect = &v.Availability{Service: svcs[0].Name, MinReady: app.MinReady, LocalTrafficModes: modes}
+		} else {
+			p.Protect = &v.Availability{Services: app.ServiceNames(), MinReady: app.MinReady, LocalTrafficModes: modes}
+		}
+		addSvc("previewService", "backends", app.PreviewService, false, "")
 	}
 	if !bootstrap && app.Strategy == "canary" {
 		for _, w := range app.Percentages {
@@ -315,10 +477,14 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 			addRoute("traffic"+suf, "accepted"+suf, w, true)
 			add(true, "review"+suf, v.Action{Type: "decision"})
 		}
-		addSvc("promote", "promotedBackends", app.Service, false)
+		addSvc("promote", "promotedBackends", svcs[0].Name, false, svcs[0].LocalTrafficMode)
 		addRoute("officialRoute", "officialAccepted", 0, true)
 	} else {
-		addSvc("switch", "routed", app.Service, !bootstrap)
+		for i, svc := range svcs {
+			id := c.Pick(i == 0, "switch", fmt.Sprintf("switch-%d", i+1))
+			epID := c.Pick(i == 0, "routed", fmt.Sprintf("routed-%d", i+1))
+			addSvc(id, epID, svc.Name, !bootstrap, svc.LocalTrafficMode)
+		}
 		c.DoIf(bootstrap && app.Route != nil, func() { addRoute("officialRoute", "accepted", 0, false) })
 		add(true, "review100", v.Action{Type: "decision"})
 	}
@@ -495,6 +661,34 @@ func RestoreOrder(r *v.Run) (result []string) {
 	}
 	for i, kind := range []string{"ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "Deployment", "HTTPRoute", "Ingress", "Service", "Deployment"} {
 		checked, ready := map[string]bool{}, []string(nil)
+		if i == 3 {
+			var protOps, epChecks, otherOps []string
+			seenEP, drainOp, drainSec := map[string]bool{}, "", 0
+			for _, op := range ops {
+				if ch := op.Change; ch.Resource.Kind != "Service" || ch.Created || op.ID == promoted {
+					continue
+				} else if r.Plan.Protect.Contains(ch.Resource.Name) || ch.Drain != nil {
+					protOps = append(protOps, op.ID)
+					if r.Plan.Protect.Contains(ch.Resource.Name) {
+						epKey := cmp.Or(ch.UID, ch.Resource.Name)
+						if !seenEP[epKey] {
+							seenEP[epKey] = true
+							epChecks = append(epChecks, "endpoints:"+op.ID)
+						}
+					}
+					if ch.Drain != nil && (drainOp == "" || ch.Drain.Seconds >= drainSec) {
+						drainOp, drainSec = op.ID, ch.Drain.Seconds
+					}
+				} else {
+					otherOps = append(otherOps, op.ID)
+				}
+			}
+			result = append(result, protOps...)
+			result = append(result, epChecks...)
+			c.AddIf(&result, drainOp != "", "drain:"+drainOp)
+			result = append(result, otherOps...)
+			continue
+		}
 		for _, op := range ops {
 			if ch := op.Change; ch.Resource.Kind != kind {
 				continue

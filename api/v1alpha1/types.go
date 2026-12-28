@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	Actions        = map[string]ActionFields{"deploy": {"name image replicas track port", "container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track port", "targetPort minReady drainSeconds"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
+	Actions        = map[string]ActionFields{"deploy": {"name image replicas track", "port ports container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track", "port targetPort ports minReady drainSeconds localTrafficMode"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady ports localTrafficMode"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
 	EventTypes     = strings.Fields("artifact.registered release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
 	actionResource = map[string]string{"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment", "config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute"}
 )
@@ -32,28 +32,41 @@ type Resource struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 }
+type PortSpec struct {
+	Name           string `json:"name,omitempty"`
+	Port           int    `json:"port"`
+	ContainerPort  int    `json:"containerPort"`
+	TargetPortName string `json:"targetPortName,omitempty"`
+}
+type ServiceSpec struct {
+	Name             string   `json:"name"`
+	Ports            []string `json:"ports,omitempty"`
+	LocalTrafficMode string   `json:"localTrafficMode,omitempty"`
+}
 type Action struct {
-	Traffic      *Traffic          `json:"traffic,omitempty"`
-	MinReady     int               `json:"minReady,omitempty"`
-	DrainSeconds int               `json:"drainSeconds,omitempty"`
-	SourceRunID  string            `json:"sourceRunId,omitempty"`
-	Type         string            `json:"type"`
-	Name         string            `json:"name,omitempty"`
-	Container    string            `json:"container,omitempty"`
-	Image        string            `json:"image,omitempty"`
-	Replicas     *int              `json:"replicas,omitempty"`
-	Port         int               `json:"port,omitempty"`
-	TargetPort   int               `json:"targetPort,omitempty"`
-	Track        string            `json:"track,omitempty"`
-	ConfigMap    string            `json:"configMap,omitempty"`
-	Secret       string            `json:"secret,omitempty"`
-	Data         map[string]string `json:"data,omitempty"`
-	Host         string            `json:"host,omitempty"`
-	Path         string            `json:"path,omitempty"`
-	Service      string            `json:"service,omitempty"`
-	Class        string            `json:"class,omitempty"`
-	Seconds      int               `json:"seconds,omitempty"`
-	Template     string            `json:"template,omitempty"`
+	Traffic          *Traffic          `json:"traffic,omitempty"`
+	MinReady         int               `json:"minReady,omitempty"`
+	DrainSeconds     int               `json:"drainSeconds,omitempty"`
+	SourceRunID      string            `json:"sourceRunId,omitempty"`
+	Type             string            `json:"type"`
+	Name             string            `json:"name,omitempty"`
+	Container        string            `json:"container,omitempty"`
+	Image            string            `json:"image,omitempty"`
+	Replicas         *int              `json:"replicas,omitempty"`
+	Port             int               `json:"port,omitempty"`
+	TargetPort       int               `json:"targetPort,omitempty"`
+	Ports            []PortSpec        `json:"ports,omitempty"`
+	LocalTrafficMode string            `json:"localTrafficMode,omitempty"`
+	Track            string            `json:"track,omitempty"`
+	ConfigMap        string            `json:"configMap,omitempty"`
+	Secret           string            `json:"secret,omitempty"`
+	Data             map[string]string `json:"data,omitempty"`
+	Host             string            `json:"host,omitempty"`
+	Path             string            `json:"path,omitempty"`
+	Service          string            `json:"service,omitempty"`
+	Class            string            `json:"class,omitempty"`
+	Seconds          int               `json:"seconds,omitempty"`
+	Template         string            `json:"template,omitempty"`
 }
 type Step struct {
 	TemplateDigest string   `json:"templateDigest,omitempty"`
@@ -205,8 +218,10 @@ type HeaderMatch struct {
 	Value string `json:"value"`
 }
 type Availability struct {
-	Service  string `json:"service"`
-	MinReady int    `json:"minReady"`
+	Service           string            `json:"service,omitempty"`
+	Services          []string          `json:"services,omitempty"`
+	MinReady          int               `json:"minReady"`
+	LocalTrafficModes map[string]string `json:"localTrafficModes,omitempty"`
 }
 type Drain struct {
 	Seconds int `json:"seconds"`
@@ -257,10 +272,12 @@ type Application struct {
 	Target         Target          `json:"target"`
 	Strategy       string          `json:"strategy"`
 	Slots          []Slot          `json:"slots"`
-	Service        string          `json:"service"`
+	Service        string          `json:"service,omitempty"`
+	Services       []ServiceSpec   `json:"services,omitempty"`
 	PreviewService string          `json:"previewService"`
 	Container      string          `json:"container"`
-	Port           int             `json:"port"`
+	Port           int             `json:"port,omitempty"`
+	Ports          []PortSpec      `json:"ports,omitempty"`
 	Secret         string          `json:"secret,omitempty"`
 	Route          *GatewayRoute   `json:"route,omitempty"`
 	Percentages    []int           `json:"percentages,omitempty"`
@@ -307,8 +324,9 @@ type RiskPolicy struct {
 	MaxChangedResources    int    `json:"maxChangedResources"`
 }
 type Adoption struct {
-	Resources             []Baseline `json:"resources"`
-	ServiceSelectorDigest string     `json:"serviceSelectorDigest"`
+	Resources             []Baseline        `json:"resources"`
+	ServiceSelectorDigest string            `json:"serviceSelectorDigest,omitempty"`
+	ServiceSelectors      map[string]string `json:"serviceSelectors,omitempty"`
 }
 type AdoptionCandidate struct {
 	Slot             Slot     `json:"slot"`
@@ -919,8 +937,124 @@ func (a Action) Resource() Resource             { return Resource{Kind: actionRe
 func (a Action) ReadOnly() bool                 { return strings.Contains(roAct, " "+a.Type+" ") }
 func (a Action) Exclusive() bool                { return strings.Contains(exAct, " "+a.Type+" ") }
 func (e *Error) Error() string                  { return e.Code + ": " + e.Message }
-func (a Application) PublicPort() int           { return cmp.Or(a.ServicePort, a.Port) }
-func (p ApprovalPolicy) Required() int          { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
+func (p PortSpec) Key() string {
+	return fmt.Sprintf("%s:%d:%d", p.Name, p.Port, p.ContainerPort)
+}
+func (a Action) EffectivePorts() []PortSpec {
+	if len(a.Ports) > 0 {
+		return a.Ports
+	}
+	if a.Port == 0 {
+		return nil
+	}
+	if a.Type == "deploy" {
+		return []PortSpec{{Port: a.Port, ContainerPort: a.Port}}
+	}
+	return []PortSpec{{Port: a.Port, ContainerPort: cmp.Or(a.TargetPort, a.Port)}}
+}
+func (a *Availability) AllServices() []string {
+	if a == nil {
+		return nil
+	}
+	if len(a.Services) > 0 {
+		return a.Services
+	}
+	if a.Service != "" {
+		return []string{a.Service}
+	}
+	return nil
+}
+func (a *Availability) Contains(name string) bool {
+	if a == nil || name == "" {
+		return false
+	}
+	if len(a.Services) > 0 {
+		return slices.Contains(a.Services, name)
+	}
+	return a.Service == name
+}
+func (a *Availability) LocalTrafficModeFor(name string) string {
+	if a != nil && a.LocalTrafficModes[name] != "" {
+		return a.LocalTrafficModes[name]
+	}
+	return "requireOverlap"
+}
+func (a *Adoption) SelectorDigestFor(svcName string) string {
+	if a == nil {
+		return ""
+	}
+	if d := a.ServiceSelectors[svcName]; d != "" {
+		return d
+	}
+	return a.ServiceSelectorDigest
+}
+func (a Application) PublicPort() int {
+	if len(a.Ports) > 0 {
+		return a.Ports[0].Port
+	}
+	return cmp.Or(a.ServicePort, a.Port)
+}
+func (a Application) EffectivePorts() []PortSpec {
+	if len(a.Ports) > 0 {
+		return a.Ports
+	}
+	if a.Port == 0 {
+		return nil
+	}
+	return []PortSpec{{Port: a.PublicPort(), ContainerPort: a.Port}}
+}
+func (a Application) EffectiveServices() []ServiceSpec {
+	if len(a.Services) > 0 {
+		return a.Services
+	}
+	if a.Service == "" {
+		return nil
+	}
+	return []ServiceSpec{{Name: a.Service}}
+}
+func (a Application) PrimaryService() string {
+	if svcs := a.EffectiveServices(); len(svcs) > 0 {
+		return svcs[0].Name
+	}
+	return ""
+}
+func (a Application) ServiceNames() []string {
+	svcs := a.EffectiveServices()
+	names := make([]string, len(svcs))
+	for i, s := range svcs {
+		names[i] = s.Name
+	}
+	return names
+}
+func (a Application) ServicePorts(name string) []PortSpec {
+	all := a.EffectivePorts()
+	for _, s := range a.EffectiveServices() {
+		if s.Name == name && len(s.Ports) > 0 {
+			out := make([]PortSpec, 0, len(s.Ports))
+			for _, pn := range s.Ports {
+				for _, p := range all {
+					if p.Name == pn {
+						out = append(out, p)
+						break
+					}
+				}
+			}
+			return out
+		}
+	}
+	return all
+}
+func (a Application) ServiceLocalTrafficMode(name string) string {
+	for _, s := range a.EffectiveServices() {
+		if s.Name == name && s.LocalTrafficMode != "" {
+			return s.LocalTrafficMode
+		}
+	}
+	return "requireOverlap"
+}
+func (a Application) IsMultiPort() bool    { return len(a.Ports) > 1 }
+func (a Application) IsMultiService() bool { return len(a.Services) > 1 }
+func (p ApprovalPolicy) Required() int     { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
 func (p ApprovalPolicy) Open(now time.Time) bool {
 	at := now.UTC().Format("15:04")
 	return p.StartUTC == "" && p.EndUTC == "" || p.StartUTC > p.EndUTC && (at >= p.StartUTC || at < p.EndUTC) || p.StartUTC <= p.EndUTC && at >= p.StartUTC && at < p.EndUTC

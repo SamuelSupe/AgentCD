@@ -218,8 +218,15 @@ func CheckPlan(ctx context.Context, p Access, actor string, t v.Target, plan v.P
 	if snap != nil && len(snap.docs) == 1 && snap.err == nil {
 		if sub := snap.docs[0].sub(actor); len(sub) == 1 && snap.docs[0].rules[sub[0]].ns.has(t.Namespace) && snap.docs[0].rules[sub[0]].app.has(t.App) {
 			r0 := &snap.docs[0].rules[sub[0]]
-			if plan.Protect != nil && (!r0.act.has("endpoints") || !r0.res[kSvc].has(plan.Protect.Service)) {
-				return v.Err(403, "FORBIDDEN", "no matching authorization for endpoints on %s", t)
+			if plan.Protect != nil {
+				if !r0.act.has("endpoints") || len(plan.Protect.Services) == 0 && !r0.res[kSvc].has(plan.Protect.Service) {
+					return v.Err(403, "FORBIDDEN", "no matching authorization for endpoints on %s", t)
+				}
+				for _, svc := range plan.Protect.Services {
+					if !r0.res[kSvc].has(svc) {
+						return v.Err(403, "FORBIDDEN", "no matching authorization for endpoints on %s", t)
+					}
+				}
 			}
 			for i := range plan.Steps {
 				if st := &plan.Steps[i]; !r0.allows(&t, &st.Action) {
@@ -234,7 +241,15 @@ func CheckPlan(ctx context.Context, p Access, actor string, t v.Target, plan v.P
 		}
 	}
 	if plan.Protect != nil {
-		_, err = p.Check(ctx, actor, t, v.Action{Type: "endpoints", Name: plan.Protect.Service})
+		if len(plan.Protect.Services) == 0 {
+			_, err = p.Check(ctx, actor, t, v.Action{Type: "endpoints", Name: plan.Protect.Service})
+		} else {
+			for _, svc := range plan.Protect.Services {
+				if _, err = p.Check(ctx, actor, t, v.Action{Type: "endpoints", Name: svc}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for i, dOK, rOK := 0, false, false; err == nil && i < len(plan.Steps); i++ {
 		st := &plan.Steps[i]
@@ -332,8 +347,8 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 				return ok
 			})
 		}
-		need(!ch.Created || len(f) == 0 && !real || c.As[string](f["image"]) != "" && f["replicas"] != nil && (f["track"] != nil || f["application"] != nil || f["containerPort"] != nil), v.Action{Type: "observe", Name: res.Name})
-		c.Each([][2]string{{"deploy", "track application containerPort"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
+		need(!ch.Created || len(f) == 0 && !real || c.As[string](f["image"]) != "" && f["replicas"] != nil && (f["track"] != nil || f["application"] != nil || f["containerPort"] != nil || f["containerPorts"] != nil), v.Action{Type: "observe", Name: res.Name})
+		c.Each([][2]string{{"deploy", "track application containerPort containerPorts"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
 			need(true, c.Pick(ch.Created && g[0] == "deploy" || has(strings.Fields(g[1])...), v.Action{Type: g[0], Name: res.Name}, v.Action{}))
 		})
 		need(!has("image") || c.As[string](f["image"]) != "", c.Pick(has("image"), v.Action{Type: "image", Name: res.Name, Image: c.As[string](f["image"])}, v.Action{}))

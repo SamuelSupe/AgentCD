@@ -62,7 +62,7 @@ type (
 
 var (
 	catalog = []opSpec{
-		{Operation: Operation{"app_inspect", "GET", "/v1/apps/{namespace}/{app}", "", "Inspect a registered app, versions, caller grants, live resources, drift and diagnosis. Use view=summary, permissions, live or diagnosis for a smaller result."}, role: "core", req: "namespace app", opt: "view", inP: "view:e(all|summary|permissions|live|diagnosis)", outR: "target", outP: "target:Target state:o appDigest:s windowOpen:b canSubscribe:b rollbackLimits:rl canAdoptPlan:b canRegister:b application:o live:o stableVerified:b canPlan:b grants:as actions:act protection:Protection artifactPolicy:ArtifactPolicy approval:ApprovalPolicy adoptionCandidates:[]AdoptionCandidate patrol:PatrolPolicy retention:Retention lastReadiness:o(target,checkedAt,ready,rollbackReady) lastInspection:o(target,status,health,checkedAt,mode,differences,allowed) approvalStatus:o(;status:s proposal:o) issues:[code,recovery] rules:[;jobTemplates:[name,purpose,requireEvidence,effect;effect:JobEffect]] diagnosis:o(target,checkedAt,actions,issues;actions:[tool,arguments] issues:[code,recovery]) rollbackScope:e(ManagedKubernetesOnly)", outX: `{"oneOf":[{"required":["state","appDigest","strategy","nextSlot","windowOpen"]},{"required":["checkedAt","latestSequence","actions","issues"]}]}`},
+		{Operation: Operation{"app_inspect", "GET", "/v1/apps/{namespace}/{app}", "", "Inspect a registered app, versions, caller grants, live resources, drift and diagnosis. Use view=summary, permissions, live or diagnosis for a smaller result."}, role: "core", req: "namespace app", opt: "view", inP: "view:e(all|summary|permissions|live|diagnosis)", outR: "target", outP: "target:Target state:o appDigest:s windowOpen:b canSubscribe:b rollbackLimits:rl canAdoptPlan:b canRegister:b application:o live:o services:as stableVerified:b canPlan:b grants:as actions:act protection:Protection artifactPolicy:ArtifactPolicy approval:ApprovalPolicy adoptionCandidates:[]AdoptionCandidate patrol:PatrolPolicy retention:Retention lastReadiness:o(target,checkedAt,ready,rollbackReady) lastInspection:o(target,status,health,checkedAt,mode,differences,allowed) approvalStatus:o(;status:s proposal:o) issues:[code,recovery] rules:[;jobTemplates:[name,purpose,requireEvidence,effect;effect:JobEffect]] diagnosis:o(target,checkedAt,actions,issues;actions:[tool,arguments] issues:[code,recovery]) rollbackScope:e(ManagedKubernetesOnly)", outX: `{"oneOf":[{"required":["state","appDigest","strategy","nextSlot","windowOpen"]},{"required":["checkedAt","latestSequence","actions","issues"]}]}`},
 		{Operation: Operation{"app_adopt", "POST", "/v1/apps/adopt", "adopt", "Preview a live application baseline with mode=preview. Confirm it with mode=apply, releaseVersion, previewDigest and reason. Never writes during preview."}, role: "onboarding", grant: "adopt", req: "target mode", opt: "releaseVersion previewDigest reason requestId approvalDigest evidenceRefs", inP: "mode:e(preview|apply) releaseVersion:ver", inX: `{"allOf":[{"if":{"properties":{"mode":{"const":"apply"}},"required":["mode"]},"then":{"required":["previewDigest","reason","releaseVersion"]}},{"if":{"properties":{"mode":{"const":"preview"}}},"then":{"propertyNames":{"type":"string","enum":["target","mode","releaseVersion"]}}}]}`, outP: "target:Target appDigest:s allowed:b previewDigest:s stable:o(version,image,replicas,artifactDigest,slot,runId)", outX: "target stable appDigest allowed"},
 		{Operation: Operation{"app_repair", "POST", "/v1/apps/repair", "repair", "Use mode=preview to check drift and see a repair. To apply the exact diff send mode=apply with previewDigest, reason and required approvals. Verify health afterwards."}, role: "governance", grant: "repair", req: "target mode", opt: "previewDigest reason requestId approvalDigest evidenceRefs", inP: "mode:e(preview|apply)", inX: `{"allOf":[{"if":{"properties":{"mode":{"const":"apply"}},"required":["mode"]},"then":{"required":["previewDigest","reason"]}},{"if":{"properties":{"mode":{"const":"preview"}}},"then":{"propertyNames":{"type":"string","enum":["target","mode"]}}}]}`, outP: "@Inspection", outX: "target status health checkedAt mode differences allowed"},
 		{Operation: Operation{"release_rollback", "POST", "/v1/releases/rollback", "rollback", "Reverse the current promotion with target and sourceRunId, or recover a run with runId, baseRevision and controlEpoch. Include stepId and iteration to answer a waiting decision by rolling back."}, role: "core", opt: "target sourceRunId externalTaskId runId baseRevision controlEpoch stepId iteration requestId reason evidenceRefs businessVerdict cancelActive", inP: "businessVerdict:e(Failed|Inconclusive)", inX: `{"dependentRequired":{"businessVerdict":["reason","evidenceRefs"]},"oneOf":[{"required":["target","sourceRunId"],"propertyNames":{"type":"string","enum":["target","sourceRunId","externalTaskId","requestId","reason","evidenceRefs"]}},{"required":["runId","baseRevision","controlEpoch"],"propertyNames":{"type":"string","enum":["runId","baseRevision","controlEpoch","requestId","reason","evidenceRefs","cancelActive"]}},{"required":["runId","baseRevision","controlEpoch","stepId","iteration"],"propertyNames":{"type":"string","enum":["runId","baseRevision","controlEpoch","stepId","iteration","requestId","reason","evidenceRefs","businessVerdict"]}}]}`},
@@ -142,6 +142,10 @@ func init() {
 	delete(kindInfo, "")
 	Each([]any{v.Target{}, v.Protection{}, v.ArtifactPolicy{}, v.ApprovalPolicy{}, v.Approval{}, v.PatrolPolicy{}, v.Retention{}, v.JobEffect{}, v.EventDelivery{}, v.DeliveryEvent{}, v.DeadLetter{}, v.Redrive{}, v.RouteTransfer{}, v.GateReview{}, v.Finding{}, v.PendingWork{}, v.AdoptionCandidate{}, v.TemplateRisk{}, v.Registration{}, v.Readiness{}, v.Inspection{}, v.DeliveryOutcome{}}, func(x any) { refTypes[reflect.TypeOf(x).Name()] = reflect.TypeOf(x) })
 	fieldOverlay["percentages"], fieldOverlay["evidenceRefs"] = schema{"maxItems": 7, "items": schema{"type": "integer", "minimum": 0, "maximum": 100}}, schema{"maxItems": 8, "items": schema{"type": "string", "maxLength": 256}}
+	fieldOverlay["containerPort"] = schema{"minimum": 1, "maximum": 65535}
+	fieldOverlay["ports"] = schema{"minItems": 1, "maxItems": 8}
+	fieldOverlay["services"] = schema{"minItems": 1, "maxItems": 8}
+	fieldOverlay["localTrafficMode"] = schema{"enum": []string{"requireOverlap", "preserveNodes", "anyNode"}}
 }
 func Catch(err *error) {
 	if r := recover(); r != nil {
@@ -598,7 +602,18 @@ func infer(t reflect.Type) schema {
 		names, variants := slices.DeleteFunc(slices.Sorted(maps.Keys(v.Actions)), func(n string) bool { return n == "rollback" }), []schema(nil)
 		for _, n := range names {
 			af := v.Actions[n]
-			vnt := mergeJS(schema{"properties": schema{"type": schema{"const": n}}, "propertyNames": schema{"enum": strings.Fields("type " + af.Required + " " + af.Optional)}}, Pick(n == "drain", `{"properties":{"track":{"type":"string","enum":["stable","candidate"]},"seconds":{"type":"integer","minimum":1,"maximum":240}}}`, Pick(n == "configure", `{"anyOf":[{"required":["configMap"]},{"required":["secret"]}]}`, "")))
+			extra := ""
+			switch n {
+			case "drain":
+				extra = `{"properties":{"track":{"type":"string","enum":["stable","candidate"]},"seconds":{"type":"integer","minimum":1,"maximum":240}}}`
+			case "configure":
+				extra = `{"anyOf":[{"required":["configMap"]},{"required":["secret"]}]}`
+			case "deploy":
+				extra = `{"oneOf":[{"required":["port"]},{"required":["ports"]}]}`
+			case "service":
+				extra = `{"oneOf":[{"required":["port"]},{"required":["ports"],"not":{"required":["targetPort"]}}]}`
+			}
+			vnt := mergeJS(schema{"properties": schema{"type": schema{"const": n}}, "propertyNames": schema{"enum": strings.Fields("type " + af.Required + " " + af.Optional)}}, extra)
 			PutIf(vnt, af.Required != "", "required", any(strings.Fields(af.Required)))
 			variants = append(variants, vnt)
 		}

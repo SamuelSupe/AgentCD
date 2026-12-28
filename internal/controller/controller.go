@@ -143,16 +143,18 @@ type (
 		deadline        time.Time
 	}
 	workItem struct {
-		Release          *v.ReleaseRecord
-		Baselines        []v.Baseline
-		PrepareErr       error
-		Target           v.Target
-		RunID            string
-		Attempt          v.Attempt
-		Step             v.Step
-		Undo, DrainRoute *v.Change
-		Expected         *v.Run
-		Protect          *v.Availability
+		Release     *v.ReleaseRecord
+		Baselines   []v.Baseline
+		PrepareErr  error
+		Target      v.Target
+		RunID       string
+		Attempt     v.Attempt
+		Step        v.Step
+		Undo        *v.Change
+		DrainRoutes []*v.Change
+		DrainPorts  map[string][]v.PortSpec
+		Expected    *v.Run
+		Protect     *v.Availability
 	}
 	EventHook interface {
 		Matches(v.Target, string) bool
@@ -1105,7 +1107,7 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 			brow := ct.Must(store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(run.Target.Namespace), v.Binding{Target: run.Target, Resource: b.Resource}))
 			ct.Check(checkClaim(brow, run.Target, b))
 			want := v.BindingState{UID: b.UID}
-			ct.SetIf(&want.Original, b.Resource.Kind == "Service", &v.OriginalBackend{DeploymentUID: orig.Resources[i].UID, SelectorDigest: orig.ServiceSelectorDigest})
+			ct.SetIf(&want.Original, b.Resource.Kind == "Service", &v.OriginalBackend{DeploymentUID: orig.Resources[i].UID, SelectorDigest: orig.SelectorDigestFor(b.Resource.Name)})
 			ct.DoIf(v.Digest(want) != v.Digest(decStat[v.BindingState](brow)), func() { ct.Must(e.DB.Update(ctx, store.Bindings, brow, want)) })
 		})
 	})
@@ -1168,7 +1170,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 	ps := ct.Pick[[]projPlanStep](r.Plan.Steps == nil, nil, make([]projPlanStep, len(r.Plan.Steps)))
 	for i := range r.Plan.Steps {
 		s, a := &r.Plan.Steps[i], &r.Plan.Steps[i].Action
-		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil {
+		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|len(a.Ports)|len(a.LocalTrafficMode)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil {
 			return nil
 		}
 		ps[i] = projPlanStep{s.ID, s.Action.Type, s.Action.Name, s.Needs == nil}
@@ -1229,7 +1231,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 				return false
 			}
 		}
-		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas)) != 0 {
+		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|len(ac.Ports)|len(ac.LocalTrafficMode)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas)) != 0 {
 			return false
 		}
 	}
@@ -1366,7 +1368,7 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 	return nil
 }
 func (e *Engine) worker(ctx context.Context, w workItem) bool {
-	id, task := w.Attempt.ID, &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Baselines: w.Baselines, Undo: w.Undo, Expected: w.Expected, Op: w.Attempt.Operation, Protect: w.Protect, DrainRoute: w.DrainRoute}
+	id, task := w.Attempt.ID, &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Baselines: w.Baselines, Undo: w.Undo, Expected: w.Expected, Op: w.Attempt.Operation, Protect: w.Protect, DrainRoutes: w.DrainRoutes, DrainPorts: w.DrainPorts}
 	ctx, endOp := e.Telemetry.Operation(ctx, w.RunID, task.Action.Type, task.Op.Sent)
 	defer func() { endOp(task.Op.State) }()
 	recovering, sentCommitted, needAbandon, workCtx := task.Op.Sent, task.Op.Sent, false, ctx
@@ -1503,6 +1505,20 @@ func freezeAttempt(r *v.Run, a *v.Attempt, now time.Time) {
 	c := a.Manual || r.Control.Handoff != nil && (r.Control.Handoff.CancelActive || ct.OneOf(r.Control.Handoff.To, "cancel", "rollback", "recovery"))
 	ifElse(c, func() { do(func() { cancelUnsent(&a.Operation) }, func() { a.EndedAt = &now }) }, func() { a.State = v.Ready })
 }
+func planServicePorts(plan v.Plan) map[string][]v.PortSpec {
+	var out map[string][]v.PortSpec
+	for i := range plan.Steps {
+		if a := plan.Steps[i].Action; a.Type == "service" {
+			if ports := a.EffectivePorts(); len(ports) > 0 {
+				if out == nil {
+					out = map[string][]v.PortSpec{}
+				}
+				out[a.Name] = ports
+			}
+		}
+	}
+	return out
+}
 func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, err error) {
 	defer ct.Catch(&err)
 	step := ct.Must(e.step(ctx, r, a))
@@ -1517,13 +1533,38 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 		w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Restore: &v.Restore{State: v.Running}}
 		switch {
 		case kind == "endpoints" && w.Protect != nil:
-			w.Step.Action = v.Action{Type: "endpoints", Name: orig.Change.Resource.Name, MinReady: w.Protect.MinReady}
+			epAct := v.Action{Type: "endpoints", Name: orig.Change.Resource.Name, MinReady: w.Protect.MinReady}
+			if sa := source.Find(orig.ID); sa != nil {
+				if idx := workflow.Index(source.Plan, sa.StepID); idx >= 0 {
+					epAct.Ports = slices.Clone(source.Plan.Steps[idx].Action.Ports)
+					epAct.LocalTrafficMode = source.Plan.Steps[idx].Action.LocalTrafficMode
+				}
+			}
+			w.Step.Action = epAct
 		case kind == "ready":
 			w.Step.Action = v.Action{Type: "ready", Name: orig.Change.Resource.Name}
 		case kind == "drain":
-			p := lastStep(r.Steps, func(p *v.Attempt) bool { return p.UndoOf == orig.ID && p.State == v.Succeeded && p.Change != nil })
-			req(orig.Change.Drain == nil || p == nil, errors.New("missing rollback drain settings or restored route"))
-			w.Step.Action, w.DrainRoute = v.Action{Type: "drain", Seconds: orig.Change.Drain.Seconds, Track: "candidate"}, clone(p.Change)
+			if orig.Change.Resource.Kind == "Service" {
+				var routes []*v.Change
+				seenRes, maxSec := map[v.Resource]bool{}, 0
+				for i := len(r.Steps) - 1; i >= 0; i-- {
+					p := &r.Steps[i]
+					if p.UndoOf == "" || p.State != v.Succeeded || p.Change == nil || p.Change.Resource.Kind != "Service" || seenRes[p.Change.Resource] {
+						continue
+					}
+					if srcOp := source.Operation(p.UndoOf); srcOp != nil && srcOp.Change != nil && srcOp.Change.Drain != nil {
+						seenRes[p.Change.Resource] = true
+						routes = append(routes, clone(p.Change))
+						maxSec = max(maxSec, srcOp.Change.Drain.Seconds)
+					}
+				}
+				req(orig.Change.Drain == nil || len(routes) == 0, errors.New("missing rollback drain settings or restored route"))
+				w.Step.Action, w.DrainRoutes, w.DrainPorts = v.Action{Type: "drain", Seconds: max(maxSec, orig.Change.Drain.Seconds), Track: "candidate"}, routes, planServicePorts(source.Plan)
+			} else {
+				p := lastStep(r.Steps, func(p *v.Attempt) bool { return p.UndoOf == orig.ID && p.State == v.Succeeded && p.Change != nil })
+				req(orig.Change.Drain == nil || p == nil, errors.New("missing rollback drain settings or restored route"))
+				w.Step.Action, w.DrainRoutes = v.Action{Type: "drain", Seconds: orig.Change.Drain.Seconds, Track: "candidate"}, []*v.Change{clone(p.Change)}
+			}
 		default:
 			w.Undo = clone(orig.Change)
 			ct.DoIf(w.Undo.Resource.Kind == "HTTPRoute", func() { w.Undo, w.PrepareErr = workflow.RouteUndo(source, orig) })
@@ -1536,11 +1577,19 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 		if ct.OneOf(a.Type, "service", "ingress", "traffic") {
 			g := workflow.RouteReadiness(r, a.StepID)
 			ct.SetIf(&w.Expected, len(g) > 0, &v.Run{Target: r.Target, Steps: g})
+			if a.Type == "service" && w.Protect != nil && len(w.Protect.AllServices()) > 1 {
+				w.DrainPorts = planServicePorts(r.Plan)
+			}
 		}
 		if step.Action.Type == "drain" {
-			if p := lastStep(r.Steps, func(p *v.Attempt) bool { return p.State == v.Succeeded && p.Change != nil && p.Change.Drain != nil }); p != nil {
-				w.DrainRoute = clone(p.Change)
+			seenRes := map[v.Resource]bool{}
+			for i := len(r.Steps) - 1; i >= 0; i-- {
+				if p := &r.Steps[i]; p.UndoOf == "" && p.State == v.Succeeded && p.Change != nil && p.Change.Drain != nil && !seenRes[p.Change.Resource] {
+					seenRes[p.Change.Resource] = true
+					w.DrainRoutes = append(w.DrainRoutes, clone(p.Change))
+				}
 			}
+			w.DrainPorts = planServicePorts(r.Plan)
 		}
 	}
 	return w, nil
@@ -1861,11 +1910,13 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			ictx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
 			view, authority := ct.Must2(e.inspect(ictx, actor, app, digest, state))
-			failAny(!view.Allowed, 409, view.Blocked, "repair not allowed for this observation", view.PreviewDigest != inp.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current stable differences again", actor == repairActor && (state.Inspection == nil || state.Inspection.PreviewDigest != view.PreviewDigest || state.FailedRepair == view.PreviewDigest || e.now().Before(state.Inspection.Since.Add(seconds(workflow.EffectivePatrol(app.Patrol).GraceSeconds)))), 409, "GRACE_PERIOD", "automatic repair needs a persistent, unchanged observation")
+			failAny(!view.Allowed, ct.Pick(view.Blocked == "FORBIDDEN", 403, 409), view.Blocked, "repair not allowed for this observation", view.PreviewDigest != inp.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current stable differences again", actor == repairActor && (state.Inspection == nil || state.Inspection.PreviewDigest != view.PreviewDigest || state.FailedRepair == view.PreviewDigest || e.now().Before(state.Inspection.Since.Add(seconds(workflow.EffectivePatrol(app.Patrol).GraceSeconds)))), 409, "GRACE_PERIOD", "automatic repair needs a persistent, unchanged observation")
 			r.Approval, r.Repair, r.State, r.Plan, state.Run = ct.Must(e.consumeApproval(ictx, app.Approval, reqRow, state)), &v.Repair{Preview: view, Actor: actor, ApplicationDigest: digest, PolicyVersion: authority, Deadline: e.now().Add(5 * time.Minute)}, v.Running, v.Plan{Steps: []v.Step{}}, r
 		case "release":
 			p := e.buildReleasePlan(ctx, actor, reqRow.Target, inp.ReleaseVersion, &reqRow)
-			ct.Each(p.Findings, func(f v.Finding) { fail(f.Severity == "block", 409, f.Code, "%s: %s", f.StepID, f.Message) })
+			ct.Each(p.Findings, func(f v.Finding) {
+				fail(f.Severity == "block", ct.Pick(f.Code == "FORBIDDEN", 403, 409), f.Code, "%s: %s", f.StepID, f.Message)
+			})
 			ct.SetIf(&state.Application, state.Application == nil, &v.ApplicationState{Mode: "active"})
 			failAny(!p.Allowed || inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the catalog, stable version, policy or target changed. Request a new release_plan", p.Release.Generation != state.Application.Generation, 409, "PREVIEW_STALE", "release generation changed")
 			p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = ct.Must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
@@ -2185,8 +2236,9 @@ func (e *Engine) checkCapacity(ctx context.Context, state v.TargetState) {
 		for i := range r.Steps {
 			if s := &r.Steps[i]; s.Change != nil && ct.OneOf(s.State, v.Started, v.Succeeded, v.Unknown) {
 				dep := s.Change.Resource.Kind == "Deployment" && !s.Change.Created && !seen[s.Change.Resource]
-				ct.PutIf(seen, dep, s.Change.Resource, true)
-				rem -= v.Size(s.Change) + envelope + ct.Pick(s.Change.Drain != nil, v.MaxResult+envelope, 0) + ct.Pick(dep, v.MaxResult+envelope, 0)
+				ep := s.Change.Resource.Kind == "Service" && !s.Change.Created && r.Plan.Protect.Contains(s.Change.Resource.Name) && !seen[s.Change.Resource]
+				ct.PutIf(seen, dep || ep, s.Change.Resource, true)
+				rem -= v.Size(s.Change) + envelope + ct.Pick(s.Change.Drain != nil, v.MaxResult+envelope, 0) + ct.Pick(dep || ep, v.MaxResult+envelope, 0)
 			}
 		}
 	} else if r != nil && r.Control.Mode == v.Delegated {
@@ -2546,11 +2598,12 @@ func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, 
 		case "Service", "ConfigMap":
 			action.Type = ct.Pick(k == "Service", "service", "config")
 		case "HTTPRoute":
-			action = v.Action{Type: "traffic", Name: b.Resource.Name, Host: a.spec.Route.Host, Traffic: &v.Traffic{StableService: a.spec.Service, CandidateService: a.spec.PreviewService, Gateway: a.spec.Route.Gateway, Percent: new(0)}}
+			action = v.Action{Type: "traffic", Name: b.Resource.Name, Host: a.spec.Route.Host, Traffic: &v.Traffic{StableService: a.spec.PrimaryService(), CandidateService: a.spec.PreviewService, Gateway: a.spec.Route.Gateway, Percent: new(0)}}
 		default:
 			ct.Check(errors.New("unsupported adoption resource"))
 		}
 		ct.Must(a.auth.Check(ctx, who, t, action))
+		ct.DoIf(k == "Service", func() { ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "endpoints", Name: b.Resource.Name})) })
 		if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, b.Resource.BindingName(t.Namespace))); found {
 			ct.Check(checkClaim(row, t, b))
 			fail(decStat[v.BindingState](row).UID == "", 409, "OWNERSHIP_CONFLICT", "%s has an unconfirmed owner", b.Resource)
@@ -2590,7 +2643,7 @@ func armProtection(r *v.Run, now time.Time) {
 				ct.DoIf(rel.Protection == nil || rel.Protection.Phase != "review" || rel.Protection.StepID != a.StepID, func() { arm("review", a.StepID, "reviewRequired", a.StartedAt, *a.Deadline) })
 				return
 			}
-			ct.SetIf(&routed, routed == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch"), a.StepID)
+			ct.SetIf(&routed, routed == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-")), a.StepID)
 		}
 	}
 	ct.SetIf(&rel.Protection, r.Control.Mode == v.Managed || routed == "", nil)
@@ -3854,7 +3907,8 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 			}](e.Driver)
 			req(driver == nil || state.Run != nil && (!state.Run.Finished() || len(state.Run.Blockers()) > 0 || state.Run.Control.Mode == v.Draining) || state.Application != nil && state.Application.RecoveryRun != "", nil)
 			ct.Each(app.Slots, func(slot v.Slot) { used[v.Resource{Kind: "Deployment", Name: slot.Deployment}] = true })
-			used[v.Resource{Kind: "Service", Name: app.Service}], used[v.Resource{Kind: "Service", Name: app.PreviewService}] = true, true
+			ct.Each(app.EffectiveServices(), func(svc v.ServiceSpec) { used[v.Resource{Kind: "Service", Name: svc.Name}] = true })
+			used[v.Resource{Kind: "Service", Name: app.PreviewService}] = true
 			ct.PutIf(used, app.Route != nil, v.Resource{Kind: "HTTPRoute", Name: ct.Deref(app.Route).Name}, true)
 			ct.Each(app.Versions, func(a v.Artifact) { protected.configs[a.ConfigMap] = true })
 			ct.Each(state.Catalog, func(a v.Registration) { protected.configs[a.ConfigMap] = true })
@@ -4360,7 +4414,7 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 			}
 		}
 	}
-	out["live"], out["slots"], out["service"], out["previewService"] = live["live"], app.Slots, app.Service, app.PreviewService
+	out["live"], out["slots"], out["service"], out["services"], out["previewService"] = live["live"], app.Slots, app.PrimaryService(), app.ServiceNames(), app.PreviewService
 	putIf(out, st.Readiness != nil && st.Readiness.Generation == a.state.Generation, "lastReadiness", st.Readiness, st.Inspection != nil && st.Application != nil && st.Inspection.Generation == st.Application.Generation, "lastInspection", st.Inspection, cands != nil, "adoptionCandidates", cands)
 	putOpt(out, "drift", live["drift"])
 	chk := func(k, issue string, cerr error) { putIf(out, true, k, cerr == nil, cerr != nil, issue, safe(cerr)) }

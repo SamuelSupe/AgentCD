@@ -36,19 +36,26 @@ type (
 	obj  = unstructured.Unstructured
 	M    = map[string]any
 	Task struct {
-		Release          *v.ReleaseRecord
-		Baselines        []v.Baseline
-		Target           v.Target
-		Actor            string
-		Action           v.Action
-		Undo, DrainRoute *v.Change
-		Expected         *v.Run
-		Protect          *v.Availability
-		Grant            policy.Grant
-		Op               v.Operation
-		ProbeOnly        bool
-		Checkpoint       func(v.Operation) (bool, error)
-		discard          func(context.Context) error
+		Release     *v.ReleaseRecord
+		Baselines   []v.Baseline
+		Target      v.Target
+		Actor       string
+		Action      v.Action
+		Undo        *v.Change
+		DrainRoutes []*v.Change
+		DrainPorts  map[string][]v.PortSpec
+		Expected    *v.Run
+		Protect     *v.Availability
+		Grant       policy.Grant
+		Op          v.Operation
+		ProbeOnly   bool
+		Checkpoint  func(v.Operation) (bool, error)
+		discard     func(context.Context) error
+	}
+	localExpectation struct {
+		mode          string
+		oldNodes      map[string]bool
+		minLocalNodes int
 	}
 	BoundResource struct {
 		v.Binding
@@ -365,15 +372,16 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 				cur := k.mustGet(ctx, t.Target, r)
 				svc, facts := cur, k.endpoints(ctx, t.Target, cur)
 				c.DoIf(t.Action.MinReady > 0, func() {
+					ports := t.Action.EffectivePorts()
 					poll(ctx, 250*time.Millisecond, &t.Op.Result, &facts, func() bool {
 						c.DoIf(cur == nil, func() {
 							cur = k.mustGet(ctx, t.Target, r)
 							c.Ensure(cur.GetUID() == svc.GetUID() && v.JSONEqual(field(cur, "spec", "selector"), field(svc, "spec", "selector")), drift(r, "Service changed during endpoint verification"))
 							facts = k.endpoints(ctx, t.Target, cur)
 						})
-						rerr := c.Try(func() { k.readyService(ctx, t.Target, cur, t.Action.MinReady) })
+						rerr := c.Try(func() { k.readyService(ctx, t.Target, cur, t.Action.MinReady, ports, nil) })
 						cur = nil
-						c.Ensure(rerr == nil || isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS"), rerr)
+						c.Ensure(rerr == nil || isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS", "INSUFFICIENT_LOCAL_BACKENDS"), rerr)
 						return rerr == nil
 					})
 				})
@@ -425,10 +433,10 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "UID changed or deletion in progress"))
 			compare(o, ch.Container, ch.Before)
 		}
-		api, retryDep := k.client(t.Target, ch.Resource.Kind), !ch.Created && ch.Resource.Kind == "Deployment"
+		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && (ch.Resource.Kind == "Deployment" || ch.Resource.Kind == "Service")
 		for tries := 1; ; tries++ {
 			before := o
-			c.DoIf(retryDep, func() { o = before.DeepCopy() })
+			c.DoIf(retryStatusOnly, func() { o = before.DeepCopy() })
 			apply(o, ch.Container, ch.After)
 			k.checkRouting(ctx, t, ch)
 			c.DoIf(t.Expected != nil && c.OneOf(ch.Resource.Kind, "Ingress", "Service", "HTTPRoute"), func() {
@@ -436,7 +444,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			})
 			setMarker(o, t.Op.ID)
 			o, err = c.Pick(ch.Created, func() (*obj, error) { return api.Create(ctx, o, metav1.CreateOptions{FieldManager: "agentcd"}) }, func() (*obj, error) { return api.Update(ctx, o, metav1.UpdateOptions{FieldManager: "agentcd"}) })()
-			if !retryDep || !apierrors.IsConflict(err) || tries >= 3 {
+			if !retryStatusOnly || !apierrors.IsConflict(err) || tries >= 3 {
 				break
 			}
 			latest, rerr := k.get(ctx, t.Target, ch.Resource)
@@ -496,22 +504,33 @@ func (k *Kubernetes) verifyReadiness(ctx context.Context, expected *v.Run) {
 	}
 }
 func (k *Kubernetes) routeReadyNow(ctx context.Context, t *Task) bool {
-	ch := t.DrainRoute
-	if ch == nil {
+	if len(t.DrainRoutes) == 0 {
 		return true
 	}
-	o := k.mustGet(ctx, t.Target, ch.Resource)
-	c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "serving route was replaced"))
-	compare(o, ch.Container, ch.After)
-	c.Ensure(ch.Resource.Kind == "HTTPRoute" || ch.Resource.Kind == "Service", drift(ch.Resource, "unexpected routing resource"))
-	if ch.Resource.Kind == "HTTPRoute" && !routeAccepted(o) {
-		return false
+	for _, ch := range t.DrainRoutes {
+		if ch == nil {
+			continue
+		}
+		o := k.mustGet(ctx, t.Target, ch.Resource)
+		c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "serving route was replaced"))
+		compare(o, ch.Container, ch.After)
+		c.Ensure(ch.Resource.Kind == "HTTPRoute" || ch.Resource.Kind == "Service", drift(ch.Resource, "unexpected routing resource"))
+		if ch.Resource.Kind == "HTTPRoute" && !routeAccepted(o) {
+			return false
+		}
+		ports := t.DrainPorts[ch.Resource.Name]
+		if len(ports) == 0 && t.Action.Name == ch.Resource.Name {
+			ports = t.Action.EffectivePorts()
+		}
+		rerr := c.Try(func() {
+			c.Pick(ch.Resource.Kind == "HTTPRoute", func() { k.checkRouting(ctx, t, ch) }, func() { k.readyService(ctx, t.Target, o, requiredReady(t, o.GetName()), ports, nil) })()
+		})
+		c.Ensure(rerr == nil || isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS", "INSUFFICIENT_LOCAL_BACKENDS", "GATEWAY_NOT_READY"), rerr)
+		if rerr != nil {
+			return false
+		}
 	}
-	rerr := c.Try(func() {
-		c.Pick(ch.Resource.Kind == "HTTPRoute", func() { k.checkRouting(ctx, t, ch) }, func() { k.readyService(ctx, t.Target, o, requiredReady(t, o.GetName())) })()
-	})
-	c.Ensure(rerr == nil || isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS", "GATEWAY_NOT_READY"), rerr)
-	return rerr == nil
+	return true
 }
 func (k *Kubernetes) drain(ctx context.Context, t *Task) {
 	execTask(ctx, t, func() {
@@ -522,7 +541,7 @@ func (k *Kubernetes) drain(ctx context.Context, t *Task) {
 			} else if since.IsZero() {
 				since = now
 			} else if now.Sub(since) >= wait {
-				Succeed(&t.Op, M{"track": t.Action.Track, "seconds": t.Action.Seconds, "method": "gracePeriod", "verifiedRoute": t.DrainRoute != nil, "windowStart": since.Format(time.RFC3339Nano), "windowEnd": now.Format(time.RFC3339Nano)})
+				Succeed(&t.Op, M{"track": t.Action.Track, "seconds": t.Action.Seconds, "method": "gracePeriod", "verifiedRoute": len(t.DrainRoutes) > 0, "windowStart": since.Format(time.RFC3339Nano), "windowEnd": now.Format(time.RFC3339Nano)})
 				return true
 			}
 			return false
@@ -704,11 +723,35 @@ func initial(t v.Target, a v.Action) *obj {
 	o := &obj{Object: M{"apiVersion": resources[r.Kind].GroupVersion().String(), "kind": r.Kind, "metadata": M{"name": r.Name, "namespace": t.Namespace, "labels": M{appLabel: t.App}}}}
 	switch a.Type {
 	case "deploy":
-		o.Object["spec"] = M{"selector": M{"matchLabels": M{appLabel: t.App, instanceLabel: a.Name}}, "template": M{"metadata": M{"labels": M{appLabel: t.App, instanceLabel: a.Name}}, "spec": M{"automountServiceAccountToken": false, "securityContext": M{"runAsNonRoot": true, "seccompProfile": M{"type": "RuntimeDefault"}}, "containers": []any{M{"name": cmp.Or(a.Container, "app"), "imagePullPolicy": "IfNotPresent", "securityContext": M{"allowPrivilegeEscalation": false, "capabilities": M{"drop": []any{"ALL"}}}, "ports": []any{M{"name": "http", "containerPort": int64(a.Port), "protocol": "TCP"}}, "readinessProbe": M{"tcpSocket": M{"port": "http"}, "periodSeconds": int64(2), "timeoutSeconds": int64(1)}}}}}}
+		var ports []any
+		var probePort any
+		if len(a.Ports) > 0 {
+			ports = make([]any, len(a.Ports))
+			for i, ps := range a.Ports {
+				entry := M{"containerPort": int64(ps.ContainerPort), "protocol": "TCP"}
+				if name := cmp.Or(ps.TargetPortName, ps.Name); name != "" {
+					entry["name"] = name
+				}
+				ports[i] = entry
+			}
+			if name := cmp.Or(a.Ports[0].TargetPortName, a.Ports[0].Name); name != "" {
+				probePort = name
+			} else {
+				probePort = int64(a.Ports[0].ContainerPort)
+			}
+		} else {
+			ports = []any{M{"name": "http", "containerPort": int64(a.Port), "protocol": "TCP"}}
+			probePort = "http"
+		}
+		o.Object["spec"] = M{"selector": M{"matchLabels": M{appLabel: t.App, instanceLabel: a.Name}}, "template": M{"metadata": M{"labels": M{appLabel: t.App, instanceLabel: a.Name}}, "spec": M{"automountServiceAccountToken": false, "securityContext": M{"runAsNonRoot": true, "seccompProfile": M{"type": "RuntimeDefault"}}, "containers": []any{M{"name": cmp.Or(a.Container, "app"), "imagePullPolicy": "IfNotPresent", "securityContext": M{"allowPrivilegeEscalation": false, "capabilities": M{"drop": []any{"ALL"}}}, "ports": ports, "readinessProbe": M{"tcpSocket": M{"port": probePort}, "periodSeconds": int64(2), "timeoutSeconds": int64(1)}}}}}}
 	case "traffic":
 		o.Object["spec"] = M{}
 	case "service":
-		o.Object["spec"] = M{"type": "ClusterIP", "ports": []any{M{"name": "http", "protocol": "TCP"}}}
+		if len(a.Ports) > 0 {
+			o.Object["spec"] = M{"type": "ClusterIP", "ports": desiredServicePorts(nil, a.Ports)}
+		} else {
+			o.Object["spec"] = M{"type": "ClusterIP", "ports": []any{M{"name": "http", "protocol": "TCP"}}}
+		}
 	case "ingress":
 		o.Object["spec"] = M{"rules": []any{M{"http": M{"paths": []any{M{"pathType": "Prefix", "backend": M{"service": M{"port": M{}}}}}}}}}
 	case "config":
@@ -716,11 +759,147 @@ func initial(t v.Target, a v.Action) *obj {
 	}
 	return o
 }
+func desiredServicePorts(o *obj, ports []v.PortSpec) []any {
+	appProto := map[string]string{}
+	if o != nil {
+		for _, raw := range sliceAt(o, "spec", "ports") {
+			if m := c.As[M](raw); at[string](m, "name") != "" && at[string](m, "appProtocol") != "" {
+				appProto[at[string](m, "name")] = at[string](m, "appProtocol")
+			}
+		}
+	}
+	out := make([]any, len(ports))
+	for i, ps := range ports {
+		entry := M{"protocol": "TCP", "port": int64(ps.Port)}
+		if ps.Name != "" {
+			entry["name"] = ps.Name
+		} else if len(ports) == 1 {
+			entry["name"] = "http"
+		}
+		if ps.TargetPortName != "" {
+			entry["targetPort"] = ps.TargetPortName
+		} else {
+			entry["targetPort"] = int64(ps.ContainerPort)
+		}
+		if ap := appProto[ps.Name]; ap != "" {
+			entry["appProtocol"] = ap
+		}
+		out[i] = entry
+	}
+	return out
+}
+func matchServicePorts(svc *obj, want []v.PortSpec, allowLegacyNamed string) bool {
+	svcPorts := sliceAt(svc, "spec", "ports")
+	if len(want) == 0 || len(svcPorts) != len(want) {
+		return false
+	}
+	used := make([]bool, len(svcPorts))
+	for _, p := range want {
+		matched := false
+		for j, raw := range svcPorts {
+			if used[j] {
+				continue
+			}
+			m := c.As[M](raw)
+			if m == nil {
+				continue
+			}
+			if proto := at[string](m, "protocol"); proto != "" && proto != "TCP" {
+				continue
+			}
+			if (len(want) > 1 || p.Name != "") && at[string](m, "name") != p.Name {
+				continue
+			}
+			if valueInt(m["port"]) != p.Port {
+				continue
+			}
+			tp := m["targetPort"]
+			var tpOK bool
+			if p.TargetPortName != "" {
+				s, ok := tp.(string)
+				tpOK = ok && s == p.TargetPortName
+			} else {
+				tpOK = valueInt(tp) == p.ContainerPort || (tp == nil && p.Port == p.ContainerPort)
+				if !tpOK && allowLegacyNamed != "" {
+					s, ok := tp.(string)
+					tpOK = ok && s == allowLegacyNamed
+				}
+			}
+			if tpOK {
+				used[j], matched = true, true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+func mergeContainerPorts(o *obj, cont string, ports []v.PortSpec) []any {
+	raw := at[[]any](container(o, cont, true), "ports")
+	out := make([]any, 0, len(raw)+len(ports))
+	for _, item := range raw {
+		out = append(out, canonical(item))
+	}
+	for _, ps := range ports {
+		wantName := cmp.Or(ps.TargetPortName, ps.Name)
+		idx := -1
+		for i, item := range out {
+			m := c.As[M](item)
+			proto := at[string](m, "protocol")
+			if (proto == "" || proto == "TCP") && valueInt(m["containerPort"]) == ps.ContainerPort && (wantName == "" || at[string](m, "name") == wantName) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 && wantName != "" {
+			for i, item := range out {
+				if at[string](c.As[M](item), "name") == wantName {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			for i, item := range out {
+				m := c.As[M](item)
+				proto := at[string](m, "protocol")
+				if (proto == "" || proto == "TCP") && valueInt(m["containerPort"]) == ps.ContainerPort {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			m := c.As[M](out[idx])
+			if proto := at[string](m, "protocol"); proto != "" && proto != "TCP" {
+				m["protocol"] = "TCP"
+			}
+			m["containerPort"] = int64(ps.ContainerPort)
+			if wantName != "" {
+				m["name"] = wantName
+			}
+		} else {
+			entry := M{"containerPort": int64(ps.ContainerPort), "protocol": "TCP"}
+			if wantName != "" {
+				entry["name"] = wantName
+			}
+			out = append(out, entry)
+		}
+	}
+	return out
+}
 func desired(o *obj, t v.Target, a v.Action, id string, creating bool) v.Patch {
 	p := v.Patch{}
 	switch a.Type {
 	case "deploy":
-		p["track"], p["application"], p["image"], p["replicas"], p["containerPort"] = a.Track, t.App, a.Image, int64(*a.Replicas), int64(a.Port)
+		p["track"], p["application"], p["image"], p["replicas"] = a.Track, t.App, a.Image, int64(*a.Replicas)
+		if len(a.Ports) > 0 {
+			p["containerPorts"] = mergeContainerPorts(o, a.Container, a.Ports)
+		} else {
+			p["containerPort"] = int64(a.Port)
+		}
 		c.DoIf(a.ConfigMap != "" || a.Secret != "", func() { p["envFrom"] = references(o, a) })
 	case "configure":
 		p["envFrom"] = references(o, a)
@@ -732,8 +911,26 @@ func desired(o *obj, t v.Target, a v.Action, id string, creating bool) v.Patch {
 		c.Ensure(creating, v.Err(409, "CONFIG_VERSION_EXISTS", "use a new versioned ConfigMap name"))
 		p["configDigest"] = v.Digest(a.Data)
 	case "service":
-		c.Ensure(textAt(o, "spec", "type") == "" || textAt(o, "spec", "type") == "ClusterIP", v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP"))
-		p["selector"], p["port"], p["targetPort"] = M{appLabel: t.App, trackLabel: a.Track}, int64(a.Port), int64(cmp.Or(a.TargetPort, a.Port))
+		if creating {
+			c.Ensure(textAt(o, "spec", "type") == "" || textAt(o, "spec", "type") == "ClusterIP", v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP"))
+			p["selector"] = M{appLabel: t.App, trackLabel: a.Track}
+			if len(a.Ports) > 0 {
+				p["ports"] = desiredServicePorts(o, a.Ports)
+			} else {
+				p["port"], p["targetPort"] = int64(a.Port), int64(cmp.Or(a.TargetPort, a.Port))
+			}
+		} else {
+			c.Ensure(isSupportedService(o, true), v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP or LoadBalancer"))
+			p["selector"] = M{appLabel: t.App, trackLabel: a.Track}
+			if !matchServicePorts(o, a.EffectivePorts(), "") {
+				c.Ensure(textAt(o, "spec", "type") != "LoadBalancer", drift(res("Service", o.GetName()), "LoadBalancer Service ports do not match declaration; reconcile ports out-of-band to preserve allocated nodePorts"))
+				if len(a.Ports) > 0 {
+					p["ports"] = desiredServicePorts(o, a.Ports)
+				} else {
+					p["port"], p["targetPort"] = int64(a.Port), int64(cmp.Or(a.TargetPort, a.Port))
+				}
+			}
+		}
 	case "traffic":
 		return routePatch(o, a, creating)
 	case "ingress":
@@ -797,9 +994,11 @@ func slot(o *obj, cont, key string, write bool) (M, string) {
 		return ensureMap(ensureMap(ensureMap(spec, "template", write), "metadata", write), c.Pick(key == "restart", "annotations", "labels"), write), c.Pick(key == "restart", restartAnnotation, c.Pick(key == "track", trackLabel, appLabel))
 	case "image", "envFrom":
 		return container(o, cont, true), key
+	case "containerPorts":
+		return container(o, cont, true), "ports"
 	case "containerPort":
 		return one(container(o, cont, true), "ports", true), key
-	case "replicas", "selector", "rules", "parentRefs", "hostnames", "class":
+	case "replicas", "selector", "ports", "rules", "parentRefs", "hostnames", "class":
 		return spec, c.Pick(key == "class", "ingressClassName", key)
 	case "port", "targetPort":
 		return one(spec, "ports", true), key
@@ -922,26 +1121,28 @@ func (k *Kubernetes) routeReady(ctx context.Context, t *Task) {
 	})
 }
 func requiredReady(t *Task, svcName string) int {
-	return max(1, t.Action.MinReady, c.Pick(t.Protect != nil && (svcName == "" || t.Protect.Service == svcName), c.Deref(t.Protect).MinReady, 0))
+	return max(1, t.Action.MinReady, c.Pick(t.Protect != nil && (svcName == "" || t.Protect.Contains(svcName)), c.Deref(t.Protect).MinReady, 0))
 }
 func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 	for _, b := range t.Baselines {
-		if r := b.Resource; t.Protect != nil && r.Kind == "Service" && r.Name == t.Protect.Service || referencesObject(t.Action, r) {
+		if r := b.Resource; r.Kind == "Service" && t.Protect.Contains(r.Name) || referencesObject(t.Action, r) {
 			o := k.getOpt(ctx, t.Target, r)
 			c.Ensure(!(o == nil && b.UID != "" || o != nil && (del(o) || baseline(r, o) != b)), drift(r, "resource changed or disappeared since preview"))
 		}
 	}
 	if t.Protect != nil && ch.Resource.Kind == "Deployment" {
-		svcRes := res("Service", t.Protect.Service)
-		svc := k.mustGet(ctx, t.Target, svcRes)
-		sel := mapAt(svc, "spec", "selector")
-		c.Ensure(t.Action.Type != "deploy" || sel[trackLabel] == nil || t.Action.Track != sel[trackLabel], v.Err(409, "TRACK_ALREADY_LIVE", "candidate track already receives requests from the protected Service"))
-		if !ch.Created {
-			o, adoptedUID := k.mustGet(ctx, t.Target, ch.Resource), ""
-			c.DoIf(sel[appLabel] != t.Target.App || sel[trackLabel] == nil, func() { _ = c.Try(func() { adoptedUID = k.originalOwner(ctx, t.Target, svcRes, uid(svc), sel) }) })
-			c.Ensure(!threatens(sel, o, c.Pick(ch.Remove, v.Patch{"replicas": 0}, ch.After), t.Protect.MinReady, adoptedUID), v.Err(409, "AVAILABILITY_RISK", "cannot remove the protected Service's serving track or scale below the required capacity"))
+		for _, svcName := range t.Protect.AllServices() {
+			svcRes := res("Service", svcName)
+			svc := k.mustGet(ctx, t.Target, svcRes)
+			sel := mapAt(svc, "spec", "selector")
+			c.Ensure(t.Action.Type != "deploy" || sel[trackLabel] == nil || t.Action.Track != sel[trackLabel], v.Err(409, "TRACK_ALREADY_LIVE", "candidate track already receives requests from the protected Service"))
+			if !ch.Created {
+				o, adoptedUID := k.mustGet(ctx, t.Target, ch.Resource), ""
+				c.DoIf(sel[appLabel] != t.Target.App || sel[trackLabel] == nil, func() { _ = c.Try(func() { adoptedUID = k.originalOwner(ctx, t.Target, svcRes, uid(svc), sel) }) })
+				c.Ensure(!threatens(sel, o, c.Pick(ch.Remove, v.Patch{"replicas": 0}, ch.After), t.Protect.MinReady, adoptedUID), v.Err(409, "AVAILABILITY_RISK", "cannot remove the protected Service's serving track or scale below the required capacity"))
+			}
+			c.DoIf(ch.Remove || t.Undo == nil, func() { k.readyService(ctx, t.Target, svc, t.Protect.MinReady, t.DrainPorts[svcName], nil) })
 		}
-		c.DoIf(ch.Remove || t.Undo == nil, func() { k.readyService(ctx, t.Target, svc, t.Protect.MinReady) })
 	}
 	if ch.Remove {
 		return
@@ -955,14 +1156,55 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 					checked[name] = true
 					svc := k.mustGet(ctx, t.Target, res("Service", name))
 					k.serviceBackend(ctx, svc, t.Target, valueInt(ref["port"]))
-					k.readyService(ctx, t.Target, svc, requiredReady(t, name))
+					k.readyService(ctx, t.Target, svc, requiredReady(t, name), nil, nil)
 				}
 			}
 		}
 		c.Ensure(len(checked) > 0, drift(ch.Resource, "missing Service backends"))
 	} else if ch.Resource.Kind == "Service" {
-		minR := max(t.Action.MinReady, c.Pick(t.Undo != nil && t.Undo.Drain != nil, 1, 0), c.Pick(t.Protect != nil && t.Protect.Service == ch.Resource.Name, c.Deref(t.Protect).MinReady, 0))
-		c.Ensure(minR == 0 || len(k.servicePods(ctx, t.Target, ch.Resource, ch.UID, c.As[M](ch.After["selector"]))) >= minR, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks %d ready Pods", ch.Resource.Name, minR))
+		minR := max(t.Action.MinReady, c.Pick(t.Undo != nil && t.Undo.Drain != nil, 1, 0), c.Pick(t.Protect.Contains(ch.Resource.Name), c.Deref(t.Protect).MinReady, 0))
+		targetSel := c.As[M](ch.After["selector"])
+		var newPods map[string]string
+		if minR > 0 {
+			newPods = k.servicePods(ctx, t.Target, ch.Resource, ch.UID, targetSel)
+			c.Ensure(len(newPods) >= minR, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks %d ready Pods", ch.Resource.Name, minR))
+		}
+		if !ch.Created && minR > 0 {
+			curSvc := k.mustGet(ctx, t.Target, ch.Resource)
+			if isLocalTraffic(curSvc) {
+				mode := cmp.Or(t.Action.LocalTrafficMode, t.Protect.LocalTrafficModeFor(ch.Resource.Name))
+				if t.Undo != nil && mode == "preserveNodes" {
+					mode = "requireOverlap"
+				}
+				var oldNodes map[string]bool
+				_ = c.Try(func() {
+					oldNodes = podNodes(k.servicePods(ctx, t.Target, ch.Resource, ch.UID, mapAt(curSvc, "spec", "selector")))
+				})
+				checkLocalNodes(ch.Resource.Name, podNodes(newPods), minR, &localExpectation{mode: mode, oldNodes: oldNodes})
+			}
+		}
+		if t.Undo == nil && t.Protect != nil && len(t.Protect.AllServices()) > 1 && t.Protect.Contains(ch.Resource.Name) && len(targetSel) > 0 {
+			for _, otherName := range t.Protect.AllServices() {
+				if otherName == ch.Resource.Name {
+					continue
+				}
+				otherRes := res("Service", otherName)
+				otherSvc := k.mustGet(ctx, t.Target, otherRes)
+				c.Ensure(!del(otherSvc) && isSupportedService(otherSvc, true), drift(otherRes, "protected Service is deleting or unsupported"))
+				if wantPorts := t.DrainPorts[otherName]; len(wantPorts) > 0 {
+					c.Ensure(matchServicePorts(otherSvc, wantPorts, ""), drift(otherRes, "protected Service ports do not match declaration"))
+				}
+				if isLocalTraffic(otherSvc) && minR > 0 {
+					otherNew := k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), targetSel)
+					c.Ensure(len(otherNew) >= t.Protect.MinReady, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks %d ready Pods", otherName, t.Protect.MinReady))
+					var otherOldNodes map[string]bool
+					_ = c.Try(func() {
+						otherOldNodes = podNodes(k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), mapAt(otherSvc, "spec", "selector")))
+					})
+					checkLocalNodes(otherName, podNodes(otherNew), t.Protect.MinReady, &localExpectation{mode: t.Protect.LocalTrafficModeFor(otherName), oldNodes: otherOldNodes})
+				}
+			}
+		}
 	}
 }
 func referencesObject(a v.Action, r v.Resource) bool {
@@ -998,7 +1240,7 @@ func compare(o *obj, cont string, expected v.Patch) {
 	c.Ensure(len(changed) == 0, drift(res(o.GetKind(), o.GetName()), "different managed fields: "+strings.Join(changed, ", ")))
 }
 func fieldKey(ch *v.Change, name string) managedKey {
-	return c.Pick(name == "image" || name == "envFrom" || name == "containerPort", managedKey{ch.Resource, ch.Container}, managedKey{resource: ch.Resource})
+	return c.Pick(name == "image" || name == "envFrom" || name == "containerPort" || name == "containerPorts", managedKey{ch.Resource, ch.Container}, managedKey{resource: ch.Resource})
 }
 func managedFields(r *v.Run) map[managedKey]snapshot {
 	last := map[managedKey]snapshot{}
@@ -1082,8 +1324,112 @@ func (k *workloadView) Verify(ctx context.Context, r *v.Run) (err error) {
 	}
 	return nil
 }
-func isClusterIP(s *obj) bool {
-	return textAt(s, "spec", "type") == "ClusterIP" && textAt(s, "spec", "clusterIP") != "None" && field(s, "spec", "publishNotReadyAddresses") != true
+func isSupportedService(s *obj, allowLB bool) bool {
+	if field(s, "spec", "publishNotReadyAddresses") == true {
+		return false
+	}
+	switch textAt(s, "spec", "type") {
+	case "", "ClusterIP":
+		return textAt(s, "spec", "clusterIP") != "None"
+	case "LoadBalancer":
+		return allowLB && len(mapAt(s, "spec", "selector")) > 0
+	default:
+		return false
+	}
+}
+func isLocalTraffic(s *obj) bool {
+	return textAt(s, "spec", "externalTrafficPolicy") == "Local"
+}
+func podNodes(pods map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range pods {
+		if n != "" {
+			out[n] = true
+		}
+	}
+	return out
+}
+func checkLocalNodes(svcName string, localNodes map[string]bool, minimum int, lc *localExpectation) {
+	minLocal := 1
+	if lc != nil && lc.minLocalNodes > minLocal {
+		minLocal = lc.minLocalNodes
+	}
+	c.Ensure(len(localNodes) >= minLocal, v.Err(409, "INSUFFICIENT_LOCAL_BACKENDS", "Service %s has %d locally healthy nodes across all ports, need %d", svcName, len(localNodes), minLocal))
+	if lc == nil || len(lc.oldNodes) == 0 {
+		return
+	}
+	switch cmp.Or(lc.mode, "requireOverlap") {
+	case "preserveNodes":
+		for n := range lc.oldNodes {
+			c.Ensure(localNodes[n], v.Err(409, "LOCAL_NODE_COVERAGE", "Service %s candidate misses currently serving local node %s", svcName, n))
+		}
+	case "requireOverlap":
+		need := min(len(lc.oldNodes), max(1, minimum))
+		c.Ensure(len(localNodes) >= need, v.Err(409, "LOCAL_NODE_COVERAGE", "Service %s candidate spans %d local nodes, need at least %d", svcName, len(localNodes), need))
+		overlap := false
+		for n := range lc.oldNodes {
+			if localNodes[n] {
+				overlap = true
+				break
+			}
+		}
+		c.Ensure(overlap, v.Err(409, "LOCAL_NODE_COVERAGE", "Service %s candidate shares no local nodes with currently serving backends", svcName))
+	case "anyNode":
+		need := min(len(lc.oldNodes), max(1, minimum))
+		c.Ensure(len(localNodes) >= need, v.Err(409, "LOCAL_NODE_COVERAGE", "Service %s candidate spans %d local nodes, need at least %d", svcName, len(localNodes), need))
+	}
+}
+func servicePortsFromSvc(svc *obj) []v.PortSpec {
+	raw := sliceAt(svc, "spec", "ports")
+	out := make([]v.PortSpec, 0, len(raw))
+	for _, item := range raw {
+		m := c.As[M](item)
+		if m == nil {
+			continue
+		}
+		p := v.PortSpec{Name: at[string](m, "name"), Port: valueInt(m["port"])}
+		if s, ok := m["targetPort"].(string); ok {
+			p.TargetPortName = s
+		} else {
+			p.ContainerPort = cmp.Or(valueInt(m["targetPort"]), p.Port)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+func matchEndpointPort(epPort M, expected []v.PortSpec) (string, bool) {
+	if epPort == nil || epPort["protocol"] != "TCP" {
+		return "", false
+	}
+	portNum := valueInt(epPort["port"])
+	if portNum <= 0 {
+		return "", false
+	}
+	epName := at[string](epPort, "name")
+	for _, p := range expected {
+		if p.ContainerPort != 0 && portNum != p.ContainerPort {
+			continue
+		}
+		if p.Name != "" && epName != p.Name {
+			continue
+		}
+		return p.Key(), true
+	}
+	return "", false
+}
+func planServicePorts(plan v.Plan) map[string][]v.PortSpec {
+	var out map[string][]v.PortSpec
+	for i := range plan.Steps {
+		if a := plan.Steps[i].Action; a.Type == "service" {
+			if ports := a.EffectivePorts(); len(ports) > 0 {
+				if out == nil {
+					out = map[string][]v.PortSpec{}
+				}
+				out[a.Name] = ports
+			}
+		}
+	}
+	return out
 }
 func matchesSelector(sel, podLabels M) bool {
 	ok := len(sel) > 0
@@ -1116,12 +1462,12 @@ func depReady(o *obj) bool {
 	d := integer(o, "spec", "replicas")
 	return !del(o) && integer(o, "status", "observedGeneration") >= o.GetGeneration() && integer(o, "status", "availableReplicas") == d && integer(o, "status", "updatedReplicas") == d && integer(o, "status", "replicas") == d
 }
-func (k *Kubernetes) podsForSelector(ctx context.Context, t v.Target, sel M, depUID string) (ready map[string]bool, err error) {
+func (k *Kubernetes) podsForSelector(ctx context.Context, t v.Target, sel M, depUID string) (ready map[string]string, err error) {
 	defer c.Catch(&err)
 	ready, _ = k.selectedPods(ctx, t, sel, depUID)
 	return ready, nil
 }
-func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, depUID string) (map[string]bool, []obj) {
+func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, depUID string) (map[string]string, []obj) {
 	sel := labels.Set{}
 	for key, val := range selector {
 		s, ok := val.(string)
@@ -1129,13 +1475,13 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 		sel[key] = s
 	}
 	c.Ensure(len(sel) > 0, v.Err(409, "INVALID_BACKEND", "empty Service selector"))
-	items, ready, selected, setName := c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{LabelSelector: sel.String()})).Items, map[string]bool{}, map[string]bool{}, ""
+	items, ready, selected, setName := c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{LabelSelector: sel.String()})).Items, map[string]string{}, map[string]bool{}, ""
 	for i := range items {
 		if depUID != "" {
 			ref := ownerRef(&items[i], "ReplicaSet")
 			selected[string(ref.UID)], setName = true, ref.Name
 		}
-		c.PutIf(ready, podReady(&items[i]), uid(&items[i]), true)
+		c.PutIf(ready, podReady(&items[i]), uid(&items[i]), textAt(&items[i], "spec", "nodeName"))
 	}
 	if len(selected) > 0 {
 		owners := k.podOwners(ctx, t, map[string]bool{depUID: true}, c.Pick(len(selected) > 1, "", setName))
@@ -1145,8 +1491,8 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 	}
 	return ready, items
 }
-func (k *Kubernetes) readyService(ctx context.Context, t v.Target, s *obj, m int) {
-	k.verifyEndpoints(ctx, t, s, m, k.servicePods(ctx, t, res("Service", s.GetName()), uid(s), mapAt(s, "spec", "selector")), 0)
+func (k *Kubernetes) readyService(ctx context.Context, t v.Target, s *obj, m int, expectedPorts []v.PortSpec, lc *localExpectation) {
+	k.verifyEndpoints(ctx, t, s, m, k.servicePods(ctx, t, res("Service", s.GetName()), uid(s), mapAt(s, "spec", "selector")), expectedPorts, lc)
 }
 func (k *Kubernetes) walkEndpoints(ctx context.Context, t v.Target, svc *obj, fn func(*obj, string, []any)) {
 	for i, l := 0, c.Must(k.client(t, "EndpointSlice").List(ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + svc.GetName()})); i < len(l.Items); i++ {
@@ -1155,23 +1501,78 @@ func (k *Kubernetes) walkEndpoints(ctx context.Context, t v.Target, svc *obj, fn
 		}
 	}
 }
-func (k *Kubernetes) verifyEndpoints(ctx context.Context, t v.Target, svc *obj, minimum int, pods map[string]bool, adoptionPort int) {
-	seen := map[string]bool{}
+func (k *Kubernetes) verifyEndpoints(ctx context.Context, t v.Target, svc *obj, minimum int, pods map[string]string, expectedPorts []v.PortSpec, lc *localExpectation) {
+	isLocal := isLocalTraffic(svc)
+	if len(expectedPorts) == 0 && len(sliceAt(svc, "spec", "ports")) > 1 {
+		expectedPorts = servicePortsFromSvc(svc)
+	}
+	seenAll, localAll := map[string]bool{}, map[string]bool{}
+	seenByPort, nodesByPort := make(map[string]map[string]bool, len(expectedPorts)), make(map[string]map[string]bool, len(expectedPorts))
+	for _, p := range expectedPorts {
+		pk := p.Key()
+		seenByPort[pk], nodesByPort[pk] = map[string]bool{}, map[string]bool{}
+	}
 	k.walkEndpoints(ctx, t, svc, func(s *obj, id string, eps []any) {
 		owned := id == uid(svc)
-		if adoptionPort != 0 && len(eps) > 0 {
-			port := one(s.Object, "ports", false)
-			c.Ensure(owned && port != nil && port["protocol"] == "TCP" && valueInt(port["port"]) == adoptionPort, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
+		var matchedKeys []string
+		if len(expectedPorts) > 0 && len(eps) > 0 {
+			c.Ensure(owned, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
+			epPorts := sliceAt(s, "ports")
+			c.Ensure(len(epPorts) > 0, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
+			for _, rawP := range epPorts {
+				pk, ok := matchEndpointPort(c.As[M](rawP), expectedPorts)
+				c.Ensure(ok, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
+				matchedKeys = append(matchedKeys, pk)
+			}
 		}
 		for _, raw := range c.Pick(owned, eps, nil) {
-			if item := c.As[M](raw); at[M](item, "conditions")["ready"] == true {
-				podUID := at[string](at[M](item, "targetRef"), "uid")
-				c.Ensure(pods[podUID], v.Err(409, "BACKENDS_CONVERGING", "Service %s still includes a stale backend", svc.GetName()))
-				seen[podUID] = true
+			item := c.As[M](raw)
+			cond := at[M](item, "conditions")
+			if cond["ready"] != true || cond["terminating"] == true || cond["serving"] == false {
+				continue
+			}
+			podUID := at[string](at[M](item, "targetRef"), "uid")
+			podNode, ok := pods[podUID]
+			c.Ensure(ok, v.Err(409, "BACKENDS_CONVERGING", "Service %s still includes a stale backend", svc.GetName()))
+			epNode := at[string](item, "nodeName")
+			if isLocal {
+				c.Ensure(epNode != "" && podNode != "" && epNode == podNode, v.Err(409, "BACKENDS_CONVERGING", "Service %s EndpointSlice missing or mismatched nodeName for externalTrafficPolicy Local", svc.GetName()))
+				localAll[epNode] = true
+			}
+			seenAll[podUID] = true
+			for _, pk := range matchedKeys {
+				seenByPort[pk][podUID] = true
+				if isLocal {
+					nodesByPort[pk][epNode] = true
+				}
 			}
 		}
 	})
-	c.Ensure(len(seen) >= minimum, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s has %d verified backends, need %d", svc.GetName(), len(seen), minimum))
+	if len(expectedPorts) > 0 {
+		for _, p := range expectedPorts {
+			pk := p.Key()
+			c.Ensure(len(seenByPort[pk]) >= minimum, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s port %s has %d verified backends, need %d", svc.GetName(), cmp.Or(p.Name, fmt.Sprint(p.Port)), len(seenByPort[pk]), minimum))
+		}
+		if isLocal {
+			localNodes := map[string]bool{}
+			for n := range nodesByPort[expectedPorts[0].Key()] {
+				all := true
+				for _, p := range expectedPorts[1:] {
+					if !nodesByPort[p.Key()][n] {
+						all = false
+						break
+					}
+				}
+				c.PutIf(localNodes, all, n, true)
+			}
+			checkLocalNodes(svc.GetName(), localNodes, minimum, lc)
+		}
+	} else {
+		c.Ensure(len(seenAll) >= minimum, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s has %d verified backends, need %d", svc.GetName(), len(seenAll), minimum))
+		if isLocal {
+			checkLocalNodes(svc.GetName(), localAll, minimum, lc)
+		}
+	}
 }
 func deploymentFacts(o *obj) M {
 	list := sliceAt(o, "spec", "template", "spec", "containers")
@@ -1330,18 +1731,45 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		label := textAt(dep, "spec", "template", "metadata", "labels", key)
 		c.Ensure(label == "" || label == want, adoptErr(d, "Pod labels conflict with the declared slot"))
 	}
-	fields := desired(dep, t, v.Action{Type: "deploy", Name: d.Name, Image: ref.Image, Container: app.Container, Replicas: &ref.Replicas, Port: app.Port, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}, "", false)
+	depAct := v.Action{Type: "deploy", Name: d.Name, Image: ref.Image, Container: app.Container, Replicas: &ref.Replicas, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}
+	if len(app.Ports) > 0 {
+		depAct.Ports = app.Ports
+	} else {
+		depAct.Port = app.Port
+	}
+	fields := desired(dep, t, depAct, "", false)
 	delete(fields, "track")
 	delete(fields, "application")
 	c.Ensure(c.Try(func() { compare(dep, app.Container, fields) }) == nil, adoptErr(d, "container, port or configuration differs from the selected version"))
-	svc, sr := load("Service", app.Service), res("Service", app.Service)
-	sel, port, cp := mapAt(svc, "spec", "selector"), one(mapAt(svc, "spec"), "ports", false), one(container(dep, app.Container, false), "ports", false)
-	c.Ensure(len(sel) > 0 && isClusterIP(svc) && port != nil && cp != nil && port["protocol"] == "TCP" && cp["protocol"] == "TCP" && valueInt(port["port"]) == app.PublicPort() && (port["targetPort"] != nil && port["targetPort"] == cp["name"] || valueInt(port["targetPort"]) == app.Port), adoptErr(sr, "Service selector, type or port does not match the application"))
-	pods, selected := k.selectedPods(ctx, t, sel, uid(dep))
-	c.DoIf(report != nil, func() { report.runningPods(pods, selected) })
-	c.Ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
-	k.verifyEndpoints(ctx, t, svc, ref.Replicas, pods, app.Port)
-	state.ServiceSelectorDigest = v.Digest(sel)
+	var legacyNamed string
+	if len(app.Ports) == 0 {
+		cp := one(container(dep, app.Container, false), "ports", false)
+		c.Ensure(cp != nil && cp["protocol"] == "TCP", adoptErr(d, "container port must be TCP"))
+		legacyNamed = at[string](cp, "name")
+	}
+	svcsSpec := app.EffectiveServices()
+	svcs := make([]*obj, 0, len(svcsSpec))
+	for _, svcSpec := range svcsSpec {
+		svc, sr := load("Service", svcSpec.Name), res("Service", svcSpec.Name)
+		sel, wantPorts := mapAt(svc, "spec", "selector"), app.ServicePorts(svcSpec.Name)
+		c.Ensure(len(sel) > 0 && isSupportedService(svc, true) && matchServicePorts(svc, wantPorts, legacyNamed), adoptErr(sr, "Service selector, type or port does not match the application"))
+		pods, selected := k.selectedPods(ctx, t, sel, uid(dep))
+		c.DoIf(report != nil && len(svcs) == 0, func() { report.runningPods(pods, selected) })
+		c.Ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
+		k.verifyEndpoints(ctx, t, svc, ref.Replicas, pods, wantPorts, nil)
+		if len(svcsSpec) == 1 && len(app.Services) == 0 {
+			state.ServiceSelectorDigest = v.Digest(sel)
+		} else {
+			if state.ServiceSelectors == nil {
+				state.ServiceSelectors = make(map[string]string, len(svcsSpec))
+			}
+			state.ServiceSelectors[svcSpec.Name] = v.Digest(sel)
+			if len(svcsSpec) == 1 {
+				state.ServiceSelectorDigest = v.Digest(sel)
+			}
+		}
+		svcs = append(svcs, svc)
+	}
 	c.Ensure(ref.ConfigMap == "" || matchesConfig(load("ConfigMap", ref.ConfigMap), ref.ConfigDigest), adoptErr(d, "need the matching immutable ConfigMap"))
 	c.DoIf(app.Route != nil, func() {
 		route := load("HTTPRoute", app.Route.Name)
@@ -1349,27 +1777,46 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		stableRoute(app, route)
 	})
 	slot := c.Pick(app.Slots[0] == ref.Slot, app.Slots[1], app.Slots[0])
-	cloneSlot(dep, svc, t, v.Action{Type: "deploy", Name: slot.Deployment, Track: slot.Track, Container: app.Container, Port: app.Port})
+	cloneAct := v.Action{Type: "deploy", Name: slot.Deployment, Track: slot.Track, Container: app.Container}
+	if len(app.Ports) > 0 {
+		cloneAct.Ports = app.Ports
+	} else {
+		cloneAct.Port = app.Port
+	}
+	cloneSlot(dep, svcs, t, cloneAct)
 	return state
 }
-func cloneSlot(dep, svc *obj, t v.Target, a v.Action) *obj {
+func cloneSlot(dep *obj, svcs []*obj, t v.Target, a v.Action) *obj {
 	r, selector := res("Deployment", dep.GetName()), metav1.LabelSelector{}
 	c.Ensure(runtime.DefaultUnstructuredConverter.FromUnstructured(mapAt(dep, "spec", "selector"), &selector) == nil && len(selector.MatchLabels) > 0 && len(selector.MatchExpressions) == 0, adoptErr(r, "only matchLabels Deployment selectors are supported"))
-	template, found, terr := unstructured.NestedMap(dep.Object, "spec", "template")
+	rawTemplate, found, terr := unstructured.NestedMap(dep.Object, "spec", "template")
+	c.Ensure(terr == nil && found, adoptErr(r, "missing Pod template or shared persistent/host volumes"))
+	template := runtime.DeepCopyJSON(rawTemplate)
 	vols, _, _ := unstructured.NestedSlice(template, "spec", "volumes")
-	c.Ensure(terr == nil && found && !slices.ContainsFunc(vols, func(raw any) bool {
+	c.Ensure(!slices.ContainsFunc(vols, func(raw any) bool {
 		return c.As[M](raw)["persistentVolumeClaim"] != nil || c.As[M](raw)["hostPath"] != nil
 	}), adoptErr(r, "missing Pod template or shared persistent/host volumes"))
-	svcLabels, ok, _ := unstructured.NestedStringMap(svc.Object, "spec", "selector")
 	labelsMap, _, _ := unstructured.NestedStringMap(template, "metadata", "labels")
-	c.Ensure(ok && len(svcLabels) > 0 && len(labelsMap) > 0, adoptErr(r, "missing Service selector or Pod labels"))
-	maps.DeleteFunc(labelsMap, func(k, _ string) bool {
-		_, a := selector.MatchLabels[k]
-		_, b := svcLabels[k]
-		return a || b
-	})
+	c.Ensure(len(svcs) > 0 && len(labelsMap) > 0, adoptErr(r, "missing Service selector or Pod labels"))
+	stripKeys := make(map[string]bool, len(selector.MatchLabels)+len(svcs)*2)
+	for k := range selector.MatchLabels {
+		stripKeys[k] = true
+	}
+	svcSels := make([]map[string]string, 0, len(svcs))
+	for _, svc := range svcs {
+		svcLabels, ok, _ := unstructured.NestedStringMap(svc.Object, "spec", "selector")
+		c.Ensure(ok && len(svcLabels) > 0, adoptErr(r, "missing Service selector or Pod labels"))
+		for k := range svcLabels {
+			stripKeys[k] = true
+		}
+		svcSels = append(svcSels, svcLabels)
+	}
+	maps.DeleteFunc(labelsMap, func(k, _ string) bool { return stripKeys[k] })
 	labelsMap[appLabel], labelsMap[trackLabel], labelsMap[instanceLabel] = t.App, a.Track, a.Name
-	c.Ensure(!labels.SelectorFromSet(selector.MatchLabels).Matches(labels.Set(labelsMap)) && !labels.SelectorFromSet(svcLabels).Matches(labels.Set(labelsMap)), adoptErr(r, "candidate would overlap the live selectors"))
+	c.Ensure(!labels.SelectorFromSet(selector.MatchLabels).Matches(labels.Set(labelsMap)), adoptErr(r, "candidate would overlap the live selectors"))
+	for _, svcLabels := range svcSels {
+		c.Ensure(!labels.SelectorFromSet(svcLabels).Matches(labels.Set(labelsMap)), adoptErr(r, "candidate would overlap the live selectors"))
+	}
 	c.Check(unstructured.SetNestedStringMap(template, labelsMap, "metadata", "labels"))
 	next := initial(t, a)
 	next.Object["spec"].(M)["template"] = template
@@ -1379,17 +1826,22 @@ func (k *Kubernetes) newObject(ctx context.Context, t *Task) *obj {
 	if t.Action.Type != "deploy" || t.Release == nil || t.Release.Stable == nil || t.Release.Stable.Adopted == nil {
 		return initial(t.Target, t.Action)
 	}
-	found := map[string]*obj{}
+	var dep *obj
+	var svcs []*obj
 	for _, b := range t.Release.Stable.Adopted.Resources {
 		if b.Resource.Kind == "Deployment" || b.Resource.Kind == "Service" {
 			o := k.mustGet(ctx, t.Target, b.Resource)
 			c.Ensure(baseline(b.Resource, o) == b && !del(o) && metav1.GetControllerOf(o) == nil, drift(b.Resource, "adoption baseline changed"))
 			k.owned(ctx, t.Target, b.Resource, o)
-			found[b.Resource.Kind] = o
+			if b.Resource.Kind == "Deployment" {
+				dep = o
+			} else {
+				svcs = append(svcs, o)
+			}
 		}
 	}
-	c.Ensure(found["Deployment"] != nil && found["Service"] != nil, errors.New("missing adoption baseline"))
-	return cloneSlot(found["Deployment"], found["Service"], t.Target, t.Action)
+	c.Ensure(dep != nil && len(svcs) > 0, errors.New("missing adoption baseline"))
+	return cloneSlot(dep, svcs, t.Target, t.Action)
 }
 func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource, id string, sel M) string {
 	if _, s, ok := k.bindingOf(ctx, t, r); ok && id != "" && len(sel) > 0 && s.UID == id && s.Original != nil && s.Original.SelectorDigest == v.Digest(sel) && s.Original.DeploymentUID != "" {
@@ -1398,7 +1850,7 @@ func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource
 	c.Ensure(false, v.Err(409, "INVALID_BACKEND", "expected the managed or the verified original selector for this Service"))
 	return ""
 }
-func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, id string, sel M) map[string]bool {
+func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, id string, sel M) map[string]string {
 	ownerUID := ""
 	c.DoIf(sel[appLabel] != t.App || sel[trackLabel] == nil, func() { ownerUID = k.originalOwner(ctx, t, r, id, sel) })
 	ready, _ := k.selectedPods(ctx, t, sel, ownerUID)
@@ -1409,14 +1861,31 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	ready := workflow.Latest(r, "ready")
 	c.Ensure(workflow.Done(ready), v.Err(409, "NOT_READY", "candidate readiness is missing"))
 	k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}})
+	pending := PendingBaselines(r)
+	var switches []*v.Attempt
+	seenSvc := map[string]bool{}
 	for i := len(r.Steps) - 1; i >= 0; i-- {
-		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch") {
-			j := workflow.Index(r.Plan, a.StepID)
-			c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoute: a.Change, Protect: r.Plan.Protect, Baselines: PendingBaselines(r)}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
-			return nil
+		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded {
+			if a.Type == "traffic" {
+				j := workflow.Index(r.Plan, a.StepID)
+				c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+				return nil
+			}
+			if (a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-")) && a.Change != nil && !seenSvc[a.Change.Resource.Name] {
+				seenSvc[a.Change.Resource.Name] = true
+				switches = append(switches, a)
+			}
 		}
 	}
-	return v.Err(409, "NOT_READY", "no applied route for the waiting decision")
+	c.Ensure(len(switches) > 0, v.Err(409, "NOT_READY", "no applied route for the waiting decision"))
+	for _, svc := range r.Plan.Protect.AllServices() {
+		c.Ensure(seenSvc[svc], v.Err(409, "NOT_READY", "missing applied switch for protected Service %s", svc))
+	}
+	for _, a := range switches {
+		j := workflow.Index(r.Plan, a.StepID)
+		c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+	}
+	return nil
 }
 func (k *Kubernetes) owned(ctx context.Context, t v.Target, r v.Resource, o *obj) {
 	_, s, ok := k.bindingOf(ctx, t, r)
@@ -1463,10 +1932,13 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 		k.owned(ctx, t, r, o)
 		return o
 	}
-	for _, a := range workflow.StableActions(app, ref)[:2] {
+	for _, a := range workflow.StableActions(app, ref) {
+		if a.Type == "traffic" {
+			continue
+		}
 		o := load(a.Resource())
 		compare(o, a.Container, desired(o, t, a, "", false))
-		c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady) })()
+		c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady, a.EffectivePorts(), nil) })()
 	}
 	c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
 	c.DoIf(app.Route != nil, func() { stableRoute(app, load(res("HTTPRoute", app.Route.Name))) })
@@ -1474,7 +1946,7 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 }
 func stableRoute(app v.Application, route *obj) {
 	rt := app.Route
-	want := routePatch(nil, v.Action{Type: "traffic", Name: rt.Name, Port: app.PublicPort(), Host: rt.Host, Path: rt.Path, Traffic: &v.Traffic{Gateway: rt.Gateway, StableService: app.Service, CandidateService: app.PreviewService, Percent: new(0)}}, true)
+	want := routePatch(nil, v.Action{Type: "traffic", Name: rt.Name, Port: app.PublicPort(), Host: rt.Host, Path: rt.Path, Traffic: &v.Traffic{Gateway: rt.Gateway, StableService: app.PrimaryService(), CandidateService: app.PreviewService, Percent: new(0)}}, true)
 	c.Ensure(routeAccepted(route) && sameBaseline(values(route, "", want), want), drift(res("HTTPRoute", rt.Name), "expected an accepted route to the official Service"))
 }
 func (x *stableCheck) diff(bad bool, r v.Resource, o *obj, key string, want, got any, repairable, health bool) {
@@ -1529,7 +2001,7 @@ func unprefixedConfig(ct M) (name string) {
 	}
 	return name
 }
-func (x *stableCheck) runningPods(ready map[string]bool, pods []obj) {
+func (x *stableCheck) runningPods(ready map[string]string, pods []obj) {
 	type rev struct{ image, config string }
 	counts, mismatched, app, ref := map[rev]v.PodVersion{}, 0, x.app, x.ref
 	for i := range pods {
@@ -1543,7 +2015,8 @@ func (x *stableCheck) runningPods(ready map[string]bool, pods []obj) {
 			}
 			mismatched += c.Pick(g.image != ref.Image || g.config != ref.ConfigMap, 1, 0)
 			pv := counts[g]
-			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(ready[uid(p)], 1, 0)
+			_, isReady := ready[uid(p)]
+			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(isReady, 1, 0)
 			counts[g] = pv
 		}
 	}
@@ -1573,9 +2046,14 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 			x.diff(d != ref.ConfigDigest, r, cfg, "configDigest", ref.ConfigDigest, d, false, false)
 		}
 	}
+	adoptedChecked, adoptedErr := false, error(nil)
+	allServing, seenService, podsReported := true, false, false
 	for _, a := range workflow.StableActions(app, ref) {
 		r, o := a.Resource(), x.load(ctx, a.Resource())
 		if o == nil {
+			if a.Type == "service" {
+				allServing = false
+			}
 			continue
 		}
 		switch a.Type {
@@ -1594,14 +2072,18 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 			x.diff(!x.ready, r, o, "readiness", "ready", "not ready", false, true)
 			x.diff(field(o, "spec", "paused") == true, r, o, "paused", false, true, false, false)
 		case "service":
+			seenService = true
 			if ref.Adopted != nil {
-				err := c.Try(func() { x.k.checkOriginal(ctx, app, ref, &x) })
-				c.Ensure(err == nil || isFault(err) || apierrors.IsNotFound(err), err)
-				x.serving = err == nil
-				x.diff(err != nil, r, o, "adoptedReadiness", "confirmed", "unverified", false, true)
+				if !adoptedChecked {
+					adoptedChecked = true
+					adoptedErr = c.Try(func() { x.k.checkOriginal(ctx, app, ref, &x) })
+					c.Ensure(adoptedErr == nil || isFault(adoptedErr) || apierrors.IsNotFound(adoptedErr), adoptedErr)
+				}
+				allServing = allServing && adoptedErr == nil
+				x.diff(adoptedErr != nil, r, o, "adoptedReadiness", "confirmed", "unverified", false, true)
 				continue
 			}
-			x.diff(!isClusterIP(o), r, o, "routing", "ready ClusterIP", "unsupported service", false, false)
+			x.diff(!isSupportedService(o, true), r, o, "routing", "ready ClusterIP or LoadBalancer", "unsupported service", false, false)
 		case "traffic":
 			x.diff(!routeAccepted(o), r, o, "accepted", true, false, false, true)
 			if app.Route != nil {
@@ -1619,6 +2101,9 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 			got = values(o, a.Container, want)
 		}) != nil {
 			x.diff(true, r, o, "definition", "stable fields", "unsupported structure", false, false)
+			if a.Type == "service" {
+				allServing = false
+			}
 			continue
 		} else if a.Type == "traffic" && sameBaseline(got, want) {
 			continue
@@ -1630,19 +2115,25 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		}
 		c.AddIf(&x.changes, len(changed) > 0, correction{o, a, changed})
 		if a.Type == "service" {
+			svcOK := false
 			if x.dep != nil {
 				serr := c.Try(func() {
 					pods, live := x.k.selectedPods(ctx, app.Target, c.As[M](want["selector"]), uid(x.dep))
-					x.runningPods(pods, live)
-					c.DoIf(len(changed) == 0, func() { x.k.verifyEndpoints(ctx, app.Target, o, app.MinReady, pods, app.Port) })
+					if !podsReported {
+						podsReported = true
+						x.runningPods(pods, live)
+					}
+					c.DoIf(len(changed) == 0, func() { x.k.verifyEndpoints(ctx, app.Target, o, app.MinReady, pods, a.EffectivePorts(), nil) })
 				})
 				c.Ensure(serr == nil || isFault(serr), serr)
 				x.diff(isFault(serr, "FOREIGN_BACKEND"), r, o, "backendOwnership", "stable deployment", "unverified owners or ports", false, false)
-				x.serving = serr == nil && len(changed) == 0
+				svcOK = serr == nil && len(changed) == 0
 			}
-			x.diff(!x.serving, r, o, "endpoints", "ready stable backends", "unverified", false, true)
+			allServing = allServing && svcOK
+			x.diff(!svcOK, r, o, "endpoints", "ready stable backends", "unverified", false, true)
 		}
 	}
+	x.serving = seenService && allServing
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
 }
@@ -1676,7 +2167,12 @@ func (k *Kubernetes) RepairStable(ctx context.Context, app v.Application, ref v.
 		return c.Pick(x.Status == "Healthy", &x.Inspection, nil), nil
 	}
 	ch := x.changes[0]
-	if ch.action.Type != "deploy" && !x.ready || ch.action.Type == "traffic" && (!x.serving || !x.gateway) || ch.action.Type == "service" && len(c.Must(k.podsForSelector(ctx, app.Target, M{appLabel: app.Target.App, trackLabel: ref.Slot.Track}, uid(x.dep)))) < app.MinReady {
+	if ch.action.Type == "service" {
+		targetPods := c.Must(k.podsForSelector(ctx, app.Target, M{appLabel: app.Target.App, trackLabel: ref.Slot.Track}, uid(x.dep)))
+		if !x.ready || len(targetPods) < app.MinReady || isLocalTraffic(ch.live) && len(podNodes(targetPods)) < 1 {
+			return nil, nil
+		}
+	} else if ch.action.Type != "deploy" && !x.ready || ch.action.Type == "traffic" && (!x.serving || !x.gateway) {
 		return nil, nil
 	}
 	c.Ensure(marker != "" && token(ch.live) != marker, v.Err(409, "REPAIR_CONFLICT", "the resource drifted again after a repair attempt"))
@@ -1705,13 +2201,16 @@ func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
 		}
 		return nil
 	}))
+	planPorts := planServicePorts(p.Plan)
 	if g := p.Plan.Protect; g != nil {
-		services[g.Service] = true
-		x.try("", func() {
-			svc := x.load(ctx, res("Service", g.Service))
-			c.Ensure(svc != nil, v.Err(409, "MISSING_BASELINE", "protected Service %s must already exist", g.Service))
-			k.readyService(ctx, p.Target, svc, g.MinReady)
-		})
+		for _, svcName := range g.AllServices() {
+			services[svcName] = true
+			x.try("", func() {
+				svc := x.load(ctx, res("Service", svcName))
+				c.Ensure(svc != nil, v.Err(409, "MISSING_BASELINE", "protected Service %s must already exist", svcName))
+				k.readyService(ctx, p.Target, svc, g.MinReady, planPorts[svcName], nil)
+			})
+		}
 	}
 	x.services = slices.Sorted(maps.Keys(services))
 	for i, s := range p.Plan.Steps {
@@ -1741,7 +2240,7 @@ func (x *projection) load(ctx context.Context, r v.Resource) *obj {
 	c.Ensure(!x.conflicts[r], v.Err(409, "OWNERSHIP_CONFLICT", "%s is bound to another application", r))
 	o := x.k.getOpt(ctx, x.report.Target, r)
 	c.Ensure(!(x.bindings[r].UID != "" && uid(o) != x.bindings[r].UID || o != nil && x.bindings[r].RetiredUID != ""), drift(r, "resource was removed or replaced"))
-	c.DoIf(x.report.Plan.Protect != nil && r.Kind == "Service" && x.report.Plan.Protect.Service == r.Name || slices.ContainsFunc(x.report.Plan.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }), func() { x.report.Baselines = append(x.report.Baselines, baseline(r, o)) })
+	c.DoIf(r.Kind == "Service" && x.report.Plan.Protect.Contains(r.Name) || slices.ContainsFunc(x.report.Plan.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }), func() { x.report.Baselines = append(x.report.Baselines, baseline(r, o)) })
 	x.live[r] = o
 	return o
 }
@@ -1786,7 +2285,7 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 				continue
 			}
 			sel, adoptedUID := mapAt(svc, "spec", "selector"), c.Deref(x.bindings[res("Service", name)].Original).DeploymentUID
-			prot, managedSel := p.Plan.Protect != nil && p.Plan.Protect.Service == name, sel[appLabel] == p.Target.App && sel[trackLabel] != nil
+			prot, managedSel := p.Plan.Protect.Contains(name), sel[appLabel] == p.Target.App && sel[trackLabel] != nil
 			serving, joining := live != nil && (adoptedUID != "" && uid(live) == adoptedUID || matchesSelector(sel, mapAt(live, "spec", "template", "metadata", "labels"))), managedSel && im.After["track"] == sel[trackLabel]
 			if !managedSel && adoptedUID == "" && !prot || !serving && !joining {
 				continue
@@ -1803,6 +2302,13 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 		}
 	case "Service":
 		im.AffectedServices = []string{r.Name}
+		if !ch.Created && live != nil && isLocalTraffic(live) {
+			var nodes []string
+			_ = c.Try(func() {
+				nodes = slices.Sorted(maps.Keys(podNodes(x.k.servicePods(ctx, p.Target, r, uid(live), mapAt(live, "spec", "selector")))))
+			})
+			p.Add(s.ID, "info", "LOCAL_TRAFFIC_POLICY", fmt.Sprintf("Service/%s uses externalTrafficPolicy: Local (healthCheckNodePort=%d, servingNodes=%v); ensure drainSeconds covers load balancer health-check convergence", r.Name, integer(live, "spec", "healthCheckNodePort"), nodes))
+		}
 		c.DoIf(!slices.Contains(x.services, r.Name), func() { x.services = append(x.services, r.Name) }, func() { slices.Sort(x.services) })
 	case "Ingress":
 		im.AffectedServices = []string{a.Service}

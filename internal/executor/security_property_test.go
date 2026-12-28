@@ -516,10 +516,10 @@ func TestPropertySTAB02ProtectMinReadyHTTPRouteAndServiceDrain(t *testing.T) {
 			After:    v.Patch{"selector": sel, "port": int64(8080), "targetPort": int64(8080)},
 		}
 		drainTask := &Task{
-			Target:     target,
-			Action:     v.Action{Type: "drain", MinReady: actionMin, Seconds: 0, Track: "stable"},
-			DrainRoute: svcCh,
-			Protect:    protect,
+			Target:      target,
+			Action:      v.Action{Type: "drain", MinReady: actionMin, Seconds: 0, Track: "stable"},
+			DrainRoutes: []*v.Change{svcCh},
+			Protect:     protect,
 		}
 		var readyNow bool
 		derr := c.Try(func() { readyNow = k.routeReadyNow(t.Context(), drainTask) })
