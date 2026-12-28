@@ -16,7 +16,7 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 
 ## Administrator setup
 
-Prepare [workload access](operations.md#authorize-one-application) and caller identities. Create a `DeliveryApplication` and `ReleasePolicy` in the controller namespace. The [adoption example](../examples/onboarding/shipping.yaml) uses existing Deployment `shop/shipping` and reserves `shipping-green`. Original names and labels can stay. Container `port` is 8080 and `servicePort` is 80. The latter defaults to the former.
+Prepare [workload access](operations.md#authorize-one-application) and caller identities. Create a `DeliveryApplication` and `ReleasePolicy` in the controller namespace. The [single-port adoption example](../examples/onboarding/shipping.yaml) uses existing Deployment `shop/shipping` and reserves `shipping-green`. Original names and labels can stay. Container `port` is 8080 and `servicePort` is 80. The latter defaults to the former. For multi-port workloads fronted by multiple ClusterIP or existing `LoadBalancer` Services, use the [multi-port LoadBalancer example](../examples/onboarding/rgnix.yaml).
 
 Substitute the actual repository, identities, topology, image and change limits. Use the example separately from the same-named demo application. Make sure the external agent can distinguish stable and candidate traffic in its own platform.
 
@@ -112,12 +112,23 @@ agentctl release history shop/shipping
 
 Alternatively use `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"`. Targets in flags and files must match.
 
-6. Confirm `stableVerified=true` before planning the next release. AgentCD copies the verified original Pod template, including probes, resources and environment, into the new slot. It removes labels matching the old selectors and rejects remaining overlap. Subsequent rollback can restore original selectors and named ports. Adoption itself has no preceding release to restore.
+6. Confirm `stableVerified=true` before planning the next release. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and `LoadBalancer` Services are patched in place on `spec.selector` only, preserving `type`, `clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`, `allocateLoadBalancerNodePorts` and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.
+
+### Multi-port and LoadBalancer blue-green adoption
+
+Blue-green applications can declare `spec.ports` (1–8 named TCP ports with `name`, `port`, `containerPort`, and optional `targetPortName`) instead of single `port`/`servicePort`, and `spec.services` (1–8 entries referencing port subsets by name) instead of a single `service`. See [rgnix.yaml](../examples/onboarding/rgnix.yaml).
+
+- **Existing LoadBalancer Services only.** AgentCD adopts pre-existing selector-based `ClusterIP` or `LoadBalancer` Services (never `NodePort`, `ExternalName`, headless or selectorless Services) and never provisions a brand-new `LoadBalancer`. If a live `LoadBalancer` Service's ports diverge from the declaration, AgentCD fails with `RESOURCE_DRIFT` instead of mutating cloud ports.
+- **`externalTrafficPolicy: Local` verification.** When an adopted Service uses `externalTrafficPolicy: Local`, `release_plan` emits a `LOCAL_TRAFFIC_POLICY` advisory and each cutover checks candidate node coverage against the previous slot's serving nodes before switching traffic. Configure `services[].localTrafficMode` per Service:
+  - `requireOverlap` (default): candidate ready Pods must share at least one serving node with the currently active slot (rejects disjoint placement with `LOCAL_NODE_COVERAGE`).
+  - `preserveNodes`: candidate ready Pods must cover every node currently serving traffic.
+  - `anyNode`: verifies `minReady` local endpoints without requiring node overlap.
+- **Multi-Service rollback compensation.** If switching a second Service fails or a gate/hook triggers rollback, AgentCD restores every previously switched Service back to its recorded selector (including original pre-adoption selectors) and verifies endpoints and drain intervals before completing recovery.
 
 ### Scope and rejection conditions
 
-- A fully ready, unpaused stateless Deployment must occupy exactly one declared slot. The other slot and preview Service must be absent. Use `matchLabels`. Direct PVC and hostPath mounts are unsupported for two-slot cloning.
-- Use a selector-based, non-headless ClusterIP Service with one TCP port. Numeric and named target ports are supported. Every selected Pod, including unready Pods, must trace by UID to the original ReplicaSet and Deployment. Ready EndpointSlice backends and ports must agree. Foreign controllers and manual backends can trigger `FOREIGN_BACKEND`. Resolve shared backends and multiple ports first.
+- A fully ready, unpaused stateless Deployment must occupy exactly one declared slot. The other slot and preview Service must be absent. Use `matchLabels`. Direct PVC and hostPath mounts are unsupported for two-slot cloning. Sidecar containers in the adopted Pod template are preserved verbatim when cloning into the new slot.
+- Primary Services must be selector-based, non-headless `ClusterIP` or pre-existing `LoadBalancer` Services (with `publishNotReadyAddresses` unset/false). Single-port canaries use one `ClusterIP` Service and one TCP port; blue-green supports up to eight TCP ports (`spec.ports`) and up to eight Services (`spec.services`). Numeric and named target ports are supported. Every selected Pod, including unready Pods, must trace by UID to the original ReplicaSet and Deployment. Ready EndpointSlice backends and ports must agree. Foreign controllers and manual backends can trigger `FOREIGN_BACKEND`. Resolve shared backends and port mismatches first.
 - Versioned ConfigMaps must exist, be immutable and match the declaration. A canary requires a dedicated accepted HTTPRoute pointing only at the primary Service. Shared rules, extra paths and filters need prior adjustment.
 - For `PREVIEW_STALE` refresh state and digest. For `ADOPTION_CONFLICT`, `OWNERSHIP_CONFLICT`, `FOREIGN_BACKEND` or `RESOURCE_DRIFT` investigate ownership, controllers and topology. Preserve existing objects.
 - Before commit, interrupted reservations are cleaned up and checked again. After commit, recovery completes bindings to the original UIDs. Replacement objects never inherit an old identity. Kubernetes offers no transaction lock across these resources. Verify the stable state after adoption.

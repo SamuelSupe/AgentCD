@@ -43,7 +43,8 @@ The agent selects an allowed template by name. Run `agentctl operation submit -f
 }
 ```
 
-- Purpose is `check` or `migration`. Administrators pin a SHA-256 image and define script, interpreter, service account and verification. Callers cannot override them.
+- Purpose is `check` or `migration`. Administrators pin a SHA-256 image and define script, interpreter, service account, optional `secretRefs` (up to two workload-namespace Secrets mounted via `envFrom`) and verification. Callers cannot override them.
+- [Release lifecycle hooks](applications.md#release-lifecycle-hooks) (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) reuse these templates with stricter eligibility: non-direct `check` templates with `effect.type=none`, `verification=jobExit` and `requireEvidence=false`. Hook Jobs report structured JSON to `/dev/termination-log` (fail-closed `Passed`/`Failed`/`Inconclusive`/`Timeout`, exit `75` for `Inconclusive`).
 - Suspended and archived applications return `APP_INACTIVE`. Admission pins the template digest. Dispatch rechecks it and authorization. An updated template cannot replace an admitted one. For dispatched work AgentCD verifies the original Job identity, terminal state and stopped Pods.
 - Ordinary Jobs omit the service account token. Direct cluster access requires `direct: true`, an exact `boundTarget` and minimal RBAC. The [separate account](../examples/shop/direct-access.yaml) can read only a specified Deployment. Kubernetes RBAC governs its token.
 - Migrations, direct access and `requireEvidence` require extra evidence. Verify by operation ID in the business system. An exit code alone cannot justify retrying a migration.
@@ -112,6 +113,6 @@ Use `release_rollback` with the [appropriate input set](api.md#rollback) for an 
 agentctl release rollback shop/catalog --source-run-id "$stable_run"
 ```
 
-Restore the recorded managed fields in dependency order, covering configuration, workloads, readiness, HTTPRoute, Service and Ingress. Multiple writes to one HTTPRoute UID collapse to its initial rules. Recovery verifies traffic entry and any required drain period before cleanup. Previous config references return while newly created immutable ConfigMaps remain. Removing new HTTPRoutes, Ingresses, Services and Deployments requires `rollbackCreated` and checks the original UID, spec digest and current resource version. Externally modified resources remain for investigation.
+Restore the recorded managed fields in dependency order, covering configuration, workloads, readiness, HTTPRoute, Services (including multi-Service blue-green selector compensation and original pre-adoption selectors on `ClusterIP` and `LoadBalancer` Services) and Ingress, followed by any configured zero-loop `postRollback` hook. Multiple writes to one HTTPRoute UID collapse to its initial rules. Recovery verifies traffic entry, `externalTrafficPolicy: Local` coverage and any required drain period before cleanup. Previous config references return while newly created immutable ConfigMaps remain. Removing new HTTPRoutes, Ingresses, Services and Deployments requires `rollbackCreated` and checks the original UID, spec digest and current resource version. Externally modified resources remain for investigation.
 
 Secret contents, databases, external Job effects and unrelated fields are outside the rollback scope. `run.rollback` records source, order, cursor and state. `steps[].undoOf` identifies each reversed operation. Inspect restored and failed items before taking another action.

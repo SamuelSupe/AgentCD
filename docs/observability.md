@@ -77,8 +77,9 @@ Resources include `service.name`, `service.version`, `service.instance.id`, `k8s
 | `incidents`, `rollback.duration` | Circuit reason and action, rollback duration by state and automatic flag. |
 | `notification.pending`, `notification.attempts`, `notification.attempt.duration` | Pending Kubernetes Warnings and delivery attempts by `sink` (`event` or `event_webhook`) and `success`. |
 | `events.published` | Confirmed event writes. Check durable cursors for consumption. |
-| `events.webhook.pending`, `events.webhook.dead` | Pending and dead letters across both lanes, excluding pull subscriptions and Kubernetes Warnings. |
-| `events.webhook.oldest` | Maximum age from event creation, zero when empty. |
+| `events.webhook.pending`, `events.webhook.dead` | Pending and dead letters across both lanes of legacy `agentcd-event-webhook`, excluding pull subscriptions and Kubernetes Warnings. |
+| `events.webhook.oldest` | Maximum age from event creation for legacy webhook delivery, zero when empty. |
+| `events.policy.pending`, `events.policy.dead`, `events.policy.oldest` | Pending count, dead-letter count and maximum event age across all `NotificationPolicy` destinations (`feishu` and `webhook`) and both lanes. |
 | `events.delivery_lag.duration` | Time until successful delivery, including replay and migration. |
 | `patrol.checks` | Checks by mode and status. Investigate `Drifted`, `Unhealthy` and `Unknown`. |
 | `retention.removed`, `retention.sweep.duration` | Confirmed deletions by kind and sweep duration by success. Concurrent changes defer cleanup. |
@@ -87,7 +88,7 @@ Resources include `service.name`, `service.version`, `service.instance.id`, `k8s
 
 Confirm fresh samples from both replicas and one writable leader. A growing command queue with rising Kubernetes latency warrants an API server check. For only `waiting_decisions`, inspect review deadlines. Compare Warning backlog to `IncidentNotification.status.event` and Webhook backlog to `webhook_status` per lane. Missing telemetry warrants a Collector and export path check first.
 
-Read `agentcd.events.webhook.*` from the current leader. Alert on dead letters. Investigate a growing queue when oldest age exceeds your target. Successful-delivery latency misses a wholly unavailable receiver. Check [receiver recovery](autonomy.md#webhook-failure-and-recovery), including the head, isolation reasons and replay progress. Interpret temporary gaps with leader readiness.
+Read `agentcd.events.policy.*` and `agentcd.events.webhook.*` from the current leader. Alert on dead letters. Investigate a growing queue when oldest age exceeds your target. Successful-delivery latency misses a wholly unavailable receiver. Check [receiver recovery](autonomy.md#webhook-failure-and-recovery) (`notification_status` / `webhook_status`), including the head, isolation reasons and replay progress. Interpret temporary gaps with leader readiness.
 
 ## Traces and logs
 

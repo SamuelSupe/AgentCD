@@ -95,6 +95,7 @@ MCP 写入工具使用嵌套目标。以下为 `event_subscribe` 的输入，去
 | `run.lease_expired` | 接管租约已到期。仍处于 `Draining` 时先核实在途操作 |
 | `release.recovery_required` | 当前发布已进入恢复锁。核实回退游标和现场，按 `release_rollback` 提示继续 |
 | `release.completed` | 本次发布执行已结束。核对 `status`、`code`、`release_history` 与线上业务目标，回退或失败也可能触发 |
+| `release.hook_completed` | 核对生命周期钩子阶段、判定结果（`Passed`/`Failed`/`Inconclusive`/`Timeout`）及记录证据 |
 | `recovery.failed` | 查看回退未知操作、恢复锁或 `run.repair.error`，核实现场后接管、重新审批或升级处理 |
 | `application.repaired` | 核实同一稳定版本已恢复，查看业务是否回到预期 |
 | `application.capacity_warning` | 查 `retention_status` 和存储容量，处理保护引用与积压 |
@@ -121,6 +122,15 @@ agentctl event unsubscribe shop/catalog --subscription reviewer
 ### 已确认事件与未结事项
 
 优先使用 `agentctl agent inbox --view actionable` 获取当前身份可处理的事项，按返回的动作刷新上下文。`--view pending` 列出仍待解决的可见事项，单目标可用 `agentctl agent inbox shop/catalog --view pending`。两种视图均依据当前的应用、审批、巡检和任务状态，与事件游标相互独立。确认事件、轮换历史、切主或重新连接都不会替 Agent 解决这些事项。恢复任务结束后再核对 `outcome`、集群现场和外部业务表现。
+
+## 通知策略与飞书投递
+
+管理员可在 `agentcd` 命名空间声明 `NotificationPolicy`，将受管或独立目标的事件并行扇出到每个目标至多 8 个独立目的地，支持加签飞书自定义机器人（`type: feishu`，内置 `release-card` 交互卡片或 `summary` 文本模板）以及 HTTPS Webhook（`type: webhook`，`envelope` 或 `summary` 模板，支持 `Authorization: Bearer` 与 `X-Agentcd-Signature-256` HMAC-SHA256 签名）。示例见 [production-feishu.yaml](../../examples/notifications/production-feishu.yaml)。
+
+- **确定性三级路由**。策略必须列出显式 `targets.namespaces`（禁止 `*`），可按 `apps`/`excludeApps`、`matchLabels`（匹配 `DeliveryApplication.spec.labels`）、`kinds`（`managed`/`standalone`）与 `eventTypes` 过滤。优先级严格遵循 `exact`（精确应用）> `label`（标签）> `wildcard`（`apps: ["*"]`），按 `(type, secretRef)` 去重防止重复推送。若集群配置了策略但目标未命中，在 `release_plan` 与 `app_inspect(view=diagnosis)` 中提示 `NO_NOTIFICATION_COVERAGE`。
+- **加签飞书机器人与 HTTP 200 非零业务码检测**。飞书通道使用 `timestamp + "\n" + signingSecret` 计算 HMAC-SHA256 签名，内置非图灵完备卡片模板以视觉区分已核验的受管转正（绿色）与未经健康核验的独立操作（蓝色，绝不使用绿色）。针对飞书机器人返回 HTTP 200 但响应 JSON 含非零 `code` 或 `StatusCode` 的情况，控制器解析响应体并将非零业务码或非法 JSON 判定为可重试失败（`FEISHU_CODE_<n>` / `INVALID_BOT_RESPONSE`）。
+- **控制面 Secret 隔离与 SSRF 防护**。通知凭据仅保存在 `agentcd` 控制面命名空间——既可使用带标签 `agentcd.io/secret-role: notification-destination` 且 `type: agentcd.io/notification-destination` 的控制面 Secret（配合 `AGENTCD_NOTIFICATION_SECRETS=1`），也可通过 `-notification-secrets-dir` 以 `os.OpenRoot` 从只读卷挂载（无需授予 Secrets API 权限）。拨号前校验全部 DNS 解析 IP，拦截回环、链路本地、云元数据（`169.254.169.254` / `fd00:ec2::254`）、私网/CGNAT、Kubernetes API 与 Pod IP；飞书默认仅允许 `open.feishu.cn` 与 `open.larksuite.com`，私有网关须配合 `-notification-allowed-hosts` 与自签 `caPEM`。
+- **独立目的地状态与诊断**。每个 `(target, policy, destination)` 拥有独立的 `NotificationDelivery` 资源及 `standard`/`incident` 双通道。使用 `notification_preview`、`notification_status` 和 `notification_control` 排障，见[NotificationPolicy 诊断与分目标恢复](autonomy.md#notificationpolicy-诊断与分目标恢复)。
 
 ## Webhook 投递
 
@@ -177,4 +187,4 @@ agentctl app inspect shop/catalog --view live
 
 ## 验收
 
-在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.0.0 验收报告](verification.md)。
+在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.1.0 验收报告](verification.md)。

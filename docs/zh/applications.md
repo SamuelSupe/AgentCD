@@ -6,8 +6,8 @@ AgentCD 把稳定版、发布历史、保护期限和恢复状态保存在集群
 
 ## 登记与日常管理
 
-1. 管理员在控制器命名空间中创建 `DeliveryApplication` 和 `ReleasePolicy`。声明名固定为业务命名空间加点号加应用名。参考[灰度示例](../../examples/applications/catalog.yaml)和[蓝绿示例](../../examples/applications/shipping.yaml)。业务命名空间及其授权和所需的 Gateway 由环境管理员提供。
-2. 每个应用有两个不同的 Deployment 和 track、一个正式 Service、一个预览 Service。蓝绿只切换 Service，灰度需要同命名空间的 Gateway 和专用 HTTPRoute。空环境使用首发。已有同名资源时，首发仍会阻止覆盖。按[接管流程](onboarding.md#接管步骤)核验并显式登记线上基线。`servicePort` 可独立指定 Service 端口，缺省沿用容器的 `port`。
+1. 管理员在控制器命名空间中创建 `DeliveryApplication` 和 `ReleasePolicy`。声明名固定为业务命名空间加点号加应用名。参考[灰度示例](../../examples/applications/catalog.yaml)、[蓝绿示例](../../examples/applications/shipping.yaml)和[生命周期钩子示例](../../examples/applications/hooks.yaml)。业务命名空间及其授权和所需的 Gateway 由环境管理员提供。如需通过 [`NotificationPolicy`](maintenance.md#通知策略与飞书投递) 按标签路由通知，可设置可选的 `spec.labels`（最多 32 组键值）。
+2. 每个应用有两个不同的 Deployment 和 track、一个正式 `service`（蓝绿模式也可用 `services` 与 `ports`、`localTrafficMode` 声明 1 至 8 个端口与多 Service）和一个 `previewService`。蓝绿切换正式 Service，灰度需要同命名空间的 Gateway 和专用 HTTPRoute。空环境使用首发。已有同名资源时，首发仍会阻止覆盖。按[接管流程](onboarding.md#接管步骤)核验并显式登记线上基线。单端口模式下 `servicePort` 可独立指定 Service 端口，缺省沿用容器的 `port`。
 3. 可以用 `spec.artifactSource` [自动同步仓库或接受 CI 摘要](onboarding.md)，也可用 `spec.versions` 登记版本、镜像、副本和可选的不可变 ConfigMap 内容。集群校验名称必须与目标一致，并阻止原地改写目录中现有版本的制品。变更镜像、副本数或配置时用新版本名和新配置名添加制品。版本字符串只允许字母、数字、点、下划线和短横线，首字符为字母或数字，至多 63 个字符。示例使用本地标签，实际发布应固定镜像摘要。配置内容随计划保存，只允许非敏感数据。凭据使用 `spec.secret` 引用已有 Secret。
 4. 给发布身份授予 `read`、`release`、`submit`、`decide`、各资源动作与恢复权限。`manage` 单独控制应用模式。一次资源动作必须落在一条完整授权规则内。支持的版本、权限、实时资源与风险约束共同决定本次计划能否执行。
 5. 用声明更新静态版本、来源模板或风险约束。动态登记只改变目录，不会中止正在执行的发布或更新已选制品。已有稳定版时，变更部署槽、正式服务、预览服务、容器、端口、入口和 Secret 等拓扑字段会被阻止。更新运行中的应用声明可能中止当前发布，宜在应用空闲时操作。
@@ -65,6 +65,23 @@ agentctl run context "$run" --until action --wait-seconds 30
 - 蓝绿先准备候选槽，切换正式 Service，后端就绪后进入 `review100`。这时真实用户可能已访问候选版本。放行后完成固定等待。
 - 每次放行前，外部 Agent 按[渐进式发布](progressive-delivery.md)读取观测，带上原门禁位置、修订、控制代次、理由和证据引用。服务端再次核对资源、原就绪代次、路由、权限和审批。任一条件变化都可能使操作失效。
 - 转正前再次检查现场。稳定指针、应用代次和发布终态一起提交。结束后业务监控归外部所有。平台巡检继续检查 Kubernetes 资源差异。历史回退从新的运行开始。
+
+## 发布生命周期钩子
+
+可在 `DeliveryApplication.spec.hooks` 配置最多五个阶段的生命周期钩子，自动执行管理员审批的 Kubernetes Job 模板。参见 [hooks.yaml](../../examples/applications/hooks.yaml)。钩子模板必须是非直连 `check` 类型且满足 `effect.type=none`、`verification=jobExit`、`requireEvidence=false`（否则 `release_plan` 报 `HOOK_TEMPLATE_INELIGIBLE`）；管理员可通过 `JobTemplate.secretRefs` 挂载至多 2 个业务命名空间 Secret。
+
+| 阶段 | 触发时机 | 首发默认行为 | 失败策略（`onFailure` / `onInconclusive` / `onTimeout`） |
+|---|---|---|---|
+| `preDeploy` | 部署候选槽之前 | 默认跳过，可设 `runOnBootstrap: true` | 仅允许 `block`（在改动候选槽前中止） |
+| `postDeploy` | 候选 Pod 与 `previewService` 就绪后、切流之前 | 默认跳过，可设 `runOnBootstrap: true` | 仅允许 `block`（切流前触发失败处置） |
+| `prePromote` | 切换正式流量前夕 | 始终跳过（禁止 `runOnBootstrap`） | 仅允许 `block` |
+| `postPromote` | 正式流量切换之后、`review100` 之前/期间 | 默认跳过，可设 `runOnBootstrap: true` | `review`（默认）、`rollback` 或 `pause`；`timeoutSeconds` 必须严格小于 `risk.decisionTimeoutSeconds` |
+| `postRollback` | 回退恢复 Service/路由后执行一次 | 始终跳过（禁止 `runOnBootstrap`） | 仅允许 `recoveryRequired`（防循环：绝不再触发新的回退） |
+
+- **fail-closed `/dev/termination-log` 证据解析**。控制器向钩子容器注入 `AGENTCD_RUN_ID`、`AGENTCD_HOOK_STAGE`、`AGENTCD_ATTEMPT_ID`、`AGENTCD_OUTPUT_PATH=/dev/termination-log`、`AGENTCD_EXIT_INCONCLUSIVE=75` 以及服务地址/端口和基线信息。退出码 `0` 且输出合法 JSON `{"status":"passed",...}` 才判定 `Passed`；退出码 `75` 或 `"status":"inconclusive"` 判定 `Inconclusive`；输出超长、格式非法、含敏感凭据特征或 `runId`/`stage`/`attemptId` 不匹配时按 fail-closed 记为 `INVALID_HOOK_OUTPUT` 或 `STALE_HOOK_RESULT`（绝不当作通过）。
+- **锚定切流截止时间（`cutoverDL`）**。`postPromote` 与 `review100` 共享自正式切流完成起算的同一截止时间，耗时较长或失败的 `postPromote` 不会延长未确认流量的暴露窗口。
+- **零循环 `postRollback`**。`postRollback` 失败、超时或结论不确定时进入 `RecoveryRequired`，绝不会触发递归回退；授权运维人员核实现场后可通过 `run_control(control=resolve)` 确认解除。
+- **步骤上限**。灰度发布的阶段与启用的正向钩子总数须满足 32 步上限（`10 + 3 * len(percentages) + forwardHooks <= 32`）。每次钩子结束会记录 `release.hook_completed` 事件。
 
 ## v1 → v2 → v3 → 回退 v2 → v4
 

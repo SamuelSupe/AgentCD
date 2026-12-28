@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 22 个角色扩展。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 36 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 25 个角色扩展（共 40 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 39 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 ## 接口速查
 
@@ -34,6 +34,9 @@
 | `run_coordinate` | `run coordinate` | `POST /v1/runs/{runId}/coordination` | `collaboration` | `runId`, `baseRevision`, `controlEpoch`, `mode`, `reason` |
 | `webhook_status` | `webhook status` | `GET /v1/apps/{namespace}/{app}/webhook` | `operations` | `namespace`, `app` |
 | `webhook_control` | `webhook control` | `POST /v1/webhooks/control` | `operations` | `target`, `mode`, `reason` |
+| `notification_preview` | `notification preview` | `GET /v1/targets/{namespace}/{app}/notifications/preview` | `operations` | `namespace`, `app` |
+| `notification_status` | `notification status` | `GET /v1/targets/{namespace}/{app}/notifications` | `operations` | `namespace`, `app` |
+| `notification_control` | `notification control` | `POST /v1/notifications/control` | `operations` | `target`, `policy`, `destination`, `mode`, `reason` |
 | `event_subscribe` | `event subscribe` | `POST /v1/events/subscribe` | `operations` | `target`, `subscription` |
 | `event_unsubscribe` | `event unsubscribe` | `POST /v1/events/unsubscribe` | `operations` | `target`, `subscription` |
 | `retention_status` | `retention status` | `GET /v1/apps/{namespace}/{app}/retention` | `operations` | `namespace`, `app` |
@@ -98,9 +101,9 @@
 
 - `onboarding`、`management`、`artifacts`、`governance` 分别用于接管已有应用、管理生命周期、登记制品和修复漂移。
 - `approval` 负责变更审批与独立门禁评审，`collaboration` 用于认领、转交和续租。参见[协作与审批](autonomy.md)。
-- `operations` 负责订阅、投递、归档、容量与回退检查。`diagnostics` 可读取现场、运行增量、计划版本及请求记录。
+- `operations` 负责订阅、`NotificationPolicy` 路由预览/状态诊断与单目标投递恢复（`notification_preview`、`notification_status`、`notification_control`）、旧版 Webhook 投递、归档、容量与回退检查。`diagnostics` 可读取现场、运行增量、计划版本及请求记录。
 
-管理员通过 Kubernetes RBAC、ReleasePolicy、DeliveryApplication 和服务端命令配置平台。CLI 可调用全部管理子命令，实际权限仍由服务端判断。
+管理员通过 Kubernetes RBAC、`ReleasePolicy`、`DeliveryApplication`、`NotificationPolicy` 和服务端命令配置平台。CLI 可调用全部管理子命令，实际权限仍由服务端判断。
 
 ## 连接、身份和请求记录
 
@@ -219,7 +222,7 @@ macOS 上的 MCP 宿主可以使用 `orb` 启动 Ubuntu 内的客户端。先在
 | 410 | `EVENT_CURSOR_EXPIRED` | 使用同一命名订阅查 `agent_inbox`，核对缺口后通过 `inbox_ack` 确认 |
 | 409 | `RECONCILIATION_REQUIRED`、`INBOX_CHANGED` | 重读对应目标和摘要，仅确认已处理的连续区间 |
 | 409 / 503 | `INBOX_INCOMPLETE`、`DEAD_LOG_INCOMPLETE` | 核实归档及备份，保留该应用的进度 |
-| 409 | `DELIVERY_CHANGED`、`ROUTE_CHANGED`、`REDRIVE_BUSY`、`MIGRATION_BUSY` | 重读 `webhook_status`，核实路由和上次处置结果 |
+| 409 | `DELIVERY_CHANGED`、`ROUTE_CHANGED`、`REDRIVE_BUSY`、`MIGRATION_BUSY` | 重读 `notification_status`（或 `webhook_status`），核实路由指纹和上次处置结果 |
 | 409 | `APPROVAL_PENDING`、`APPROVAL_REQUIRED`、`APPROVAL_STALE`、`ALREADY_REVIEWED` | 刷新提案或门禁，核对预览、身份、票据期限与当前证据 |
 | 403 | `SELF_APPROVAL`、`ASSIGNEE_INELIGIBLE` | 由独立身份评审，交接给有权处理剩余计划的主体 |
 | 409 | `WINDOW_CLOSED`、`ASSIGNMENT_CHANGED` | 检查 UTC 时段、当前持有者、邀请和租期，保留原决策期限 |
@@ -246,4 +249,4 @@ macOS 上的 MCP 宿主可以使用 `orb` 启动 Ubuntu 内的客户端。先在
 | 413 / 422 | `COMMAND_TOO_LARGE`、`INVALID_PLAN`、`STATE_LIMIT` | 核实输入、应用策略或容量，重新获取计划 |
 | 503 | `RECOVERING`、`CONCURRENT_UPDATE`、`AUTH_UNAVAILABLE`、`UNAVAILABLE` | 退避后按原 ID 查询。不要把超时视为发布失败 |
 
-步骤错误还包括 `RESOURCE_DRIFT`、`UID_CHANGED`、`OWNERSHIP_CONFLICT`、`JOB_FAILED`、`TIMEOUT`、`RESULT_UNKNOWN`、`EVIDENCE_REQUIRED` 等。优先按 [执行与控制权](workflows.md) 核对现场。
+步骤错误还包括 `RESOURCE_DRIFT`、`UID_CHANGED`、`OWNERSHIP_CONFLICT`、`LOCAL_NODE_COVERAGE`、`JOB_FAILED`、`HOOK_FAILED`、`HOOK_INCONCLUSIVE`、`HOOK_TIMEOUT`、`INVALID_HOOK_OUTPUT`、`STALE_HOOK_RESULT`、`TIMEOUT`、`RESULT_UNKNOWN`、`EVIDENCE_REQUIRED` 等；计划阶段还可能提示 `HOOK_TEMPLATE_INELIGIBLE`、`LOCAL_TRAFFIC_POLICY` 或 `NO_NOTIFICATION_COVERAGE`。优先按 [执行与控制权](workflows.md) 核对现场。

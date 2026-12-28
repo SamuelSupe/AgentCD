@@ -40,16 +40,16 @@ Cover `agentcd.agentcd.svc` and the actual client endpoint in the SAN. Replicas 
 
 Use `retention_status.events` to inspect retained ranges and Webhook backlog. Resume each target at its last checkpoint and deduplicate by event ID. On `EVENT_CURSOR_EXPIRED` [reconcile the gap](autonomy.md#reconcile-a-retention-gap) before acknowledging.
 
-Cold backups use `agentcd.io/management-v2`. `DeliveryArchive` stores artifact identities, event and dead-letter pages and run summaries. `ReleaseTarget` stores references, tails, acknowledgements, proposals, epochs and delivery progress. Recheck proposal validity, claim leases, deadlines and external receiver receipts after restoration.
+Cold backups use `agentcd.io/management-v3` (and `verify-backup` / `restore` also accept v1.0.0 `agentcd.io/management-v2` snapshots). `DeliveryArchive` stores artifact identities, event and dead-letter pages and run summaries. `ReleaseTarget` stores references, tails, acknowledgements, proposals, epochs and delivery progress. `NotificationPolicy` and `NotificationDelivery` preserve declarative routing rules and per-destination Feishu/webhook delivery cursors and dead letters. Recheck proposal validity, claim leases, deadlines and external receiver receipts after restoration.
 
 ## Circuit notifications
 
-`run_context.release.incident` records the circuit event. Address it immediately even if delivery is pending. Enable the [event Webhook](maintenance.md#webhook-delivery) with `AGENTCD_EVENT_WEBHOOK=1`.
+`run_context.release.incident` records the circuit event. Address it immediately even if delivery is pending. Route incidents declaratively with [`NotificationPolicy`](maintenance.md#notification-policies-and-feishu) (signed Feishu bots or HTTPS webhooks, inspected per destination with `notification_status` / `notification_control`), or enable the legacy [event Webhook](maintenance.md#webhook-delivery) with `AGENTCD_EVENT_WEBHOOK=1`.
 
 | Lane | Scope | Inspection and recovery |
 | --- | --- | --- |
-| `standard` | Matching ordinary application events | Default for `webhook_status` and `webhook_control` |
-| `incident` | Matching circuit, recovery lock and failed recovery events | Pass `lane=incident` to both operations |
+| `standard` | Matching ordinary application events | Default for `notification_status`/`notification_control` and `webhook_status`/`webhook_control` |
+| `incident` | Matching circuit, recovery lock and failed recovery events | Pass `lane=incident` to those operations |
 
 Each lane has its own worker, cursor, retries, dead letters and migration progress. Ordinary replay cannot hold up incidents. Arrival across lanes can differ from sequence order. Lost acknowledgements can duplicate delivery. See [Webhook recovery](autonomy.md#webhook-failure-and-recovery).
 
@@ -60,13 +60,14 @@ kubectl -n agentcd get incidentnotifications \
   -o custom-columns='RUN:.metadata.name,PHASE:.status.phase,ERROR:.status.event.lastError'
 kubectl -n agentcd get incidentnotification "$run" -o yaml
 kubectl -n agentcd get events --field-selector reason=ReleaseCircuitOpened
+agentctl notification status shop/catalog --lane incident
 agentctl webhook status shop/catalog --lane incident
 agentctl run context "$run"
 ```
 
 ## Cold management backup
 
-The backup retains names, specs and state for all nine management resource kinds. **Treat the file as sensitive plaintext.** It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and nine resource types. Restore also requires updating the Lease, creating resources and writing status.
+The backup retains names, specs and state for all eleven management resource kinds (including `NotificationPolicy` and `NotificationDelivery` in `agentcd.io/management-v3`; v1.0.0 `management-v2` snapshots remain readable for restore). **Treat the file as sensitive plaintext.** It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and eleven resource types. Restore also requires updating the Lease, creating resources and writing status.
 
 Freeze submissions and administrator changes to declarations and policy. Settle outstanding effects. Prefer an idle window. During shutdown protection and notification workers stop while absolute deadlines keep advancing. Check the cluster and choose a new file.
 

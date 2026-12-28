@@ -5,25 +5,25 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 ## Connect an agent
 
 1. Use the [Linux installation guide](operations.md) for a fresh cluster installation, or start a [disposable demo](quickstart.md).
-2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [API reference](api.md) covers the default 15 tools, role extensions, HTTP endpoints and lost responses.
+2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [API reference](api.md) covers the default 15 tools, 25 role extensions (40 tools total), 39 HTTP endpoints and lost responses.
 3. Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.
 
 ## Deliver and recover
 
 | Goal | Guide |
 | --- | --- |
-| Register a CI artifact, poll OCI tags or preserve a running baseline | [Artifacts and adoption](onboarding.md) |
-| Discover targets, promote versions and undo a stable release | [Application lifecycle](applications.md) |
+| Register a CI artifact, poll OCI tags or adopt single/multi-port & `LoadBalancer` baselines | [Artifacts and adoption](onboarding.md) |
+| Discover targets, configure lifecycle hooks, promote versions and undo a stable release | [Application lifecycle](applications.md) |
 | Judge a canary or blue-green gate and record the evidence | [Progressive delivery](progressive-delivery.md) |
 | Take over, run a registered Job, resolve its effects and hand back | [Operations and control](workflows.md) |
 | Resume from an inbox, coordinate reviewers or transfer work | [Agent coordination](autonomy.md) |
 
 ## Operate the platform
 
-- [Retention, events and drift](maintenance.md) covers per-target cursors, Webhooks, patrol and repair.
+- [Retention, events and drift](maintenance.md) covers per-target cursors, declarative `NotificationPolicy` (Feishu & multi-destination webhooks), patrol and repair.
 - [Platform observability](observability.md) configures one-way OTLP export for the controller itself.
-- [High availability and recovery](resilience.md) covers failover, certificate changes, cold backups and restoration.
-- [Architecture](architecture.md) explains durable state, dispatch, permission checks and executor boundaries.
-- [Release verification](verification.md) lists reproducible checks and their limits.
+- [High availability and recovery](resilience.md) covers failover, certificate changes, `management-v3` cold backups and restoration.
+- [Architecture](architecture.md) explains the 17-file Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.
+- [Release verification](verification.md) lists reproducible checks, property-based security/invariant tests and their limits.
 
-Version 1.0.0 targets fresh installations. Download [release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0) for Linux AMD64 or ARM64.
+Version 1.1.0 supports fresh installations and upgrades from v1.0.0 (apply v1.1.0 CRDs and RBAC first). Download [release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0) for Linux AMD64 or ARM64.

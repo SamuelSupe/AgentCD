@@ -94,6 +94,7 @@ For `event_subscribe` use a nested target. Omit `eventTypes` for all types.
 | `run.intervention_required`, `run.lease_expired` | Inspect control, blockers and resume locations. Verify outstanding effects during draining. |
 | `release.recovery_required` | Inspect the recovery lock and rollback cursor. Resume the offered action. |
 | `release.completed` | Check status, code, history and external goals. Recovery or failure can also end a release. |
+| `release.hook_completed` | Inspect hook stage, outcome (`Passed`/`Failed`/`Inconclusive`/`Timeout`) and recorded evidence. |
 | `recovery.failed` | Diagnose uncertain rollback operations or repair errors. Escalate if necessary. |
 | `application.repaired` | Confirm the same stable generation and business recovery. |
 | `application.capacity_warning` | Inspect retention, storage, protected references and backlogs. |
@@ -120,6 +121,15 @@ agentctl event unsubscribe shop/catalog --subscription reviewer
 ### Acknowledged events and open work
 
 Use `agentctl agent inbox --view actionable` for work you can perform and `--view pending` for all visible outstanding items. Narrow the query with `agentctl agent inbox shop/catalog --view pending`. These live views require no acknowledgement. Consuming a notification leaves its underlying gate, repair or unresolved effect open until separately addressed.
+
+## Notification policies and Feishu
+
+Use declarative `NotificationPolicy` CRs in the `agentcd` namespace to fan out events for managed or standalone targets to up to eight independent destinations per target, including signed Feishu custom bots (`type: feishu`, templates `release-card` or `summary`) and HTTPS webhooks (`type: webhook`, templates `envelope` or `summary`, with optional `Authorization: Bearer` and `X-Agentcd-Signature-256` HMAC-SHA256 headers). See [production-feishu.yaml](../examples/notifications/production-feishu.yaml).
+
+- **Deterministic 3-tier routing.** Policies list explicit `targets.namespaces` (no `*`), optional `apps`/`excludeApps`, `matchLabels` (matched against `DeliveryApplication.spec.labels`), `kinds` (`managed`/`standalone`) and `eventTypes`. Precedence resolves `exact` (explicit app) > `label` (`matchLabels`) > `wildcard` (`apps: ["*"]`), deduplicating identical `(type, secretRef)` pairs so one event never sends duplicate alerts to the same bot. When policies exist and none match a target, `release_plan` and `app_inspect(view=diagnosis)` surface `NO_NOTIFICATION_COVERAGE`.
+- **Signed Feishu custom bots & HTTP 200 failure detection.** Feishu destinations sign payloads with HMAC-SHA256 (`timestamp` + `\n` + `signingSecret`) and render non-Turing-complete interactive cards that distinguish verified managed promotions (`green`) from unverified standalone operations (`wathet`, never green). Because Feishu custom bots can return HTTP 200 with a nonzero JSON `code` or `StatusCode`, AgentCD parses the response body and treats any nonzero code or invalid JSON as a retryable delivery failure (`FEISHU_CODE_<n>` / `INVALID_BOT_RESPONSE`).
+- **Control-plane-only Secret isolation & SSRF egress.** Destination credentials live strictly in the `agentcd` namespace—either as Secrets labeled `agentcd.io/secret-role: notification-destination` with `type: agentcd.io/notification-destination` (enabled via `AGENTCD_NOTIFICATION_SECRETS=1`) or mounted read-only via `-notification-secrets-dir` (`os.OpenRoot`, zero Kubernetes Secrets RBAC). Every resolved IP is validated before dialing to block loopback, link-local, IMDS (`169.254.169.254` / `fd00:ec2::254`), private/CGNAT ranges, Kubernetes API IP and pod IP; Feishu defaults to `open.feishu.cn` and `open.larksuite.com` unless explicitly extended via `-notification-allowed-hosts` with a private `caPEM`.
+- **Per-destination state and diagnostics.** Each `(target, policy, destination)` maintains its own `NotificationDelivery` CR with separate `standard` and `incident` lanes. Use `notification_preview`, `notification_status` and `notification_control`—see [NotificationPolicy diagnostics and recovery](autonomy.md#notificationpolicy-diagnostics-and-recovery).
 
 ## Webhook delivery
 

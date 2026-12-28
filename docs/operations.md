@@ -1,22 +1,22 @@
 # Installation and operations
 
-Use a fresh installation for 1.0.0. Match the controller, CRDs, RBAC and client versions. In-place migration from prerelease state is unsupported.
+Version 1.1.0 supports both fresh installations and in-place upgrades from v1.0.0. Match the controller, CRDs, RBAC and client versions—when upgrading from v1.0.0, apply the v1.1.0 CRDs and RBAC before rolling the controller. In-place migration from prerelease state is unsupported.
 
 ## Choose a distribution
 
 - For a local cluster, use the source tree on Linux. `make demo` prepares a standalone orders service. `make demo-agent` starts with empty `shop/catalog` and `shop/shipping` applications. `make e2e` creates and deletes two isolated clusters. These use dedicated kubeconfigs. See [quickstart](quickstart.md).
-- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
+- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
 - The skills archive contains `agentcd-cli` and `agentcd-mcp` with `SKILL.md` and `agents/openai.yaml`. Install the desired directory intact. The skills require the CLI or a connected MCP server.
 - Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.
 
 ## Verify and load
 
-`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.0.0-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
+`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.1.0-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
 
 This example uses Linux ARM64. Substitute `amd64` for AMD64. Verify the inner contents after extraction. `images/image.txt` specifies the image tag in the bundle.
 
 ```bash
-bundle=agentcd-1.0.0-linux-arm64
+bundle=agentcd-1.1.0-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -27,7 +27,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.0.0`. The manifest uses `IfNotPresent`.
+Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.1.0`. The manifest uses `IfNotPresent`.
 
 ## Install into an existing cluster
 
@@ -43,7 +43,7 @@ kubectl -n agentcd get deployment,service,pod
 kubectl -n agentcd get releasetargets,workflowruns,resourcebindings
 ```
 
-The installer waits for [nine CRDs](../deploy/crds.yaml), applies [RBAC](../deploy/rbac.yaml) and installs [two replicas and a disruption budget](../deploy/server.yaml). Omit both TLS variables when `agentcd/agentcd-tls` already exists. The replicas share a leaf certificate. Schedule downtime for [rotation](resilience.md#certificate-rotation). The demo generates a seven-day self-signed certificate for isolated use.
+The installer waits for [eleven CRDs](../deploy/crds.yaml), applies [RBAC](../deploy/rbac.yaml) and installs [two replicas and a disruption budget](../deploy/server.yaml). Omit both TLS variables when `agentcd/agentcd-tls` already exists. The replicas share a leaf certificate. Schedule downtime for [rotation](resilience.md#certificate-rotation). The demo generates a seven-day self-signed certificate for isolated use.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -51,7 +51,10 @@ The installer waits for [nine CRDs](../deploy/crds.yaml), applies [RBAC](../depl
 | `AGENTCD_CLUSTER_ID` | Required | Stable identity in client records and identity responses |
 | `AGENTCD_RETENTION` | `720h` | Request deduplication window. Integer followed by h, m or s |
 | `AGENTCD_MAINTENANCE_INTERVAL` | `1h` | History and artifact cleanup interval, minimum 5 seconds |
-| `AGENTCD_EVENT_WEBHOOK` | `0` | Set to `1` for `agentcd-event-webhook` and `destination.json`. Specify a target allowlist. See [delivery recovery](autonomy.md#webhook-failure-and-recovery) |
+| `AGENTCD_EVENT_WEBHOOK` | `0` | Set to `1` for legacy `agentcd-event-webhook` and `destination.json`. Specify a target allowlist. See [delivery recovery](autonomy.md#webhook-failure-and-recovery) |
+| `AGENTCD_NOTIFICATION_SECRETS` | `0` | Set to `1` to bind optional control-plane-only Role `agentcd-notification-secrets` (`get` Secrets in namespace `agentcd` only) for dynamic `NotificationPolicy` Secret resolution |
+| `AGENTCD_NOTIFICATION_SECRETS_DIR` | Empty | Passes `-notification-secrets-dir` to read destination credentials via `os.OpenRoot` from a read-only mounted directory instead of Kubernetes Secrets API |
+| `AGENTCD_NOTIFICATION_ALLOWED_HOSTS` | Empty | Passes `-notification-allowed-hosts` (comma-separated exact hosts or `.suffix` domains) to allow private-CA Feishu gateways or constrain webhook egress alongside built-in SSRF checks |
 | `AGENTCD_JOB_TTL` | `86400` | Seconds to retain finished template Jobs. Zero disables TTL |
 | `AGENTCD_REGISTRY` | `0` | Set to `1` for `agentcd-registry` and `sources.json`. A `verifyOnly` source skips tag polling |
 | `agentcd-otel`, `agentcd-otel-tls` | Optional | Standard `OTEL_*` variables and certificates under `/otel-tls` |
@@ -61,7 +64,7 @@ The installer waits for [nine CRDs](../deploy/crds.yaml), applies [RBAC](../depl
 
 ### Platform telemetry and registries
 
-Configure the [OTLP exporter](observability.md) and [registry sources](onboarding.md) independently. Secrets load on startup. Roll the controller after a change, then recheck the Lease and receivers. Preserve enabled OTLP, [event Webhook](maintenance.md#webhook-delivery) and registry options when reinstalling. Ordinary events and incidents share a destination and have separate delivery lanes.
+Configure the [OTLP exporter](observability.md), [registry sources](onboarding.md) and declarative [`NotificationPolicy`](maintenance.md#notification-policies-and-feishu) (see [production-feishu.yaml](../examples/notifications/production-feishu.yaml)) independently. Static Secrets load on startup; dynamic `NotificationPolicy` Secrets resolve on demand with a 30-second cache strictly inside the `agentcd` control-plane namespace (never grant AgentCD Secret permissions in workload namespaces). Roll the controller after changing startup Secrets, then recheck the Lease and receivers. Preserve enabled OTLP, notification, [event Webhook](maintenance.md#webhook-delivery) and registry options when reinstalling. Ordinary events and incidents have separate delivery lanes.
 
 ## Authorize one application
 
@@ -103,7 +106,7 @@ Templates, parameters, configuration, IDs and evidence references can appear in 
 ### Production checks
 
 - Configure [artifact protection and independent identities](autonomy.md). Start with `monitor`. Before `enforce`, pin stable and rollback images by digest, verify registry access and retain versioned config.
-- Monitor `events.webhook.dead` and `events.webhook.oldest`. Check `agentctl webhook status NAMESPACE/APP` and repeat with `--lane incident`. Dead letters remain until successful redelivery. Alert on backlog and storage. Deduplicate at the receiver by original ID.
+- Monitor `events.policy.dead` / `events.policy.oldest` and `events.webhook.dead` / `events.webhook.oldest`. Check `agentctl notification preview NAMESPACE/APP` and `agentctl notification status NAMESPACE/APP` (plus `agentctl webhook status NAMESPACE/APP` for legacy webhooks), repeating with `--lane incident`. Dead letters remain until successful redelivery. Alert on backlog and storage. Deduplicate at the receiver by original ID.
 - Change windows, approvals and claims never extend gate deadlines. Preauthorize the on-call subject for takeover, resource actions and rollback. Exercise recovery on an uncached worker.
 
 ### Enable progressive delivery
@@ -124,6 +127,7 @@ kubectl -n agentcd get incidentnotification "$run" -o jsonpath='{.status}'
 kubectl -n agentcd get events --field-selector reason=ReleaseCircuitOpened --watch
 agentctl run context "$run" | jq '{finished,runState,blockingOperations,issues,release,actions}'
 agentctl run context "$run" --cursor "$cursor" --until action --wait-seconds 20
+agentctl notification status shop/catalog --lane incident
 agentctl webhook status shop/catalog --lane incident
 ```
 

@@ -10,12 +10,12 @@
 
 ## 校验和加载
 
-构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.0.0-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
+构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.1.0-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
 
 以下为 Linux ARM64 离线包的示例。AMD64 主机把文件名中的 `arm64` 改为 `amd64`。外层校验文件应通过可信渠道取得，摘要校验用于发现损坏。进入解压目录后执行内层校验，`images/image.txt` 是镜像包内的准确标签。
 
 ```bash
-bundle=agentcd-1.0.0-linux-arm64
+bundle=agentcd-1.1.0-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -26,7 +26,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.0.0`，部署策略为 `IfNotPresent`。使用同版本 CRD、RBAC、服务和客户端。1.0.0 仅面向全新部署，不支持预发布版本原地升级。
+加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.1.0`，部署策略为 `IfNotPresent`。使用同版本 CRD、RBAC、服务和客户端。1.1.0 同时支持全新安装以及从 v1.0.0 升级（先应用 v1.1.0 CRD 与 RBAC，再滚动更新控制器），不支持预发布版本原地升级。
 
 ## 安装到已有集群
 
@@ -42,7 +42,7 @@ kubectl -n agentcd get deployment,service,pod
 kubectl -n agentcd get releasetargets,workflowruns,resourcebindings
 ```
 
-脚本先建立 [九类 CRD](../../deploy/crds.yaml)，等待生效，应用 [服务身份与权限](../../deploy/rbac.yaml)，再安装 [双副本服务和中断预算](../../deploy/server.yaml)。若已有 `agentcd/agentcd-tls`，可同时省略两个 TLS 变量。同一批副本使用相同的叶证书，换证应按[证书轮换](resilience.md#证书轮换)安排停机。Demo 自动生成本地自签名证书，有效期 7 天，只用于隔离环境。
+脚本先建立 [十一类 CRD](../../deploy/crds.yaml)，等待生效，应用 [服务身份与权限](../../deploy/rbac.yaml)，再安装 [双副本服务和中断预算](../../deploy/server.yaml)。若已有 `agentcd/agentcd-tls`，可同时省略两个 TLS 变量。同一批副本使用相同的叶证书，换证应按[证书轮换](resilience.md#证书轮换)安排停机。Demo 自动生成本地自签名证书，有效期 7 天，只用于隔离环境。
 
 | 配置 | 默认值 | 用途 |
 |---|---|---|
@@ -50,7 +50,10 @@ kubectl -n agentcd get releasetargets,workflowruns,resourcebindings
 | `AGENTCD_CLUSTER_ID` | 安装时必填 | 区分客户端记录和身份查询中的集群 |
 | `AGENTCD_RETENTION` | `720h` | 新请求去重窗口，使用整数和 h、m 或 s |
 | `AGENTCD_MAINTENANCE_INTERVAL` | `1h` | 历史与制品清理间隔，整数秒、分或小时，最少 5 秒 |
-| `AGENTCD_EVENT_WEBHOOK` | `0` | 设为 `1` 时读取 `agentcd-event-webhook` Secret 中的 `destination.json`。目标白名单必填。重试上限、隔离、重放和迁移见[投递处置](autonomy.md#webhook-失败与恢复) |
+| `AGENTCD_EVENT_WEBHOOK` | `0` | 设为 `1` 时读取旧版 `agentcd-event-webhook` Secret 中的 `destination.json`。目标白名单必填。重试上限、隔离、重放和迁移见[投递处置](autonomy.md#webhook-失败与恢复) |
+| `AGENTCD_NOTIFICATION_SECRETS` | `0` | 设为 `1` 时在控制面命名空间绑定可选的 `agentcd-notification-secrets` Role（仅 `agentcd` 命名空间内 `get` Secret），供 `NotificationPolicy` 动态解析凭据 |
+| `AGENTCD_NOTIFICATION_SECRETS_DIR` | 空 | 传入 `-notification-secrets-dir`，通过 `os.OpenRoot` 从只读挂载目录解析通知凭据，无需授予 Kubernetes Secrets 读权限 |
+| `AGENTCD_NOTIFICATION_ALLOWED_HOSTS` | 空 | 传入 `-notification-allowed-hosts`（逗号分隔的精确域名或 `.后缀`），在内置 SSRF 防护下允许私有 CA 飞书网关或约束 Webhook 出站域名 |
 | `AGENTCD_JOB_TTL` | `86400` | 模板 Job 结束后的保留秒数，0 关闭自动 TTL |
 | `AGENTCD_REGISTRY` | `0` | 设为 `1` 时从 `agentcd-registry` Secret 读取 `sources.json`，供标签轮询和[回退制品检查](autonomy.md#验证可回退性)使用。`verifyOnly` 来源不扫描标签 |
 | `agentcd-otel`、`agentcd-otel-tls` | 可选 | 分别提供标准 `OTEL_*` 环境变量与 `/otel-tls` 证书 |
@@ -60,7 +63,7 @@ kubectl -n agentcd get releasetargets,workflowruns,resourcebindings
 
 ### 平台遥测和仓库来源
 
-[可观测性配置](observability.md)说明如何接入 OTLP Collector，以及如何区分领导权、恢复、API Server 耗时和通知积压。[制品与接管](onboarding.md)包含仓库凭据、CI 和运维身份分离的示例。Secret 在控制器启动时加载，变更后请滚动重启并重新核对 Lease 与接收端。重新安装时保留已启用的 OTLP、[事件 Webhook](maintenance.md#webhook-投递) 和镜像仓库选项。普通事件和事故共用接收端，分别投递。
+[可观测性配置](observability.md)说明如何接入 OTLP Collector，以及如何区分领导权、恢复、API Server 耗时和通知积压。[制品与接管](onboarding.md)包含仓库凭据、CI 和运维身份分离的示例。声明式 [`NotificationPolicy`](maintenance.md#通知策略与飞书投递) 参见 [production-feishu.yaml](../../examples/notifications/production-feishu.yaml)。静态 Secret 在控制器启动时加载；`NotificationPolicy` 凭据严格限定在 `agentcd` 控制面命名空间按需解析并缓存 30 秒（切勿在业务命名空间授予 AgentCD Secret 权限）。静态 Secret 变更后请滚动重启并重新核对 Lease 与接收端。重新安装时保留已启用的 OTLP、通知、[事件 Webhook](maintenance.md#webhook-投递) 和镜像仓库选项。普通事件和事故分别投递。
 
 ## 为一个应用授权
 
@@ -94,7 +97,7 @@ agentctl run list --namespace shop --app orders
 
 ## 主备切换和维护
 
-- 部署默认两个副本，使用 `RollingUpdate`。相同运行格式的配置更新可使用原集群 ID、管理命名空间和新镜像再次运行安装脚本。按现有配置保留 `AGENTCD_EVENT_WEBHOOK=1` 和 `AGENTCD_REGISTRY=1`。当前版本按全新安装验收，未提供旧版运行状态迁移。
+- 部署默认两个副本，使用 `RollingUpdate`。从 v1.0.0 升级或相同运行格式的配置更新，先应用最新 CRD 和 RBAC，再用原集群 ID、管理命名空间和新镜像运行安装脚本；保留 `AGENTCD_EVENT_WEBHOOK=1`、`AGENTCD_REGISTRY=1`、`AGENTCD_NOTIFICATION_SECRETS=1` 等已启用选项。不支持预发布版本原地状态迁移。
 - `/healthz` 是进程存活检查。`/readyz` 还核对备用副本能否到达主副本。`/leaderz` 仅在当前主副本完成恢复后返回成功。检查 `kubectl -n agentcd get deployment,pod,lease` 和 `agentctl identity get`。滚动替换期间若未收到回执，先以原 ID 查询。外部 Agent 的接管租约和发布保护期限继续计时。
 - `agentcd backup`、`verify-backup` 和 `restore` 用于同一集群的管理数据冷备份。不能恢复业务资源、密钥、RBAC 和外部副作用。全量备份由集群维护方负责。详见[备份、恢复及核对步骤](resilience.md#管理数据冷备份)。
 - 请求记录在启动和每小时检查，清理前先持久化截止线。保留活动和结果未决的任务所需请求。历史工作流、计划版本、已送达的事故通知和可回收绑定按[保留策略](maintenance.md#保留策略)清理。版本化 ConfigMap 默认保留。监控 `retention status`、Kubernetes 存储和 [OTLP 指标](observability.md)。业务需要长时间保留日志时使用集群本身的日志方案。
@@ -102,7 +105,7 @@ agentctl run list --namespace shop --app orders
 ### 生产应用检查
 
 - 应用策略归管理员所有。按[制品与审批手册](autonomy.md)配置 `artifactPolicy`、`approval` 和独立身份。仅监测时可先用 `monitor` 检查历史版本。启用 `enforce` 前确保稳定及回退所需镜像已固定为摘要、仓库可读，且保留版本化配置。
-- 针对投递失败，先查看 `events.webhook.dead` 和 `events.webhook.oldest`，再用 `agentctl webhook status NAMESPACE/APP` 检查普通事件，加 `--lane incident` 检查事故。死信直到成功重投才移除，应给积压和存储设告警。接收端须按原 ID 去重。
+- 针对投递失败，先查看 `events.policy.dead` / `events.policy.oldest` 和 `events.webhook.dead` / `events.webhook.oldest`，再用 `agentctl notification preview NAMESPACE/APP`、`agentctl notification status NAMESPACE/APP`（旧版 Webhook 用 `agentctl webhook status NAMESPACE/APP`）检查普通事件，加 `--lane incident` 检查事故。死信直到成功重投才移除，应给积压和存储设告警。接收端须按原 ID 去重。
 - 变更窗口、审批或认领到期都不会暂停原有门禁和保护计时。紧急恢复要提前给值班身份授予对应的接管、资源与回退权限，并演练从无预拉镜像的工作节点恢复。
 
 ### 启用渐进式发布
@@ -123,6 +126,7 @@ kubectl -n agentcd get incidentnotification "$run" -o jsonpath='{.status}'
 kubectl -n agentcd get events --field-selector reason=ReleaseCircuitOpened --watch
 agentctl run context "$run" | jq '{finished,runState,blockingOperations,issues,release,actions}'
 agentctl run context "$run" --cursor "$cursor" --until action --wait-seconds 20
+agentctl notification status shop/catalog --lane incident
 agentctl webhook status shop/catalog --lane incident
 ```
 

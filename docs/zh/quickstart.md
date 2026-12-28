@@ -7,7 +7,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、GNU Make、Bash、Docker、Kind、kubectl、OpenSSL、curl、jq、Python 3.9 或更高版本。macOS 上可用 `orb -m ubuntu` 进入 OrbStack 的 Ubuntu。首次运行需要获取 Go 模块、Gateway API 清单和容器镜像。已有集群的安装请看[安装指南](operations.md)。
 
 ```bash
-git clone --branch v1.0.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```

@@ -1,6 +1,6 @@
 # Agent API reference
 
-Run `agentctl schema` for the 15 default MCP tools, `agentctl schema --all` for all 37, or `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 36 HTTP operations. `request_local` reads a private client directory.
+Run `agentctl schema` for the 15 default MCP tools, `agentctl schema --all` for all 40, or `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 39 HTTP operations. `request_local` reads a private client directory.
 
 ## Operation lookup
 
@@ -34,6 +34,9 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `run_coordinate` | `run coordinate` | `POST /v1/runs/{runId}/coordination` | `collaboration` | `runId`, `baseRevision`, `controlEpoch`, `mode`, `reason` |
 | `webhook_status` | `webhook status` | `GET /v1/apps/{namespace}/{app}/webhook` | `operations` | `namespace`, `app` |
 | `webhook_control` | `webhook control` | `POST /v1/webhooks/control` | `operations` | `target`, `mode`, `reason` |
+| `notification_preview` | `notification preview` | `GET /v1/targets/{namespace}/{app}/notifications/preview` | `operations` | `namespace`, `app` |
+| `notification_status` | `notification status` | `GET /v1/targets/{namespace}/{app}/notifications` | `operations` | `namespace`, `app` |
+| `notification_control` | `notification control` | `POST /v1/notifications/control` | `operations` | `target`, `policy`, `destination`, `mode`, `reason` |
 | `event_subscribe` | `event subscribe` | `POST /v1/events/subscribe` | `operations` | `target`, `subscription` |
 | `event_unsubscribe` | `event unsubscribe` | `POST /v1/events/unsubscribe` | `operations` | `target`, `subscription` |
 | `retention_status` | `retention status` | `GET /v1/apps/{namespace}/{app}/retention` | `operations` | `namespace`, `app` |
@@ -98,9 +101,9 @@ Use `agentctl mcp --roles approval,collaboration` or `AGENTCD_MCP_ROLES`. `all` 
 
 - `onboarding`, `management`, `artifacts` and `governance` cover adoption, lifecycle changes, registration and drift repair respectively.
 - `approval` enables independent change and gate reviews. `collaboration` covers claims, transfers and leases. See [coordination](autonomy.md).
-- `operations` covers subscriptions, delivery, archives, capacity and rollback readiness. `diagnostics` exposes run deltas, revisions, targets and request records.
+- `operations` covers subscriptions, `NotificationPolicy` preview/status/per-destination recovery (`notification_preview`, `notification_status`, `notification_control`), legacy Webhook delivery, archives, capacity and rollback readiness. `diagnostics` exposes run deltas, revisions, targets and request records.
 
-Administrators manage Kubernetes RBAC, ReleasePolicy, DeliveryApplication and server flags directly. CLI subcommands remain subject to server authorization.
+Administrators manage Kubernetes RBAC, `ReleasePolicy`, `DeliveryApplication`, `NotificationPolicy` and server flags directly. CLI subcommands remain subject to server authorization.
 
 ## Connection, identity and request records
 
@@ -216,7 +219,7 @@ Read `agentcd://skills/cli` and `agentcd://skills/mcp` offline through `resource
 | 410 | `EVENT_CURSOR_EXPIRED` | Read the named subscription in the inbox, reconcile any gap and acknowledge it. |
 | 409 | `RECONCILIATION_REQUIRED`, `INBOX_CHANGED` | Refresh the target and digest. Acknowledge only the contiguous processed page. |
 | 409 / 503 | `INBOX_INCOMPLETE`, `DEAD_LOG_INCOMPLETE` | Keep this application's position. Check the archive and backups. |
-| 409 | `DELIVERY_CHANGED`, `ROUTE_CHANGED`, `REDRIVE_BUSY`, `MIGRATION_BUSY` | Refresh `webhook_status`, the route and the previous intervention. |
+| 409 | `DELIVERY_CHANGED`, `ROUTE_CHANGED`, `REDRIVE_BUSY`, `MIGRATION_BUSY` | Refresh `notification_status` (or `webhook_status`), the route fingerprint and the previous intervention. |
 | 409 | `APPROVAL_PENDING`, `APPROVAL_REQUIRED`, `APPROVAL_STALE`, `ALREADY_REVIEWED` | Inspect the live proposal or gate, reviewer, evidence and expiration. |
 | 403 | `SELF_APPROVAL`, `ASSIGNEE_INELIGIBLE` | Use an independent reviewer or a recipient authorized for the remaining plan. |
 | 409 | `WINDOW_CLOSED`, `ASSIGNMENT_CHANGED` | Check UTC windows, owner, invitation and lease. Keep the original deadline. |
@@ -243,4 +246,4 @@ Read `agentcd://skills/cli` and `agentcd://skills/mcp` offline through `resource
 | 413 / 422 | `COMMAND_TOO_LARGE`, `INVALID_PLAN`, `STATE_LIMIT` | Check input size, release constraints and capacity. Refresh the plan. |
 | 503 | `RECOVERING`, `CONCURRENT_UPDATE`, `AUTH_UNAVAILABLE`, `UNAVAILABLE` | Back off and query by the same ID. A timeout leaves the outcome uncertain. |
 
-Step errors also include `RESOURCE_DRIFT`, `UID_CHANGED`, `OWNERSHIP_CONFLICT`, `JOB_FAILED`, `TIMEOUT`, `RESULT_UNKNOWN` and `EVIDENCE_REQUIRED`. Check [operations and control](workflows.md) before intervening.
+Step errors also include `RESOURCE_DRIFT`, `UID_CHANGED`, `OWNERSHIP_CONFLICT`, `LOCAL_NODE_COVERAGE`, `JOB_FAILED`, `HOOK_FAILED`, `HOOK_INCONCLUSIVE`, `HOOK_TIMEOUT`, `INVALID_HOOK_OUTPUT`, `STALE_HOOK_RESULT`, `TIMEOUT`, `RESULT_UNKNOWN` and `EVIDENCE_REQUIRED`. Plan findings can also report `HOOK_TEMPLATE_INELIGIBLE`, `LOCAL_TRAFFIC_POLICY` or `NO_NOTIFICATION_COVERAGE`. Check [operations and control](workflows.md) before intervening.

@@ -77,8 +77,9 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 | `incidents`、`rollback.duration` | 熔断原因和动作。回退耗时从开始执行回退到结束，按状态和 `automatic` 区分 |
 | `notification.pending`、`notification.attempts`、`notification.attempt.duration` | 待发送、在途或等待重试的 Kubernetes Warning 数。尝试次数和耗时按 `sink=event`（Warning）或 `sink=event_webhook`（统一事件投递）以及 `success` 分组 |
 | `events.published` | 控制器确认写入的应用事件数。消费进度以持久化游标为准 |
-| `events.webhook.pending`、`events.webhook.dead` | 所有应用两条通道的待投递与死信事件总数，包含熔断和恢复失败事件，不含拉取订阅或 Kubernetes Warning |
-| `events.webhook.oldest` | 所有待投递事件中的最大等待秒数，从事件生成时计，无积压为 0 |
+| `events.webhook.pending`、`events.webhook.dead` | 旧版 `agentcd-event-webhook` 所有应用两条通道的待投递与死信事件总数，包含熔断和恢复失败事件，不含拉取订阅或 Kubernetes Warning |
+| `events.webhook.oldest` | 旧版 Webhook 待投递事件的最大等待秒数，从事件生成时计，无积压为 0 |
+| `events.policy.pending`、`events.policy.dead`、`events.policy.oldest` | 所有 `NotificationPolicy` 目的地（`feishu` 与 `webhook`）两条通道的待投递数、死信数与最大等待秒数 |
 | `events.delivery_lag.duration` | 事件生成至一次成功 Webhook 投递的延迟直方图，单位秒，包含重放和迁移 |
 | `patrol.checks` | 后台巡检次数，按 `mode` 与 `status` 分组。关注 `Drifted`、`Unhealthy`、`Unknown` |
 | `retention.removed` | 确认已删除的管理资源数，按 `kind` 分组。业务配置与其管理绑定分开处理 |
@@ -88,7 +89,7 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 
 先确认两个副本持续输出数据，再查看是否有一个可写主副本。若 `pending_commands` 持续增长，同时 Kubernetes 请求耗时上升，优先检查 API Server。若只有 `waiting_decisions` 增长，结合 `run context` 检查评审期限。Warning 积压应对照 `IncidentNotification.status.event`，Webhook 积压应分别查看 `webhook_status` 的 `standard` 和 `incident` 通道。没有新遥测样本时应先检查 Collector 与导出路径。
 
-从当前主副本读取 `agentcd.events.webhook.*`。建议死信非零就通知，最久等待超过接收端约定时限且队列持续增长时排查。单独观察成功延迟可能漏掉全部失败的接收端。用 `webhook_status` 查看每个目标的积压、首条事件、隔离原因和恢复进度。切主后的短暂空值应结合主副本就绪情况判断。详见[处置流程](autonomy.md#webhook-失败与恢复)。
+从当前主副本读取 `agentcd.events.policy.*` 与 `agentcd.events.webhook.*`。建议死信非零就通知，最久等待超过接收端约定时限且队列持续增长时排查。单独观察成功延迟可能漏掉全部失败的接收端。用 `notification_status` 或 `webhook_status` 查看每个目标的积压、首条事件、隔离原因和恢复进度。切主后的短暂空值应结合主副本就绪情况判断。详见[处置流程](autonomy.md#webhook-失败与恢复)。
 
 ## 链路与日志
 

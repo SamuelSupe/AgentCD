@@ -16,7 +16,7 @@
 
 ## 管理员配置
 
-为目标命名空间准备[工作负载访问权限](operations.md#为一个应用授权)、调用方身份。在 `agentcd` 命名空间声明 `DeliveryApplication` 与 `ReleasePolicy`。参考[接管示例](../../examples/onboarding/shipping.yaml)。它把现有 `shop/shipping` Deployment 作为第一个槽，第二个槽预留 `shipping-green`。名称和原标签无需重命名为蓝绿格式。`port=8080` 对应容器，`servicePort=80` 对应 Service。省略 `servicePort` 时与容器端口相同。
+为目标命名空间准备[工作负载访问权限](operations.md#为一个应用授权)、调用方身份。在 `agentcd` 命名空间声明 `DeliveryApplication` 与 `ReleasePolicy`。参考[单端口接管示例](../../examples/onboarding/shipping.yaml)。它把现有 `shop/shipping` Deployment 作为第一个槽，第二个槽预留 `shipping-green`。名称和原标签无需重命名为蓝绿格式。`port=8080` 对应容器，`servicePort=80` 对应 Service。省略 `servicePort` 时与容器端口相同。若线上是多端口工作负载并挂载多个 ClusterIP 或已有 `LoadBalancer` Service，参考[多端口 LoadBalancer 接管示例](../../examples/onboarding/rgnix.yaml)。
 
 示例需替换仓库、身份、拓扑、当前镜像和变更上限。它与演示应用同名，请单独使用。外部 Agent 应在独立观测平台确认现有版本和候选版本的流量归属。控制器只需应用资源权限，无需接入该平台。
 
@@ -114,12 +114,23 @@ agentctl release history shop/shipping
 
 若已经从同一次预览核实了版本与摘要，也可用 `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"` 提交。文件和命令行参数中的目标必须一致。
 
-6. 确认 `stableVerified=true`，再为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境等设置，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。后续回退可恢复接管前的原 Service 选择器和命名端口。接管本身没有可逆的前一个发布。
+6. 确认 `stableVerified=true`，再为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 `LoadBalancer` Service 仅原地更新 `spec.selector`，完整保留 `type`、`clusterIP`、`nodePort`、`loadBalancerClass`、`externalTrafficPolicy`、`allocateLoadBalancerNodePorts` 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。
+
+### 多端口与 LoadBalancer 蓝绿接管
+
+蓝绿应用可用 `spec.ports`（1 至 8 个命名 TCP 端口，含 `name`、`port`、`containerPort` 与可选 `targetPortName`）替代单个 `port`/`servicePort`，并用 `spec.services`（1 至 8 项，按端口名引用子集）替代单个 `service`。参见 [rgnix.yaml](../../examples/onboarding/rgnix.yaml)。
+
+- **仅接管已有 LoadBalancer Service**。AgentCD 可接管带选择器的已有 `ClusterIP` 或 `LoadBalancer` Service（不接受 `NodePort`、`ExternalName`、Headless 或无选择器 Service），绝不会新建 `LoadBalancer`。若线上 `LoadBalancer` 端口与声明不一致，直接报 `RESOURCE_DRIFT` 而不会改写云端端口配置。
+- **`externalTrafficPolicy: Local` 节点覆盖校验**。若被接管的 Service 启用了 `externalTrafficPolicy: Local`，`release_plan` 会输出 `LOCAL_TRAFFIC_POLICY` 提示，切流前核验候选槽就绪节点相对当前活跃槽节点的覆盖关系。可通过 `services[].localTrafficMode` 按 Service 配置策略：
+  - `requireOverlap`（默认）：候选就绪 Pod 所在节点与当前活跃槽至少有 1 个重叠节点，否则报 `LOCAL_NODE_COVERAGE`。
+  - `preserveNodes`：候选就绪 Pod 必须覆盖当前所有承接流量的节点。
+  - `anyNode`：仅校验 `minReady` 本地端点就绪，不要求节点重叠。
+- **多 Service 回退补偿**。切换后续 Service 失败，或门禁/钩子触发回退时，控制器把先前已切换的每个 Service 逆序还原到记录的选择器（含接管前原选择器），并核验端点和排空期后再结束恢复。
 
 ### 支持范围与拒绝条件
 
-- 目标为无状态 Kubernetes Deployment，恰好一个已声明槽在运行，另一个槽与预览 Service 均不存在。要求完整就绪、未暂停、没有冲突归属。Deployment 选择器须使用 `matchLabels`。拒绝直接挂载 PVC 或 hostPath 的双槽复制。
-- 正式入口是带选择器、非 Headless、单 TCP 端口的 ClusterIP Service。容器有一个对应 TCP 端口，支持数字或命名 `targetPort`。按 UID 核验每个被选中的 Pod 到 ReplicaSet、Deployment 的归属，包括尚未就绪的 Pod，同时核验就绪 EndpointSlice 后端和端口。单个 ReplicaSet 时按名称过滤查询，滚动更新涉及多个 ReplicaSet 时统一核对。若有其他控制器或手工维护的 EndpointSlice 提供后端，返回 `FOREIGN_BACKEND`。多端口、共享后端、其他控制器拥有的对象需先调整。
+- 目标为无状态 Kubernetes Deployment，恰好一个已声明槽在运行，另一个槽与预览 Service 均不存在。要求完整就绪、未暂停、没有冲突归属。Deployment 选择器须使用 `matchLabels`。拒绝直接挂载 PVC 或 hostPath 的双槽复制。原 Pod 模板中的 Sidecar 容器在克隆到新槽时原样保留。
+- 正式入口为带选择器、非 Headless、未开启 `publishNotReadyAddresses` 的 `ClusterIP` 或已有 `LoadBalancer` Service。灰度使用单个单端口 `ClusterIP` Service；蓝绿支持至多 8 个 TCP 端口（`spec.ports`）和至多 8 个 Service（`spec.services`），支持数字或命名 `targetPort`。按 UID 核验每个被选中的 Pod 到 ReplicaSet、Deployment 的归属，包括尚未就绪的 Pod，同时核验就绪 EndpointSlice 后端和端口。单个 ReplicaSet 时按名称过滤查询，滚动更新涉及多个 ReplicaSet 时统一核对。若有其他控制器或手工维护的 EndpointSlice 提供后端，返回 `FOREIGN_BACKEND`。共享后端、端口不匹配或其他控制器拥有的对象需先调整。
 - 版本化 ConfigMap 需已存在、不可变且内容匹配。灰度策略需要已被网关接受、仅指向正式 Service 的独占 HTTPRoute。共享路由、额外路径和过滤器不自动接管。
 - `PREVIEW_STALE` 要重新核对现场和摘要。`ADOPTION_CONFLICT`、`OWNERSHIP_CONFLICT`、`FOREIGN_BACKEND` 或 `RESOURCE_DRIFT` 先排查原所有者、控制器和拓扑，不要删除旧对象来强行首发。
 - 接管提交前中断会清理未确认的占用并重新校验。提交后中断会从管理记录补齐原 UID 的绑定。新建同名对象不会继承原资源身份。接管现场没有跨 Kubernetes 对象的事务锁，接管后仍需校验稳定状态。

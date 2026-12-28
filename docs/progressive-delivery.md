@@ -8,9 +8,10 @@ Preview with `release_plan` and confirm with `release_submit` for initial, blue-
 | --- | --- | --- |
 | First release | Candidate readiness, primary Service backends and any required HTTPRoute acceptance | Correct version and configuration at the entry point, business goals without a stable baseline |
 | Canary | Preview Service and a separate `reviewN` for each accepted weight | Actual request distribution, coverage, responses and outcomes by version |
-| Blue-green | Primary Service cutover and backend readiness before `review100` | Candidate traffic and comparison to the pre-switch baseline |
+| Blue-green | Primary Service cutover (single or multi-Service / `LoadBalancer` with `externalTrafficPolicy: Local` coverage) and backend readiness before `review100` | Candidate traffic across all Services and comparison to the pre-switch baseline |
+| Lifecycle hooks | Optional `preDeploy`, `postDeploy`, `prePromote`, `postPromote` (within anchored `cutoverDL`) and zero-loop `postRollback` Jobs | Inspect hook evidence (`Passed`/`Failed`/`Inconclusive`/`Timeout`); never treat a passing hook as a substitute for external business verification |
 | Promotion | Explicit 100% authorization, route and endpoint verification, drain interval and final resource check | Actual traffic, business goals and any outstanding requests |
-| Recovery | Restored managed resources, availability and stable pointer | Independent business recovery and any external effects, including migrations |
+| Recovery | Restored managed resources (including multi-Service selector compensation), availability, optional `postRollback` hook and stable pointer | Independent business recovery and any external effects, including migrations |
 
 The `shop/catalog` example runs 25%, 50% and 100% gates. Only after approval at 100% does AgentCD point the primary Service at the new slot and return the HTTPRoute backend to the primary Service. `shop/shipping` uses one blue-green gate. Real traffic can reach the candidate while a first release or a blue-green switch awaits approval.
 
@@ -75,4 +76,4 @@ Follow recovery on the same run. Inspect `outcome.deliveryOutcome`, `resourceVer
 
 ## Independent observability exercise
 
-The [1.0.0 verification](verification.md) runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.
+The [1.1.0 verification](verification.md) runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.

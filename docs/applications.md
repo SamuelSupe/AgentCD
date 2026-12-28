@@ -6,8 +6,8 @@ Use [artifact and approval policies](autonomy.md) for protected releases. `rollb
 
 ## Register and manage an application
 
-1. Create a `DeliveryApplication` named `namespace.app` and a `ReleasePolicy` in the controller namespace. See the [canary](../examples/applications/catalog.yaml) and [blue-green](../examples/applications/shipping.yaml) examples. Prepare the workload namespace, grants and any required Gateway separately.
-2. Give each application two Deployments with distinct tracks, a primary Service and a preview Service. Blue-green switches the primary Service. Canary also needs a dedicated HTTPRoute and a Gateway in the workload namespace. An initial release refuses to overwrite existing resources. [Adopt a live baseline](onboarding.md#adoption-procedure) first. `servicePort` defaults to the container `port`.
+1. Create a `DeliveryApplication` named `namespace.app` and a `ReleasePolicy` in the controller namespace. See the [canary](../examples/applications/catalog.yaml), [blue-green](../examples/applications/shipping.yaml) and [lifecycle hooks](../examples/applications/hooks.yaml) examples. Prepare the workload namespace, grants and any required Gateway separately. Add optional `spec.labels` (up to 32 key/value labels) when routing alerts via [`NotificationPolicy`](maintenance.md#notification-policies-and-feishu).
+2. Give each application two Deployments with distinct tracks, one primary `service` (or 1–8 `services` with `ports` and `localTrafficMode` for blue-green) and a `previewService`. Blue-green switches the primary Service(s); canary also needs a dedicated HTTPRoute and a Gateway in the workload namespace. An initial release refuses to overwrite existing resources. [Adopt a live baseline](onboarding.md#adoption-procedure) first. `servicePort` defaults to the container `port` (single-port mode).
 3. Configure [a registry or CI source](onboarding.md), or declare `spec.versions` with images, replicas and optional immutable ConfigMap data. Use new version and config names for changes. Version names start with a letter or digit, allow letters, digits, periods, underscores and hyphens, and have a 63-character limit. Pin real images by digest. Config values are retained with the plan. Keep secrets in existing Kubernetes Secrets and reference them via `spec.secret`.
 4. Grant `read`, `release`, `submit`, `decide`, required resource actions and recovery permissions. `manage` controls application state separately. Each resource action must fit one complete grant. The plan checks versions, permission, live state and risk limits together.
 5. Edit static versions, source templates and risk limits while idle. Dynamic registration leaves an active selection unchanged. Changes to the declaration can interrupt a run. Stable applications lock topology fields including slots, services, container, ports, ingress and Secret references.
@@ -61,6 +61,23 @@ agentctl run context "$run" --until action --wait-seconds 30
 - Blue-green switches the primary Service and waits for usable backends before `review100`. Users may already reach the candidate at that gate.
 - At every [decision](progressive-delivery.md), the external agent supplies the current gate, revision, epoch, reason and evidence references. AgentCD rechecks the resources, readiness generation, route, authorization and approvals.
 - A final check precedes the atomic update of stable pointer, application generation and terminal release state. Business monitoring stays external. Background patrol checks Kubernetes resources. A later rollback starts its own run.
+
+## Release lifecycle hooks
+
+Configure optional `spec.hooks` on `DeliveryApplication` to run policy-approved Kubernetes Job templates automatically at five release points. See [hooks.yaml](../examples/applications/hooks.yaml). Hook templates must be non-direct `check` Jobs with `effect.type=none`, `verification=jobExit` and `requireEvidence=false` (otherwise `release_plan` blocks with `HOOK_TEMPLATE_INELIGIBLE`); administrators may attach up to two workload Secrets via `JobTemplate.secretRefs`.
+
+| Stage | When it runs | Bootstrap default | Failure policies (`onFailure` / `onInconclusive` / `onTimeout`) |
+| --- | --- | --- | --- |
+| `preDeploy` | Before deploying the candidate slot | Skipped unless `runOnBootstrap: true` | `block` only (aborts before candidate changes) |
+| `postDeploy` | After candidate Pods and `previewService` are ready, before production cutover | Skipped unless `runOnBootstrap: true` | `block` only (triggers failure handling before cutover) |
+| `prePromote` | Immediately before switching production traffic | Always skipped (`runOnBootstrap` forbidden) | `block` only |
+| `postPromote` | After production traffic switches, before/with `review100` | Skipped unless `runOnBootstrap: true` | `review` (default), `rollback` or `pause`; `timeoutSeconds` must be strictly `< risk.decisionTimeoutSeconds` |
+| `postRollback` | Once after rollback restores Services/routes | Always skipped (`runOnBootstrap` forbidden) | `recoveryRequired` only (zero-loop: never starts another rollback) |
+
+- **Fail-closed `/dev/termination-log` evidence.** Each hook container receives `AGENTCD_RUN_ID`, `AGENTCD_HOOK_STAGE`, `AGENTCD_ATTEMPT_ID`, `AGENTCD_OUTPUT_PATH=/dev/termination-log`, `AGENTCD_EXIT_INCONCLUSIVE=75`, plus service host/port and baseline metadata. Exit `0` with valid JSON `{"status":"passed",...}` yields `Passed`; exit `75` or `"status":"inconclusive"` yields `Inconclusive`; malformed, oversized, secret-bearing, or mismatched (`runId`/`stage`/`attemptId`) output fails closed as `INVALID_HOOK_OUTPUT` or `STALE_HOOK_RESULT` (never treated as `Passed`).
+- **Anchored cutover deadline (`cutoverDL`).** `postPromote` shares the cutover deadline anchored when production traffic switched, so a slow or failing `postPromote` hook never extends the exposure window of `review100`.
+- **Zero-loop `postRollback`.** If `postRollback` fails, times out or is inconclusive, the run enters `RecoveryRequired` rather than triggering recursive rollbacks; an authorized operator can verify live health and resolve the failed `postRollback` attempt via `run_control(control=resolve)`.
+- **Step budget.** For canary applications, stages plus enabled forward hooks (`preDeploy`..`postPromote`) must fit within the 32-step workflow limit (`10 + 3 * len(percentages) + forwardHooks <= 32`). Each finished hook emits a `release.hook_completed` event.
 
 ## v1 → v2 → v3 → restore v2 → v4
 

@@ -21,38 +21,42 @@ Observability platform  ← queries and reports →  External AI agent
 
 ## Follow a request through the code
 
+AgentCD 1.1.0 consolidates the entire production control plane, CLI, MCP server and embedded skills into **17 production Go files** with compiled policy/notification caches, single-pass planning and validation, and 100x+ hot-path optimizations.
+
 | Behavior | Source | Invariant |
 | --- | --- | --- |
-| Inputs | [operations.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/contract/operations.go), [arguments.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/cmd/agentctl/arguments.go), [query.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/transport/query.go) | Use the same field definitions for query parameters and OpenAPI. Path variables cannot be duplicated in the query. |
-| Submission and replay | [requests.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/requests.go), [admission.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/admission.go), [apply.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/apply.go) | Authorize at admission and execution. Recover recorded receipts before repeating work. |
-| Control and gates | [control.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/control.go), [gate_review.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/gate_review.go), [handoff.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/handoff.go) | Verify resume position and remaining permissions before handback and after in-flight work settles. |
-| Dispatch and recovery | [reconcile.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/reconcile.go), [work_item.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/work_item.go), [restore.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/workflow/restore.go) | Persist intent before dispatch. Resume with the recorded revision and rollback cursor. |
-| Resource verification | [managed_fields.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/managed_fields.go), [patrol.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/patrol.go), [repair.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/repair.go) | Patrol and delivery compare the same managed fields. Refresh identity and differences before repair. |
-| Jobs | [job.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/job.go), [effects.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/effects.go) | Follow the same Job after ambiguous creation. Verify Job and Pod termination even after cancellation. |
-| Events | [event_delivery.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/event_delivery.go), [dead_letters.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/dead_letters.go) | After delivery re-read the cursor and route. Separate live and replay receipts. |
-| Queries | [pagination.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/pagination.go), [options.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/options.go), [actions.go](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/actions.go) | Page only readable items. Reauthorize every suggested action when used. |
+| Wire types and schema | [types.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go), [contract.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go) | One canonical definition drives MCP schemas, CLI flags, HTTP queries and OpenAPI. Path variables cannot be duplicated in the query. |
+| CLI, client, MCP and skills | [agentctl/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go), [client.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go), [skills.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go) | Atomically record every mutation ID before sending. Embedded skills ship offline in both CLI and MCP. |
+| Server entrypoint, HTTP and HA | [agentcd/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go), [transport.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go), [lease.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go) | TokenReview uses an isolated client budget (never consuming Lease fencing). Standbys forward one hop using identical leaf certificates. |
+| Policy, planning and rollback order | [policy.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go), [workflow.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go) | Authorize at admission and execution. Multi-port/Service blue-green plans and lifecycle hooks validate statically and reverse in dependency order. |
+| Controller, gates, dispatch and queries | [controller.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go) | Persist intent before dispatch. Anchor cutover deadlines across `postPromote`, prevent recursive `postRollback` loops, page only readable items and reauthorize every suggested action. |
+| Resource verification, adoption and Jobs | [kubernetes.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go) | Patch existing ClusterIP/LoadBalancer selectors in place, preserve sidecars, verify `externalTrafficPolicy: Local` coverage, and parse fail-closed hook evidence from `/dev/termination-log`. |
+| Notifications, Feishu and SSRF egress | [notification.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go) | Match `NotificationPolicy` tiers (`exact` > `label` > `wildcard`), resolve control-plane-only Secrets, validate every resolved IP against SSRF, and reject Feishu HTTP 200 nonzero codes. |
+| Storage, registry, telemetry and backup | [store.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go), [registry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go), [telemetry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go), [recovery.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go) | Conditional CRD writes, digest-verified OCI polling, non-blocking OTLP export and `management-v3` cold backup/restore (backward-compatible with `management-v2`). |
 
-See [verification](verification.md) for release, rollback and failover exercises.
+See [verification](verification.md) for release, rollback, property-based security/invariant and failover exercises.
 
-## Nine custom resources
+## Eleven custom resources
 
 The [CRDs](../deploy/crds.yaml) use `agentcd.io/v1alpha1`. Product release numbers and Kubernetes API group versions are separate. Management state lives in the controller namespace.
 
 | Kind | Responsibility | Consistency rule |
 | --- | --- | --- |
-| `DeliveryApplication` | Target, slots, services, versions, sources, thresholds, patrol and approval policy | Administrator-owned `namespace.app` declaration. The controller reads it. |
+| `DeliveryApplication` | Target, `labels`, slots, single/multi-port & `services` (`localTrafficMode`), lifecycle `hooks`, versions, sources, thresholds, patrol and approval policy | Administrator-owned `namespace.app` declaration. The controller reads it. |
 | `ReleaseTarget` | Mode, stable and previous versions, history head, recovery lock, active run, epoch, pending receipts, catalog, proposals, inspection, archive references and cursors | One conditional status update commits a target transition. |
 | `ResourceBinding` | Resource kind, name, owning application and current or retired UID | Namespace, kind and name identify a resource independently of the application. |
-| `WorkflowRun` | Historical steps, manual operations, before and after values, handoff and recovery cursor | The current snapshot on the target is authoritative. Synchronize history before replacing it. |
+| `WorkflowRun` | Historical steps, lifecycle hook evidence, manual operations, before and after values, handoff and recovery cursor | The current snapshot on the target is authoritative. Synchronize history before replacing it. |
 | `WorkflowRevision` | Plan, author, run and revision | Immutable content-based identity. Only a target reference activates a revision. |
 | `ChangeRequest` | Subject, timestamped request ID, canonical command, digest, expiry and result | One admitted command per subject and ID. Retention is separate from run history. |
-| `IncidentNotification` | Kubernetes Warning receipt, errors and next retry | Same name as the run. HTTPS delivery uses the event log. |
+| `IncidentNotification` | Kubernetes Warning receipt, errors and next retry | Same name as the run. HTTPS and Feishu delivery use the event log and `NotificationDelivery`. |
 | `DeliveryArchive` | Artifact identities, event pages, dead-letter pages and run summaries | Immutable pages become visible through target references. Verify summaries before removing originals. |
-| `ReleasePolicy` | Allowed identities, targets, actions and argument constraints | Each action must fit a complete administrator-defined rule. |
+| `ReleasePolicy` | Allowed identities, targets, actions, argument constraints and Job templates (including up to two `secretRefs`) | Each action must fit a complete administrator-defined rule. |
+| `NotificationPolicy` | Explicit namespaces, `apps`/`excludeApps`, `matchLabels`, `kinds`, `eventTypes` and 1–8 Feishu or HTTPS webhook destinations | Administrator-owned policy in `agentcd` namespace; credentials stay isolated in control-plane Secrets or `-notification-secrets-dir`. |
+| `NotificationDelivery` | Per-`(target, policy, destination)` standard and incident cursors, route fingerprint, retries, dead letters, replay and migration progress | Independent status per destination so one stalled sink never blocks another; immutable spec. |
 
 ## Events, retention and patrol
 
-The target commits state and event sequence together. The controller writes an immutable page for every 64 entries before publishing its reference. The next leader resumes from committed sequence and delivery progress. Subscription and artifact changes use separate audit runs, preserving the release head, gate and epoch. Webhook delivery keeps independent standard and incident lanes. Consumption checkpoints are separate from live work.
+The target commits state and event sequence together. The controller writes an immutable page for every 64 entries before publishing its reference. The next leader resumes from committed sequence and delivery progress. Subscription, artifact and notification control changes use separate audit runs, preserving the release head, gate and epoch. Declarative `NotificationPolicy` fan-out maintains independent `NotificationDelivery` state (with separate standard and incident lanes) for up to eight destinations per target, with SSRF-safe dialing that validates every resolved IP before connecting and rejects Feishu HTTP 200 responses carrying nonzero `code`/`StatusCode`. Legacy `agentcd-event-webhook` delivery remains supported alongside `NotificationPolicy`. Consumption checkpoints are separate from live work.
 
 Retention preserves stable and rollback sources, outstanding commands, unresolved effects and other active references. The [maintenance guide](maintenance.md) details archive lifetimes, optional config cleanup, drift detection and per-caller repair previews. Background patrol checks the stable baseline only when the application is idle.
 
@@ -64,13 +68,13 @@ Artifact readiness follows actual stable and recovery sources. Verify registry d
 
 ## Artifact intake, adoption and telemetry
 
-Static declarations, administrator-bound registry polling and explicit CI registration populate a version catalog. Intake never schedules a release implicitly. Adoption records verified UIDs, templates and the existing Service selector without switching traffic. After interruption, complete only bindings for the original identities. See [adoption](onboarding.md).
+Static declarations, administrator-bound registry polling and explicit CI registration populate a version catalog. Intake never schedules a release implicitly. Adoption records verified UIDs, templates (preserving sidecar containers) and existing ClusterIP or `LoadBalancer` Service selectors without switching traffic or mutating cloud load-balancer fields (`clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`). After interruption, complete only bindings for the original identities. See [adoption](onboarding.md).
 
 Platform telemetry flows outward to an [OTLP Collector](observability.md). Declaration, request and execution records remain authoritative if it is offline. Business measurements and evidence storage belong to the external agent and its platform.
 
 ## Promotion
 
-The planner distinguishes first release, blue-green and canary. Each requires an explicit 100% decision. Canary adds intermediate decisions after the Gateway accepts each configured weight. Before promotion the controller normalizes the public entry point as needed, checks backends and route, waits the fixed drain interval and verifies final resource identity and ownership.
+The planner distinguishes first release, blue-green (single or multi-port/multi-Service) and canary. Each requires an explicit 100% decision. Canary adds intermediate decisions after the Gateway accepts each configured weight. Policy-approved lifecycle hooks (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) run fail-closed Jobs reading `/dev/termination-log` (`Passed`/`Failed`/`Inconclusive`/`Timeout`, exit `75` for `Inconclusive`). `postPromote` shares the anchored cutover deadline (`cutoverDL`) with `review100`, while `postRollback` runs once after rollback without triggering recursive loops. Before promotion the controller normalizes public entry points (including `externalTrafficPolicy: Local` node-coverage verification), checks backends and route, waits the fixed drain interval and verifies final resource identity and ownership.
 
 One conditional target update commits the stable pointer, generation, history result and `Promoted` outcome. Recovery similarly verifies before recording `Restored`. An external rejection and successful resource recovery can coexist. Patrol never treats Kubernetes health as business performance.
 

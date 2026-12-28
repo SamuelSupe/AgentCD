@@ -73,6 +73,20 @@ agentctl webhook control shop/shipping -f change.json
 
 隔离记录按 64 条封页，成功重投后删除对应条目。未处置死信会持续占用存储，应监控[投递指标](observability.md)并定期处理。切主、超时和人工隔离前已经在途的请求均可能造成重复送达。接收端应保留原事件 ID 的去重记录。同一事件 Webhook 为熔断和恢复失败保留独立工作线程、游标、重试与死信。`webhook_status`、`webhook_control` 都需在处置这类事件时传 `lane=incident`，普通事件默认 `lane=standard`。
 
+### NotificationPolicy 诊断与分目标恢复
+
+针对声明式 [`NotificationPolicy`](maintenance.md#通知策略与飞书投递) 目的地，使用 `operations` 角色下的三个工具：
+
+```bash
+agentctl notification preview shop/shipping --event-type release.completed
+agentctl notification status shop/shipping --run-id "$run"
+agentctl notification control shop/shipping -f notif-change.json
+```
+
+- `notification_preview`（仅需 `read`）对受管或独立目标做只读路由演练，返回匹配层级（`exact`、`label`、`wildcard`）、凭据可用状态（`ready`、`secret_unavailable`、`unconfigured`）、被排除策略与告警，绝不泄露凭据。
+- `notification_status`（需 `read` + `delivery`）查看各目的地的游标、待投递数与死信，或传入 `--run-id` / `--event-id` 精确解释每个目的地的投递结果（`no_matching_policy`、`filtered`、`pending`、`delivered`、`failed`、`dead_lettered`）。
+- `notification_control`（需 `read` + `delivery`）按精确的 `fromRoute`、`toRoute` 路由指纹与 `reason`，仅对单个 `(target, policy, destination, lane)` 执行幂等 `isolate`、`replay` 或 `migrate`，不影响或重放同目标下的其他目的地。
+
 ## 验证可回退性
 
 在受管应用的 `spec` 中配置制品策略。下例适用于镜像已全部固定为 `registry/repository@sha256:<64 位小写十六进制>` 的应用。静态声明、仓库轮询和 CI 登记均要满足该约束。确认版本库保留了稳定及回退所需的清单和层，并给节点配置拉取权限。
@@ -221,4 +235,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py)和[验收记录](verification.md)。

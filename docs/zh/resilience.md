@@ -41,18 +41,18 @@ Lease 持有者为 `PodIP/Pod名/任期ID`。租约时长 10 秒，续约截止�
 
 应用事件流支持对单个应用的长期订阅。`retention_status.events` 提供消费窗口和 Webhook 积压。切主后按最后一次确认继续，接收端按 `event.id` 去重。`EVENT_CURSOR_EXPIRED` 表示本地进度落在保留窗口之前，需要[核对缺口并带摘要确认](autonomy.md#跨过保留窗口)。若发生 `RouteUnavailable`，原事件保留在死信中。管理员检查接收端后，由具有 `delivery` 权限的操作方[重放或迁移](autonomy.md#webhook-失败与恢复)。事故和普通事件使用同一配置，各自保留处理进度。
 
-冷备份使用 `agentcd.io/management-v2`。其中 `DeliveryArchive` 保存制品身份页、事件页、死信页和任务摘要，`ReleaseTarget` 保存引用、当前尾页、订阅确认、审批提案、控制代次和 Webhook 进度。恢复后应重新读取审批期限、认领租期、未完成恢复及接收端配置。恢复到过去的快照可能再次投递已处理的事件。核对新旧接收端记录和集群现场，保留消费者的去重记录。仅恢复管理数据不会重建已经回收的业务 ConfigMap 或仓库镜像。
+冷备份使用 `agentcd.io/management-v3`（`verify-backup` 与 `restore` 同时向下兼容 v1.0.0 的 `agentcd.io/management-v2` 快照）。其中 `DeliveryArchive` 保存制品身份页、事件页、死信页和任务摘要，`ReleaseTarget` 保存引用、当前尾页、订阅确认、审批提案、控制代次和旧版 Webhook 进度，`NotificationPolicy` 与 `NotificationDelivery` 保存声明式通知策略及各飞书/Webhook 目的地的游标与死信。恢复后应重新读取审批期限、认领租期、未完成恢复及接收端配置。恢复到过去的快照可能再次投递已处理的事件。核对新旧接收端记录和集群现场，保留消费者的去重记录。仅恢复管理数据不会重建已经回收的业务 ConfigMap 或仓库镜像。
 
 ## 熔断通知
 
 `run_context.release.incident` 是已记录的熔断事实。外部 Agent 无需等待通知送达即可核实恢复进度。事件流中，`release.circuit_opened` 表示熔断，`release.recovery_required` 表示发布需要继续恢复，`recovery.failed` 表示恢复过程遇到失败。三个事件都进入事故通道，也可以通过 `agent_inbox` 读取。订阅多种事件时，按 `runId` 关联同一次恢复，按事件 ID 去重。
 
-HTTPS 使用[应用事件 Webhook](maintenance.md#webhook-投递)的 `AGENTCD_EVENT_WEBHOOK=1` 和 `agentcd-event-webhook` Secret。若配置了 `eventTypes`，要显式包含期望接收的事故类型。接收端先按集群、目标和 `event.id` 去重并持久化，再返回 2xx。请求头 `Idempotency-Key` 等于 `event.id`。配置在启动时加载，更新 Secret 后需滚动重启。轮换 URL 或过滤器前，先核对两条通道的积压及路由指纹。
+推荐使用声明式 [`NotificationPolicy`](maintenance.md#通知策略与飞书投递) 将事故并行扇出至加签飞书机器人或 HTTPS Webhook（按目的地使用 `notification_status`、`notification_control` 排障）；旧版单接收端仍支持[应用事件 Webhook](maintenance.md#webhook-投递)（`AGENTCD_EVENT_WEBHOOK=1` 和 `agentcd-event-webhook` Secret）。若配置了 `eventTypes`，要显式包含期望接收的事故类型。接收端先按集群、目标和 `event.id` 去重并持久化，再返回 2xx。请求头 `Idempotency-Key` 等于 `event.id`。静态配置在启动时加载，更新 Secret 后需滚动重启。轮换 URL 或过滤器前，先核对两条通道的积压及路由指纹。
 
 | 通道 | 消费范围 | 失败处置 |
 | --- | --- | --- |
-| `standard` | 匹配订阅的普通事件 | 默认的 `webhook_status` 和 `webhook_control` |
-| `incident` | 匹配的熔断、恢复锁和恢复失败事件 | 两个操作都传 `lane=incident` |
+| `standard` | 匹配订阅的普通事件 | `notification_status`/`notification_control` 与 `webhook_status`/`webhook_control` 默认通道 |
+| `incident` | 匹配的熔断、恢复锁和恢复失败事件 | 上述操作均传 `lane=incident` |
 
 两条通道共用同一份事件和投递实现，各有工作线程、游标、重试、死信与迁移进度。普通事件阻塞或重放时，事故仍可送达。不同通道的到达顺序可能与事件序号不同。任何一次丢失确认都可能导致重复投递。处置步骤见[Webhook 失败与恢复](autonomy.md#webhook-失败与恢复)。
 
@@ -63,13 +63,14 @@ kubectl -n agentcd get incidentnotifications \
   -o custom-columns='RUN:.metadata.name,PHASE:.status.phase,ERROR:.status.event.lastError'
 kubectl -n agentcd get incidentnotification "$run" -o yaml
 kubectl -n agentcd get events --field-selector reason=ReleaseCircuitOpened
+agentctl notification status shop/catalog --lane incident
 agentctl webhook status shop/catalog --lane incident
 agentctl run context "$run"
 ```
 
 ## 管理数据冷备份
 
-备份保留九类管理资源的名称、规格和状态。**文件为敏感明文**，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和九类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。
+备份保留十一类管理资源的名称、规格和状态（`agentcd.io/management-v3` 新增 `NotificationPolicy` 与 `NotificationDelivery`，同时向下兼容恢复 v1.0.0 的 `management-v2` 快照）。**文件为敏感明文**，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十一类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。
 
 先冻结新提交和管理员对声明、策略的修改，处理在途副作用。尽量选择无在途发布的窗口。缩容期间发布保护和通知暂停，编排中的绝对期限继续走。以下命令使用 Bash，先指定正确集群和新文件名。
 

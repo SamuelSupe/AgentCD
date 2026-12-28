@@ -1,0 +1,139 @@
+# Replace image digests, ServiceAccounts and Secret names before production use.
+# Demonstrates policy-approved release lifecycle hooks (preDeploy, postDeploy,
+# prePromote, postPromote, postRollback) with Secret mounts, fail-closed
+# /dev/termination-log JSON output, and exit code 75 for Inconclusive results.
+apiVersion: agentcd.io/v1alpha1
+kind: DeliveryApplication
+metadata:
+  name: shop.checkout
+  namespace: agentcd
+spec:
+  target: {namespace: shop, app: checkout}
+  labels:
+    tier: production
+    team: checkout
+  strategy: blueGreen
+  slots:
+    - {deployment: checkout-blue, track: blue}
+    - {deployment: checkout-green, track: green}
+  service: checkout
+  previewService: checkout-preview
+  container: app
+  port: 8080
+  minReady: 2
+  drainSeconds: 10
+  hooks:
+    preDeploy:
+      template: checkout-pre-deploy
+      timeoutSeconds: 60
+      onFailure: block
+      onInconclusive: block
+      onTimeout: block
+      runOnBootstrap: true
+    postDeploy:
+      template: checkout-post-deploy
+      timeoutSeconds: 60
+      onFailure: block
+      onInconclusive: block
+      onTimeout: block
+      runOnBootstrap: true
+    prePromote:
+      template: checkout-pre-promote
+      timeoutSeconds: 60
+      onFailure: block
+      onInconclusive: block
+      onTimeout: block
+    postPromote:
+      template: checkout-post-promote
+      timeoutSeconds: 120
+      onFailure: rollback
+      onInconclusive: review
+      onTimeout: review
+    postRollback:
+      template: checkout-post-rollback
+      timeoutSeconds: 60
+      onFailure: recoveryRequired
+      onInconclusive: recoveryRequired
+      onTimeout: recoveryRequired
+  risk:
+    onBreach: rollback
+    decisionTimeoutSeconds: 300
+    onDecisionTimeout: rollback
+    maxStepPercent: 100
+    maxReplicas: 4
+    maxScaleDelta: 1
+    maxChangedResources: 8
+  versions:
+    - version: v1
+      image: "registry.example.org/shop/checkout@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      replicas: 2
+    - version: v2
+      image: "registry.example.org/shop/checkout@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      replicas: 2
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: shop-checkout
+  namespace: agentcd
+spec:
+  rules:
+  - subjects: ["system:serviceaccount:shop:checkout-agent"]
+    namespaces: [shop]
+    apps: [checkout]
+    actions: [read, subscribe, release, submit, operation, decide, control, pause, resume, takeover, handback, renew, cancel, cancelActive, resolve, rollback, rollbackCreated, deploy, image, scale, ready, observe, endpoints, drain, service, decision, job]
+    resources:
+      Deployment: [checkout-blue, checkout-green]
+      Service: [checkout, checkout-preview]
+    images: ["registry.example.org/shop/checkout@sha256:*"]
+    maxReplicas: 4
+    jobs:
+    - name: checkout-pre-deploy
+      purpose: check
+      image: "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      serviceAccount: checkout-hook
+      interpreter: /bin/sh
+      script: |
+        printf '{"status":"passed","summary":"pre-deploy dependencies reachable","runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+          "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"
+    - name: checkout-post-deploy
+      purpose: check
+      image: "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      serviceAccount: checkout-hook
+      interpreter: /bin/sh
+      script: |
+        wget -qO- "http://${AGENTCD_PREVIEW_SERVICE_HOST}:${AGENTCD_PREVIEW_SERVICE_PORT}/healthz" >/dev/null || exit 1
+        printf '{"status":"passed","summary":"preview healthz ok","runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+          "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"
+    - name: checkout-pre-promote
+      purpose: check
+      image: "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      serviceAccount: checkout-hook
+      interpreter: /bin/sh
+      script: |
+        printf '{"status":"passed","summary":"baseline captured before cutover","baseline":{"error_rate":0.001},"runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+          "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"
+    - name: checkout-post-promote
+      purpose: check
+      image: "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      serviceAccount: checkout-hook
+      secretRefs: [checkout-hook-creds]
+      interpreter: /bin/sh
+      script: |
+        # Exit 75 (AGENTCD_EXIT_INCONCLUSIVE) when metrics are temporarily unavailable.
+        if [ -z "${METRICS_ENDPOINT:-}" ]; then
+          printf '{"status":"inconclusive","code":"METRICS_UNAVAILABLE","summary":"metrics endpoint unset","runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+            "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"
+          exit "${AGENTCD_EXIT_INCONCLUSIVE:-75}"
+        fi
+        printf '{"status":"passed","summary":"post-cutover SLO check passed","metrics":{"error_rate":0.001},"runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+          "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"
+    - name: checkout-post-rollback
+      purpose: check
+      image: "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      serviceAccount: checkout-hook
+      interpreter: /bin/sh
+      script: |
+        wget -qO- "http://${AGENTCD_PRODUCTION_SERVICE_HOST}:${AGENTCD_PRODUCTION_SERVICE_PORT}/healthz" >/dev/null || exit 1
+        printf '{"status":"passed","summary":"restored production service healthy","runId":"%s","stage":"%s","attemptId":"%s"}\n' \
+          "$AGENTCD_RUN_ID" "$AGENTCD_HOOK_STAGE" "$AGENTCD_ATTEMPT_ID" > "$AGENTCD_OUTPUT_PATH"

@@ -1,0 +1,76 @@
+# Replace the repository, identities, cluster Service names and image digests.
+# Demonstrates blue-green adoption of a multi-port workload fronted by both an
+# internal ClusterIP Service and an existing LoadBalancer Service with
+# externalTrafficPolicy: Local. Configure workload RBAC separately.
+apiVersion: agentcd.io/v1alpha1
+kind: DeliveryApplication
+metadata:
+  name: edge.rgnix
+  namespace: agentcd
+spec:
+  target: {namespace: edge, app: rgnix}
+  labels:
+    tier: production
+    team: edge-platform
+  strategy: blueGreen
+  slots:
+    - {deployment: rgnix, track: blue}
+    - {deployment: rgnix-green, track: green}
+  services:
+    - name: rgnix-internal
+      ports: [http, https]
+    - name: rgnix-public
+      ports: [http, https]
+      localTrafficMode: requireOverlap
+  previewService: rgnix-preview
+  container: rgnix
+  ports:
+    - name: http
+      port: 80
+      containerPort: 8080
+      targetPortName: http
+    - name: https
+      port: 443
+      containerPort: 8443
+      targetPortName: https
+  minReady: 2
+  drainSeconds: 15
+  risk:
+    onBreach: rollback
+    decisionTimeoutSeconds: 300
+    onDecisionTimeout: rollback
+    maxStepPercent: 100
+    maxReplicas: 6
+    maxScaleDelta: 2
+    maxChangedResources: 8
+  # Match the image string in the existing Deployment exactly for adoption.
+  versions:
+    - version: v1
+      image: "registry.example.org/edge/rgnix@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      replicas: 2
+  artifactSource:
+    repository: registry.example.org/edge/rgnix
+    tagPattern: "v[2-9]|v[1-9][0-9]+"
+    replicas: 2
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: edge-rgnix
+  namespace: agentcd
+spec:
+  rules:
+  - subjects: ["system:serviceaccount:edge:rgnix-ci"]
+    namespaces: [edge]
+    apps: [rgnix]
+    actions: [read, register]
+    images: ["registry.example.org/edge/rgnix@sha256:*"]
+  - subjects: ["system:serviceaccount:edge:rgnix-agent"]
+    namespaces: [edge]
+    apps: [rgnix]
+    actions: [read, adopt, release, submit, operation, decide, control, pause, resume, takeover, handback, renew, cancel, cancelActive, resolve, rollback, rollbackCreated, deploy, image, scale, ready, observe, endpoints, drain, service, decision]
+    resources:
+      Deployment: [rgnix, rgnix-green]
+      Service: [rgnix-internal, rgnix-public, rgnix-preview]
+    images: ["registry.example.org/edge/rgnix@sha256:*"]
+    maxReplicas: 6

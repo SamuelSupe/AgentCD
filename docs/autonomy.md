@@ -69,6 +69,20 @@ agentctl webhook control shop/shipping -f change.json
 
 Dead letters are paged in groups of 64 and retained until successful retry. Monitor [delivery metrics](observability.md). Leader changes, timeouts and isolation can duplicate in-flight messages. Use `lane=incident` on both `webhook_status` and `webhook_control` for the separate worker, cursor, retries and dead letters reserved for incidents. The default is `standard`.
 
+### NotificationPolicy diagnostics and recovery
+
+For declarative [`NotificationPolicy`](maintenance.md#notification-policies-and-feishu) destinations, use the three `operations`-role tools:
+
+```bash
+agentctl notification preview shop/shipping --event-type release.completed
+agentctl notification status shop/shipping --run-id "$run"
+agentctl notification control shop/shipping -f notif-change.json
+```
+
+- `notification_preview` (`read` only) dry-runs policy matching for any managed or standalone target, reporting match tiers (`exact`, `label`, `wildcard`), secret availability (`ready`, `secret_unavailable`, `unconfigured`), excluded policies and warnings without exposing credentials.
+- `notification_status` (`read` + `delivery`) inspects per-destination cursors, pending counts and dead letters, or explains exact outcomes for a specific `--run-id` or `--event-id` across `no_matching_policy`, `filtered`, `pending`, `delivered`, `failed` and `dead_lettered`.
+- `notification_control` (`read` + `delivery`) isolates, replays or migrates one `(target, policy, destination, lane)` idempotently using exact `fromRoute` and `toRoute` fingerprints and a `reason`, without affecting or replaying any sibling destination.
+
 ## Verify rollback readiness
 
 For images pinned as `registry/repository@sha256:<64 lowercase hex digits>`, configure the application artifact policy.
@@ -213,4 +227,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py) and [verification](verification.md).

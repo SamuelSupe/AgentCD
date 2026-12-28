@@ -22,38 +22,42 @@ AgentCD 在每个集群运行一个 Go 控制面，默认两个副本。管理�
 
 ## 从请求追踪到执行
 
+AgentCD 1.1.0 将全部生产控制面、CLI、MCP 服务与内置技能整合为 **17 个生产 Go 文件**，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。
+
 | 要检查的行为 | 代码入口 | 必须保持的约束 |
 |---|---|---|
-| CLI、MCP 和 HTTP 参数 | [操作定义](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/contract/operations.go)、[CLI 合并参数](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/cmd/agentctl/arguments.go)、[HTTP 查询](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/transport/query.go) | 查询参数与 OpenAPI 共用字段定义。路径参数不重复接受为查询条件。 |
-| 提交与重放 | [请求](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/requests.go)、[准入](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/admission.go)、[应用命令](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/apply.go) | 提交与执行分别获取权限快照。重启时先处理已持久化的回执，避免重复执行。 |
-| 控制权与门禁 | [控制命令](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/control.go)、[门禁](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/gate_review.go)、[交接](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/handoff.go) | 交还前和在途操作结束后都要核对恢复位置及剩余权限。 |
-| 调度与回退 | [调度循环](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/reconcile.go)、[执行任务](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/work_item.go)、[回退顺序](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/workflow/restore.go) | 先保存执行记录再分派操作。恢复时沿用已记录的修订和回退进度。 |
-| 资源核验与修复 | [托管字段](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/managed_fields.go)、[巡检](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/patrol.go)、[修复](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/repair.go) | 发布校验和巡检共用字段比对逻辑。执行修复前重新读取资源，核对差异和对象身份。 |
-| Job 执行 | [创建、观察与终止](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/job.go)、[外部操作回执](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/effects.go) | 创建结果不明时观察同一个 Job。终止请求得到确认后，仍需核对 Job 与 Pod 的终态。 |
-| 事件投递 | [双通道投递](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/event_delivery.go)、[死信与重放](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/dead_letters.go) | 网络请求结束后重读游标与路由，分别处理实时投递和重放回执。 |
-| 查询与续办 | [分页](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/pagination.go)、[可选操作](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/options.go)、[调用参数](https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/actions.go) | 只对调用者可读的条目分页。操作提示不替代提交时的授权。 |
+| 协议类型与契约 | [types.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go)、[contract.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go) | MCP Schema、CLI 参数、HTTP 查询与 OpenAPI 共用唯一字段定义。路径参数不重复接受为查询条件。 |
+| CLI、客户端、MCP 与技能 | [agentctl/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go)、[client.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go)、[skills.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go) | 发送变更前先原子落盘请求 ID。内置技能同时供 CLI 与 MCP 离线读取。 |
+| 服务入口、HTTP 与选主 | [agentcd/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go)、[transport.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go)、[lease.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go) | TokenReview 使用独立限流客户端（不消耗 Lease 护栏配额）。备用副本用相同叶证书单跳转发。 |
+| 策略、计划与回退顺序 | [policy.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go)、[workflow.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go) | 提交与执行分别核权。多端口/多 Service 蓝绿与生命周期钩子静态校验，回退严格按依赖逆序执行。 |
+| 控制器、门禁、调度与查询 | [controller.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go) | 先保存执行记录再派发；`postPromote` 锚定切流截止时间，`postRollback` 防循环；仅对可读条目分页并复核每个动作。 |
+| 资源核验、接管与 Job/钩子 | [kubernetes.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go) | 已有 ClusterIP/LoadBalancer 仅原地补丁选择器、保留 Sidecar、校验 `externalTrafficPolicy: Local` 覆盖，并从 `/dev/termination-log` 做 fail-closed 钩子证据解析。 |
+| 通知路由、飞书与 SSRF 防护 | [notification.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go) | `NotificationPolicy` 按 `exact` > `label` > `wildcard` 三级匹配，仅从控制面解析 Secret，建连前校验全部解析 IP 防 SSRF，识别飞书 HTTP 200 非零业务码。 |
+| 存储、仓库、遥测与备份恢复 | [store.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go)、[registry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go)、[telemetry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go)、[recovery.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go) | CRD 条件写、摘要校验的 OCI 轮询、非阻塞 OTLP 导出，以及向下兼容 `management-v2` 的 `management-v3` 冷备份恢复。 |
 
-[验证记录](verification.md)列出这些模块在发布、回退和故障切换中的验收结果。
+[验证记录](verification.md)列出这些模块在发布、回退、安全与不变量属性测试及故障切换中的验收结果。
 
-## 九类自定义资源
+## 十一类自定义资源
 
 资源组为 `agentcd.io/v1alpha1`。它们都在管理命名空间内，`spec.target.namespace` 或目标定义中的 `namespace` 才是实际部署位置。除管理员编辑的策略和应用声明外，服务创建后不改写资源规格。状态变更使用 Kubernetes `status` 子资源。
 
 | 对象 | 记录 | 关键约束 |
 |---|---|---|
-| `DeliveryApplication` | 管理员登记的目标、服务、部署槽、静态版本、制品来源模板、回退检查、巡检、审批和风控 | 名称固定为 `namespace.app`。AgentCD 只读，外部 Agent 无权修改声明 |
+| `DeliveryApplication` | 管理员登记的目标、`labels`、单/多端口与 `services`（`localTrafficMode`）、生命周期 `hooks`、部署槽、静态版本、制品来源模板、回退检查、巡检、审批和风控 | 名称固定为 `namespace.app`。AgentCD 只读，外部 Agent 无权修改声明 |
 | `ReleaseTarget` | 应用模式、稳定版本、上一版本、历史链头、恢复锁、目标当前任务、控制权、待补记的提交凭据、制品摘要、接管意图、变更提案、巡检与回退检查结果、事件与死信页引用、投递及订阅游标 | 每次条件更新决定一次状态转换是否生效。特殊记录 `retention-cutoff` 保存全局请求截止线 |
 | `ResourceBinding` | 资源种类、名称、所属应用、现 UID 或已退出的 UID | 资源名按命名空间、种类和名称计算，独立于应用。当前允许的种类与 API 组一一对应 |
-| `WorkflowRun` | 运行快照、实际步骤、独立操作、变更前后值、交接和回退游标 | 当前任务以目标中的快照为准。切换任务前先同步历史任务 |
+| `WorkflowRun` | 运行快照、实际步骤、生命周期钩子证据、独立操作、变更前后值、交接和回退游标 | 当前任务以目标中的快照为准。切换任务前先同步历史任务 |
 | `WorkflowRevision` | 某版计划、作者、任务和版本号 | 内容参与不可变资源名。只有 `ReleaseTarget` 中引用的版本才生效 |
 | `ChangeRequest` | 主体、时间化请求 ID、规范化命令、摘要、有效期、处理结果 | 同一主体和请求 ID 只对应一个已受理命令。保留期与工作流历史分开 |
-| `IncidentNotification` | Kubernetes Warning 的通知、回执、错误和下次重试时间 | 与原任务同名。失败独立重试，HTTPS 投递由应用事件日志管理 |
+| `IncidentNotification` | Kubernetes Warning 的通知、回执、错误和下次重试时间 | 与原任务同名。失败独立重试，HTTPS 与飞书投递由应用事件日志及 `NotificationDelivery` 管理 |
 | `DeliveryArchive` | 动态版本身份页、事件页、死信页或任务摘要 | 内容不可修改。密封页由目标状态引用后才可见，任务摘要经校验后才允许删除原始运行记录 |
-| `ReleasePolicy` | 管理员允许的主体、目标、动作和具体参数范围 | 服务只能读取，单个动作需有一条完整匹配的授权规则 |
+| `ReleasePolicy` | 管理员允许的主体、目标、动作、具体参数范围及 Job 模板（含至多 2 个 `secretRefs`） | 服务只能读取，单个动作需有一条完整匹配的授权规则 |
+| `NotificationPolicy` | 显式命名空间、`apps`/`excludeApps`、`matchLabels`、`kinds`、`eventTypes` 以及 1 至 8 个飞书或 HTTPS Webhook 目的地 | 管理员在 `agentcd` 命名空间声明；凭据隔离在控制面 Secret 或 `-notification-secrets-dir` 中 |
+| `NotificationDelivery` | 每个 `(target, policy, destination)` 独立的普通/事故双通道游标、路由指纹、重试、死信、重放与迁移进度 | 目的地状态彼此隔离，单个通道受阻不影响其他目的地；规格不可变 |
 
 ## 应用事件、归档与巡检
 
-应用的 `ReleaseTarget` 同时提交状态变化和事件序号。每满 64 条先写不可变页，再更新目标对页的引用。切主后从已提交的序号和投递回执继续处理。确认订阅和登记制品各自生成独立审计任务，保持发布头、门禁和代次不变。Webhooks 在调度锁外发送，投递后重读目标再确认进度。
+应用的 `ReleaseTarget` 同时提交状态变化和事件序号。每满 64 条先写不可变页，再更新目标对页的引用。切主后从已提交的序号和投递回执继续处理。确认订阅、登记制品和通知通道处置各自生成独立审计任务，保持发布头、门禁和代次不变。声明式 `NotificationPolicy` 支持单目标最多 8 个目的地独立扇出（各具 `NotificationDelivery` 普通/事故双通道状态），拨号前校验全部 DNS 解析 IP 防御 SSRF，并把飞书 HTTP 200 非零 `code`/`StatusCode` 识别为失败重试。旧版 `agentcd-event-webhook` 继续并行兼容。Webhooks 与飞书请求均在调度锁外发送，投递后重读状态再确认进度。
 
 回收按分页收集引用，删除前核实目标版本、声明、领导权、UID 和资源版本。启动时和定时任务都能继续处理已写摘要、原记录已删或依赖尚未清理的情况。历史摘要与事件页有各自的保留窗口。已归档制品的身份长期保存，避免重用旧版本名解释新内容。
 
@@ -71,7 +75,7 @@ AgentCD 在每个集群运行一个 Go 控制面，默认两个副本。管理�
 
 OCI 查询在准入锁外执行。只有当前主副本会扫描管理员绑定的来源。合并时重新读取声明并核对来源摘要，条件写入目标的 `catalog`。注册版本展开后单独校验制品指纹。CI 写入复用请求回执，在目标的同一次状态提交中附带独立审计任务，再投影至 `WorkflowRun` 和 `ChangeRequest`。当前发布、门禁和控制代次保持不变。
 
-已有应用接管先检查两个槽、资源所有权、就绪副本、Service 选择器、EndpointSlice 和可选的配置及路由。确认时重新计算预览摘要。控制器先在目标状态记录待占用资源，再保留名称，最后通过一次条件写入把意图替换为稳定基线及待投影回执。恢复时仅清理未提交意图下无 UID 的临时占用，已经提交的基线用原 UID 补齐绑定。原 Pod 模板不写入管理记录。首次创建新槽时从指纹匹配的现场重新读取模板。
+已有应用接管先检查两个槽、资源所有权、就绪副本、已有 ClusterIP 或 `LoadBalancer` Service 选择器与多端口声明、EndpointSlice（含 `externalTrafficPolicy: Local` 节点覆盖）和可选的配置及路由。确认时重新计算预览摘要。控制器先在目标状态记录待占用资源，再保留名称，最后通过一次条件写入把意图替换为稳定基线及待投影回执。恢复时仅清理未提交意图下无 UID 的临时占用，已经提交的基线用原 UID 补齐绑定。原 Pod 模板（含 Sidecar 容器）不写入管理记录，首次创建新槽时从指纹匹配的现场重新读取模板；切换已有 Service 时仅原地更新选择器，不改写 `clusterIP`、`nodePort`、`loadBalancerClass` 或云厂商注解。
 
 平台 OTLP 管道独立于发布证据、持久化审计和事故通知。每个实例独立缓冲、定时导出。控制面请求与异步操作通过 W3C 父上下文关联。只有已提交的状态变更进入生命周期统计。导出失败不参与发布准入和回退决策。
 
@@ -81,7 +85,7 @@ OCI 查询在准入锁外执行。只有当前主副本会扫描管理员绑定�
 
 应用状态和当前任务在同一个 `ReleaseTarget.status` 内。`release_submit` 重算只读预览、检查权重、变更范围、恢复授权和版本代次，再用条件写提交新任务和历史链头。授权只允许查看当前主体匹配的声明和规则。后续写入再次确认声明摘要和调用方的权限。
 
-发布固定旧版、候选版本、策略和资源基线。HTTPRoute 被接受、Service 后端就绪或流量权重配置完成都只表示 Kubernetes 状态。每个流量阶段和首次发布分别等待外部 Agent 的授权。控制器不查询外部观测，也不获取应用日志或诊断事件。
+发布固定旧版、候选版本、策略、生命周期钩子（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`）和资源基线。钩子以管理员批准的非直连检查 Job 运行，从 `/dev/termination-log` 做 fail-closed 证据解析（`Passed`、`Failed`、`Inconclusive`、`Timeout`，退出码 `75` 表示 `Inconclusive`）；`postPromote` 与 `review100` 共享锚定的切流截止时间，`postRollback` 仅在回退后执行一次且不触发递归循环。HTTPRoute 被接受、Service 后端就绪（含 `externalTrafficPolicy: Local` 覆盖校验）或流量权重配置完成都只表示 Kubernetes 状态。每个流量阶段和首次发布分别等待外部 Agent 的授权。控制器不查询外部观测，也不获取应用日志或诊断事件。
 
 外部 Agent 通过 `run_context` 获取现场标识、就绪时间和决策期限。在自己的观测平台评估业务后，回传门禁位置、原因和外部引用。运行保存实际操作者、原始声明和引用。引用不会被取回。控制器重新校验权限、审批、资源归属、代次和路由，提交前再次检查期限。
 

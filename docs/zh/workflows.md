@@ -41,7 +41,8 @@ Agent 只能选择获准模板名。`agentctl operation submit -f examples/shop/
 }
 ```
 
-- 模板用途为 `check` 或 `migration`。镜像固定到 SHA-256 摘要，脚本、解释器、服务账户和结果核实规则由管理员指定。请求不能替换其中任何一项。
+- 模板用途为 `check` 或 `migration`。镜像固定到 SHA-256 摘要，脚本、解释器、服务账户、可选 `secretRefs`（通过 `envFrom` 挂载至多 2 个业务命名空间 Secret）和结果核实规则由管理员指定。请求不能替换其中任何一项。
+- [发布生命周期钩子](applications.md#发布生命周期钩子)（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`）复用上述模板，但要求更严格：必须是非直连 `check` 模板且 `effect.type=none`、`verification=jobExit`、`requireEvidence=false`。钩子向 `/dev/termination-log` 写入结构化 JSON，采用 fail-closed 判定（`Passed`/`Failed`/`Inconclusive`/`Timeout`，退出码 `75` 表示 `Inconclusive`）。
 - 应用暂停或归档后，模板 Job 请求返回 `APP_INACTIVE`。受理时固定模板摘要，调度前复核当前授权及摘要。变更后的模板不会替换已受理的任务。已发出的任务按原 Job 身份、终态和 Pod 停止情况核实。
 - 常规 Job 不挂载服务账户令牌。需要直接访问集群时，管理员须配置 `direct: true`、精确的 `boundTarget` 和最小 RBAC。示例[独立账户](../../examples/shop/direct-access.yaml)只允许读取指定 Deployment。令牌权限由 Kubernetes RBAC 决定。
 - 迁移、直接访问和配置了 `requireEvidence` 的任务需要额外结果证据。用操作 ID 核实业务系统中的效果，保留可审计的外部引用。不可仅凭退出码重跑迁移。
@@ -110,6 +111,6 @@ Job 停止后，`externalReceipt` 仍须用 `AGENTCD_OPERATION_ID` 在业务系�
 agentctl release rollback shop/catalog --source-run-id "$stable_run"
 ```
 
-回退按每项受管字段的执行前快照恢复，处理顺序为配置依赖、工作负载、就绪核对、HTTPRoute、Service 和 Ingress。同一 UID 上连续修改的 HTTPRoute 合并回退到初始规则。带排空要求的路由恢复后先确认入口和静默期，再继续清理。旧配置引用会恢复，新建的不可变 ConfigMap 保留。回退本次新建的 HTTPRoute、Ingress、Service 和 Deployment 需额外授权 `rollbackCreated`，按该顺序移除，并检查原 UID、定义摘要和删除前的资源版本。任何无法核实的变更都会保留证据。首次创建对象后被别人改动时不会直接删除。
+回退按每项受管字段的执行前快照恢复，处理顺序为配置依赖、工作负载、就绪核对、HTTPRoute、Service（含多 Service 蓝绿选择器逆序补偿以及已有 `ClusterIP`/`LoadBalancer` 的接管前原选择器还原）和 Ingress，随后按需执行零循环的 `postRollback` 钩子。同一 UID 上连续修改的 HTTPRoute 合并回退到初始规则。带排空要求的路由恢复后先确认入口、`externalTrafficPolicy: Local` 覆盖和静默期，再继续清理。旧配置引用会恢复，新建的不可变 ConfigMap 保留。回退本次新建的 HTTPRoute、Ingress、Service 和 Deployment 需额外授权 `rollbackCreated`，按该顺序移除，并检查原 UID、定义摘要和删除前的资源版本。任何无法核实的变更都会保留证据。首次创建对象后被别人改动时不会直接删除。
 
 恢复范围不包括 Secret 内容、数据库、Job 造成的外部变更或用户自行维护的其他字段。`run.rollback` 给出来源、顺序、游标和状态，`steps[].undoOf` 标识对应的受管操作。回退可能部分完成，外部 Agent 应先核对已恢复项和失败项，避免无条件重发整个计划。
