@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载 v1.1.0</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载 v1.1.1</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.1.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -79,10 +79,13 @@ agentctl openapi
 | `make build` / `make image` | 构建 `agentcd` 和 `agentctl`，或本地控制器镜像 |
 | `make verify` | 检查格式、模块、vet，执行单元测试和竞态检测 |
 | `make e2e` | 在两个隔离的 Kind 集群验证发布与恢复 |
+| `make e2e-hooks` | 在 Kind 集群验证预览入口、钩子证据丢失及回退 |
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-查看[验收结果与复现条件](docs/zh/verification.md)、[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。1.1.0 采用整合后的 17 文件 Go 控制面架构，同时支持全新安装与从 v1.0.0 升级（先应用 v1.1.0 CRD 与 RBAC，再滚动更新控制器；`management-v3` 冷备份向下兼容读取 v1.0.0 的 `management-v2` 快照）。每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。
+**1.1.1** 修复了控制器退出、收件箱校验、蓝绿接管、钩子执行和通知重放问题。详见[验收记录](docs/zh/verification.md)和[升级说明](docs/zh/operations.md)。与 1.1.0 相比，CRD 和 RBAC 没有变化。请同步升级控制器与 `agentctl`。
+
+每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。另见[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。
 
 ## 许可证
 

@@ -405,6 +405,45 @@ func TestProperty_INV_SVC_PRESERVE_INPLACE(t *testing.T) {
 	}
 }
 
+func TestSinglePortReleaseChecksNamedTargetsAcrossServices(t *testing.T) {
+	km := newIssue1KubeMock(t)
+	k := &Kubernetes{Client: km.client, DB: newSecPropStore()}
+	target := v.Target{Namespace: "shop", App: "shipping"}
+	containers := []any{
+		M{"name": "sidecar", "ports": []any{M{"name": "metrics", "protocol": "TCP", "containerPort": int64(8080)}}},
+		M{"name": "app", "ports": []any{M{"name": "web", "protocol": "TCP", "containerPort": int64(8080)}}},
+	}
+	km.put("deployments", "green", M{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": M{"name": "green"}, "spec": M{"template": M{"spec": M{"containers": containers}}}})
+	km.put("pods", "green", makePod("shop", "green", "pod", "rs", "rs-id", "node", M{appLabel: "shipping", trackLabel: "green"}, true))
+	frontend := func(name, kind string, targetPort any) {
+		km.put("services", name, M{"apiVersion": "v1", "kind": "Service",
+			"metadata": M{"name": name, "namespace": "shop", "uid": name, "resourceVersion": "1"},
+			"spec": M{"type": kind, "selector": M{"app": "original"},
+				"ports": []any{M{"protocol": "TCP", "port": int64(80), "targetPort": targetPort}}}})
+	}
+	frontend("internal", "ClusterIP", int64(8080))
+	frontend("public", "LoadBalancer", "web")
+	prepare := func(name string) error {
+		act := v.Action{Type: "service", Name: name, Track: "green", Port: 80, TargetPort: 8080}
+		task := &Task{
+			Target: target, Action: act, ApplicationContainer: "app",
+			Release:    &v.ReleaseRecord{Candidate: v.VersionRef{Slot: v.Slot{Deployment: "green"}}},
+			Protect:    &v.Availability{Services: []string{"internal", "public"}, MinReady: 1},
+			DrainPorts: map[string][]v.PortSpec{"internal": act.EffectivePorts(), "public": act.EffectivePorts()},
+		}
+		return k.Prepare(t.Context(), task)
+	}
+	for _, name := range []string{"internal", "public"} {
+		if err := prepare(name); err != nil {
+			t.Fatalf("valid named target blocked %s: %v", name, err)
+		}
+	}
+	frontend("public", "LoadBalancer", "metrics")
+	assertCode(t, prepare("internal"), "RESOURCE_DRIFT")
+	assertCode(t, prepare("public"), "RESOURCE_DRIFT")
+}
+
 // TestServiceStatusOnlyConflictRetry verifies safe 409 retry on Service when CCM updates
 // status.loadBalancer (only resourceVersion bumps) while rejecting any spec/annotation/UID conflict.
 func TestServiceStatusOnlyConflictRetry(t *testing.T) {
@@ -842,7 +881,7 @@ func TestProperty_INV_ADOPT_CLONE_NO_OVERLAP(t *testing.T) {
 			t.Fatalf("S=%d extra metrics containerPort lost: %#v", sCount, gwPorts)
 		}
 		// Apply desired() onto cloned candidate and verify metrics:9090 is STILL preserved!
-		patch := desired(cloned, target, cloneTask.Action, "op-1", true)
+		patch := desired(cloned, target, cloneTask.Action, "op-1", true, "")
 		apply(cloned, "gateway", patch)
 		gwPortsAfter := at[[]any](container(cloned, "gateway", true), "ports")
 		if len(gwPortsAfter) != 3 {
@@ -955,6 +994,33 @@ func TestMultiServicePreflightVerifyGatePreviewAndPostPromotion(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, refV2)
 	if err != nil || obs.Status != "Healthy" || obs.Health != "Healthy" {
 		t.Fatalf("post-promotion ObserveStable failed: err=%v obs=%+v", err, obs)
+	}
+
+	// The adoption record remains available for rollback, but only green is serving.
+	original := M{"app": "original-rgnix"}
+	km.put("deployments", "rgnix", M{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": M{"name": "rgnix", "namespace": target.Namespace, "uid": "dep-b"},
+		"spec":     M{"replicas": int64(2), "template": M{"metadata": M{"labels": original}}}})
+	db.seedBinding(target, res("Deployment", "rgnix"), v.BindingState{UID: "dep-b"})
+	db.seedBinding(target, res("Service", "rgnix-public"), v.BindingState{UID: "svc-pub",
+		Original: &v.OriginalBackend{DeploymentUID: "dep-b", SelectorDigest: v.Digest(original)}})
+	for _, slot := range app.Slots {
+		act := v.Action{Type: "scale", Name: slot.Deployment, Replicas: new(0)}
+		protect := &v.Availability{Services: app.ServiceNames(), MinReady: app.MinReady}
+		preview := v.Preview{Target: target, Allowed: true, Impacts: []v.Impact{{}},
+			Plan: v.Plan{Protect: protect, Steps: []v.Step{{ID: "scale", Action: act}}}}
+		if err := k.Preview(t.Context(), &preview); err != nil {
+			t.Fatal(err)
+		}
+		err := k.Prepare(t.Context(), &Task{Target: target, Protect: protect, Action: act})
+		if slot == refV2.Slot {
+			assertCode(t, err, "AVAILABILITY_RISK")
+			if preview.Allowed {
+				t.Fatal("allowed removal of the serving slot")
+			}
+		} else if !preview.Allowed || err != nil {
+			t.Fatalf("idle adopted slot still treated as serving: %+v, %v", preview.Findings, err)
+		}
 	}
 
 	// B. Surgical selector-only RepairStable on drifted promoted LoadBalancer preserves nodePort & healthCheckNodePort!

@@ -76,4 +76,4 @@ Follow recovery on the same run. Inspect `outcome.deliveryOutcome`, `resourceVer
 
 ## Independent observability exercise
 
-The [1.1.0 verification](verification.md) runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.
+The [1.1.1 verification](verification.md) runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.

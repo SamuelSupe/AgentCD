@@ -85,6 +85,7 @@ spec:
     resources:
       Deployment: [checkout-blue, checkout-green]
       Service: [checkout, checkout-preview]
+      Secret: [checkout-hook-creds]
     images: ["registry.example.org/shop/checkout@sha256:*"]
     maxReplicas: 4
     jobs:

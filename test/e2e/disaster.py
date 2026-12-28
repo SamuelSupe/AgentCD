@@ -11,8 +11,9 @@ from harness import (run, Stdio, TARGET, command, control, decide, emit, get, gu
 from lifecycle import describe, gate, promote, stable, submit, verify
 from leadership import await_replacement, leader
 
-KINDS = ("releasepolicies", "deliveryapplications", "workflowrevisions", "resourcebindings",
-         "changerequests", "workflowruns", "incidentnotifications", "deliveryarchives", "releasetargets")
+KINDS = ("releasepolicies", "notificationpolicies", "deliveryapplications", "workflowrevisions",
+         "resourcebindings", "changerequests", "workflowruns", "incidentnotifications",
+         "deliveryarchives", "notificationdeliveries", "releasetargets")
 
 
 def disposable():
@@ -77,7 +78,8 @@ def exercise(folder):
     report = json.loads(admin("backup").stdout)
     backup_time = time.monotonic() - start
     assert path.stat().st_mode & 0o777 == 0o600
-    assert set(report["counts"]) == set(KINDS) and all(report["counts"][kind] for kind in KINDS if kind != "deliveryarchives"), report
+    optional = {"deliveryarchives", "notificationpolicies", "notificationdeliveries"}
+    assert set(report["counts"]) == set(KINDS) and all(report["counts"][kind] for kind in set(KINDS) - optional), report
     assert admin("backup", fail=False).returncode
     assert json.loads(admin("verify-backup").stdout) == report
     snapshot = json.loads(path.read_text())

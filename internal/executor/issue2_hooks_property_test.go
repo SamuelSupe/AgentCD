@@ -92,6 +92,7 @@ func TestProperty_HookOutcomeFailClosed(t *testing.T) {
 		wantInvalid bool
 		wantCode    string
 	}{
+		{"complete-missing-pod", v.Succeeded, nil, "", "Inconclusive", true, "INVALID_HOOK_OUTPUT"},
 		{"complete-0-empty", v.Succeeded, ec(0), "", "Passed", false, ""},
 		{"complete-0-passed", v.Succeeded, ec(0), `{"status":"passed","summary":"all green","metrics":{"err_5xx":0.001},"evidenceRefs":["https://dash.example.com/d/1"]}`, "Passed", false, ""},
 		{"complete-0-inconclusive", v.Succeeded, ec(0), `{"status":"inconclusive","code":"LOW_TRAFFIC","summary":"only 2 req/s"}`, "Inconclusive", false, "LOW_TRAFFIC"},
@@ -169,7 +170,7 @@ func TestProperty_HookOutcomeFailClosed(t *testing.T) {
 		term := terms[rng.IntN(len(terms))]
 		exit := exits[rng.IntN(len(exits))]
 		var raw string
-		canPass := term == v.Succeeded && (exit == nil || *exit == 0)
+		canPass := term == v.Succeeded && exit != nil && *exit == 0
 		switch rng.IntN(10) {
 		case 0:
 			raw = ""
@@ -220,6 +221,7 @@ func TestHookJobEnvSecretRefsAndMatchesJob(t *testing.T) {
 	createCount := 0
 	podTermMsg := `{"status":"passed","summary":"preview healthy","metrics":{"latency_ms":14.2},"evidenceRefs":["prom/preview-1"]}`
 	podExit := int64(0)
+	podRemoved := false
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -241,6 +243,10 @@ func TestHookJobEnvSecretRefsAndMatchesJob(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(createdJob)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pods"):
+			if podRemoved {
+				_ = json.NewEncoder(w).Encode(M{"apiVersion": "v1", "kind": "PodList", "items": []any{}})
+				return
+			}
 			pod := M{
 				"apiVersion": "v1",
 				"kind":       "Pod",
@@ -414,5 +420,21 @@ func TestHookJobEnvSecretRefsAndMatchesJob(t *testing.T) {
 	}
 	if createCount != 1 {
 		t.Fatalf("ProbeOnly recovery called jobs.Create! createCount=%d", createCount)
+	}
+
+	mu.Lock()
+	podRemoved = true
+	mu.Unlock()
+	// A fully checkpointed verdict survives Pod cleanup.
+	recTask.Op.State = v.Started
+	k.Execute(context.Background(), recTask, true)
+	if recTask.Op.State != v.Succeeded || recTask.Op.Job.Hook.Summary != "preview healthy" {
+		t.Fatalf("lost a persisted verdict after Pod removal: %+v", recTask.Op.Job)
+	}
+	// A previously seen exit code alone cannot recover the missing verdict.
+	recTask.Op.State, recTask.Op.Job.Stopped, recTask.Op.Job.Hook = v.Started, false, nil
+	k.Execute(context.Background(), recTask, true)
+	if recTask.Op.State != v.Failed || recTask.Op.Code != "INVALID_HOOK_OUTPUT" || recTask.Op.Job.Hook.Outcome != "Inconclusive" {
+		t.Fatalf("accepted incomplete evidence after Pod removal: %+v", recTask.Op)
 	}
 }

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -8,6 +9,33 @@ import (
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/store"
 )
+
+func TestEngineStopsWithIdleDeliveryWorkers(t *testing.T) {
+	e := New(memory(), allow{}, &driver{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.Start(ctx) }()
+	deadline := time.After(3 * time.Second)
+	for !e.Ready.Load() {
+		select {
+		case err := <-done:
+			t.Fatalf("engine stopped before readiness: %v", err)
+		case <-deadline:
+			t.Fatal("engine never became ready")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil || e.Ready.Load() {
+			t.Fatalf("shutdown returned %v, ready=%v", err, e.Ready.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("engine failed to stop after cancellation")
+	}
+}
 
 func TestConcurrentSubmitAndReplayAfterRestart(t *testing.T) {
 	now := origin

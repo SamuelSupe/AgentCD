@@ -26,4 +26,4 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 - [Architecture](architecture.md) explains the 17-file Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.
 - [Release verification](verification.md) lists reproducible checks, property-based security/invariant tests and their limits.
 
-Version 1.1.0 supports fresh installations and upgrades from v1.0.0 (apply v1.1.0 CRDs and RBAC first). Download [release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0) for Linux AMD64 or ARM64.
+Download the [1.1.1 release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1) for Linux AMD64 or ARM64. See [installation and upgrades](operations.md) for fresh installs and upgrades from 1.1.0 or 1.0.0.

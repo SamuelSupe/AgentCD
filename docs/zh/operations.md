@@ -1,5 +1,7 @@
 # 安装与运维
 
+1.1.1 支持全新安装和从 1.1.0、1.0.0 原地升级。不支持从预发布版本原地迁移。
+
 ## 使用哪份交付物
 
 - 在 Linux 源码目录中运行以下命令。macOS 可通过 OrbStack 进入 Ubuntu。`make demo` 创建一个全新的本地 Kind 集群，完成订单服务首发并留下可用环境。`make e2e` 另建两个集群，执行验收后自动清理。两者都不借用当前 kubectl 上下文。
@@ -10,12 +12,12 @@
 
 ## 校验和加载
 
-构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.1.0-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
+构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.1.1-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
 
 以下为 Linux ARM64 离线包的示例。AMD64 主机把文件名中的 `arm64` 改为 `amd64`。外层校验文件应通过可信渠道取得，摘要校验用于发现损坏。进入解压目录后执行内层校验，`images/image.txt` 是镜像包内的准确标签。
 
 ```bash
-bundle=agentcd-1.1.0-linux-arm64
+bundle=agentcd-1.1.1-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -26,7 +28,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.1.0`，部署策略为 `IfNotPresent`。使用同版本 CRD、RBAC、服务和客户端。1.1.0 同时支持全新安装以及从 v1.0.0 升级（先应用 v1.1.0 CRD 与 RBAC，再滚动更新控制器），不支持预发布版本原地升级。
+加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.1.1`，部署策略为 `IfNotPresent`。
 
 ## 安装到已有集群
 
@@ -97,7 +99,10 @@ agentctl run list --namespace shop --app orders
 
 ## 主备切换和维护
 
-- 部署默认两个副本，使用 `RollingUpdate`。从 v1.0.0 升级或相同运行格式的配置更新，先应用最新 CRD 和 RBAC，再用原集群 ID、管理命名空间和新镜像运行安装脚本；保留 `AGENTCD_EVENT_WEBHOOK=1`、`AGENTCD_REGISTRY=1`、`AGENTCD_NOTIFICATION_SECRETS=1` 等已启用选项。不支持预发布版本原地状态迁移。
+默认 Deployment 使用两个副本，按 `RollingUpdate` 策略滚动更新。
+
+- **从 1.1.0 升级**时，CRD、RBAC 和 `management-v3` 备份格式均未变化。加载 1.1.1 镜像，更新 `AGENTCD_IMAGE`，保留原集群 ID、管理命名空间和已启用的选项，重新运行 `deploy/install.sh`。同步升级 `agentctl` 并重启 MCP 会话，使收件箱使用新的输出契约。若沿用了 checkout 钩子示例，需在对应规则的 `resources.Secret` 中列出 `checkout-hook-creds`。
+- **从 1.0.0 升级**时先应用 1.1.1 的 CRD 和 RBAC，再滚动更新控制器。安装脚本按此顺序执行。恢复时仍可读取 `management-v2` 快照。
 - `/healthz` 是进程存活检查。`/readyz` 还核对备用副本能否到达主副本。`/leaderz` 仅在当前主副本完成恢复后返回成功。检查 `kubectl -n agentcd get deployment,pod,lease` 和 `agentctl identity get`。滚动替换期间若未收到回执，先以原 ID 查询。外部 Agent 的接管租约和发布保护期限继续计时。
 - `agentcd backup`、`verify-backup` 和 `restore` 用于同一集群的管理数据冷备份。不能恢复业务资源、密钥、RBAC 和外部副作用。全量备份由集群维护方负责。详见[备份、恢复及核对步骤](resilience.md#管理数据冷备份)。
 - 请求记录在启动和每小时检查，清理前先持久化截止线。保留活动和结果未决的任务所需请求。历史工作流、计划版本、已送达的事故通知和可回收绑定按[保留策略](maintenance.md#保留策略)清理。版本化 ConfigMap 默认保留。监控 `retention status`、Kubernetes 存储和 [OTLP 指标](observability.md)。业务需要长时间保留日志时使用集群本身的日志方案。

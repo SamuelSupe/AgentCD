@@ -110,6 +110,27 @@ def run(run_id):
     return http("runs/" + run_id + "/context?view=full")
 
 
+def drain_events(call, target):
+    """Read and acknowledge consecutive default inbox pages through the initial high-water mark."""
+    events = []
+    through = None
+    while True:
+        page, = call("agent_inbox", target)["items"]
+        if through is None:
+            through = page["latestSequence"]
+        else:
+            assert page["acknowledged"] == events[-1]["sequence"], page
+        if page["acknowledged"] >= through:
+            return events
+        assert page["cursor"] and page["events"] and "reconciliation" not in page, page
+        for event in page["events"]:
+            assert event["sequence"] == (events[-1]["sequence"] if events else page["acknowledged"]) + 1, event
+            events.append(event)
+        call("inbox_ack", {"target": target, "cursor": page["cursor"]})
+        if events[-1]["sequence"] >= through:
+            return events
+
+
 def wait(run_id, state=None, mode=None, predicate=None, seconds=45):
     def matches(data):
         return ((not state or data["runState"] == state)

@@ -4,7 +4,7 @@ import json
 import os
 from tempfile import TemporaryDirectory
 
-from harness import Stdio, emit, get, guard, job, kube, wait, wait_for
+from harness import Stdio, drain_events, emit, get, guard, job, kube, wait, wait_for
 from leadership import restart_service
 from lifecycle import promote, target, verify
 
@@ -85,10 +85,9 @@ def recover(client):
     pending, = current(client)
     assert pending["type"] == "resolution" and pending["runId"] == rid
     oid = pending["operationId"]
-    page, = client.call("agent_inbox", TARGET)["items"]
-    alerts = [e for e in page["events"] if e["runId"] == rid and e["type"] == "operation.resolution_required"]
+    history = drain_events(client.call, TARGET)
+    alerts = [e for e in history if e.get("runId") == rid and e["type"] == "operation.resolution_required"]
     assert len(alerts) == 1 and alerts[0]["operationId"] == oid
-    client.call("inbox_ack", {"target": TARGET, "cursor": page["cursor"]})
     assert not client.call("agent_inbox", TARGET)["items"][0]["events"] and current(client) == [pending]
     ctx = client.call("run_context", {"runId": rid})
     assert ctx["blockingOperations"] == [oid] and ctx["attempts"][-1]["effect"] == EFFECT

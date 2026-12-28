@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Download v1.1.0</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Download v1.1.1</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.1.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -79,10 +79,13 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make build` / `make image` | Build `agentcd` and `agentctl` or the local controller image |
 | `make verify` | Check formatting, modules, vet, unit tests and the race detector |
 | `make e2e` | Exercise two isolated Kind clusters and release recovery |
+| `make e2e-hooks` | Test preview routing, lost hook evidence and rollback in Kind |
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-See [verification results and prerequisites](docs/verification.md), [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md). Version 1.1.0 ships the consolidated 17-file Go control plane and supports both fresh installations and in-place upgrades from v1.0.0 (apply v1.1.0 CRDs and RBAC before rolling the controller; `management-v3` cold backups also read v1.0.0 `management-v2` snapshots). The controller runs per cluster and delegates traffic weighting to your Gateway implementation.
+**1.1.1** fixes controller shutdown, inbox validation, blue-green adoption, hook execution and notification replay. See the [verification results](docs/verification.md) and [upgrade instructions](docs/operations.md). The CRDs and RBAC are unchanged from 1.1.0. Upgrade the controller and `agentctl` together.
+
+The controller runs per cluster and delegates traffic weighting to your Gateway implementation. See [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md).
 
 ## License
 

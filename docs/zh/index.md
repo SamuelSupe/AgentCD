@@ -26,4 +26,4 @@
 - [架构说明](architecture.md)阐述 17 文件 Go 控制面、11 类 CRD、持久化状态、派发、权限复核和执行器边界。
 - [版本验收](verification.md)列出可复现的测试、安全与不变量属性测试及其适用范围。
 
-1.1.0 支持全新安装及从 v1.0.0 升级（需先应用 v1.1.0 CRD 与 RBAC）。[发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0)提供 Linux AMD64 和 ARM64 两种架构。
+[1.1.1 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.0、1.0.0 升级请参阅[安装与运维](operations.md)。

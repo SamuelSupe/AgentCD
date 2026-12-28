@@ -69,6 +69,15 @@ def disrupt(signal):
     ready = await_replacement(old)
     assert ready == successor
     wait_for("one serving leader and one forwarding standby", lambda: probe_pair(node, ready), bool, seconds=60)
+    if signal == "SIGTERM":
+        # The new listener can be live before kubelet publishes the previous exit status.
+        def previous_exit():
+            status, = get("pod", pod)["status"]["containerStatuses"]
+            return status.get("lastState", {}).get("terminated", {})
+
+        previous = wait_for("terminated leader status", previous_exit,
+                            lambda last: last.get("containerID") == container["containerID"])
+        assert previous["exitCode"] == 0, previous
     return dict(disruption=signal, oldTerm=term, newTerm=ready.split("/")[2],
                 electionSeconds=round(elected, 3), servingSeconds=round(available, 3),
                 bothReadySeconds=round(time.monotonic() - start, 3))
@@ -77,7 +86,7 @@ def disrupt(signal):
 def main():
     guard()
     register_template("failover-check", "sleep 18; echo one-job")
-    for sig in ("SIGKILL", "SIGSTOP"):
+    for sig in ("SIGKILL", "SIGSTOP", "SIGTERM"):
         key = request_id("term")
         body = {"target": TARGET, "action": job("failover-check")}
         rid = http("operations", body, key, status=202)["runId"]

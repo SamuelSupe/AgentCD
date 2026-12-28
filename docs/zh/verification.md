@@ -1,30 +1,39 @@
-# AgentCD 1.1.0 验收记录
+# AgentCD 1.1.1 验收记录
 
-2026 年 12 月 28–29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20+、Python 3.13.7。Go 单元/竞态/属性测试、接口契约、双语文档站及多架构打包均在 v1.1.0 发布树上完整通过；多集群 Kind 端到端套件基线运行于 v1.0.0 核心引擎，并可通过下方命令完整复现。
+1.1.1 所含修复已通过稳定性回归。测试从 `v1.1.0`（`cc992d5`）开始，在原标签上复现了 MCP 收件箱返回 `503 INVALID_RESPONSE`、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文件重跑全部场景。
 
 ## 验收范围
 
-| 检查 | 结果 | 已核实的行为 |
-| --- | --- | --- |
-| Go、竞态与接口契约（v1.1.0） | 通过 | 整合后的 17 文件控制面通过格式、模块完整性、vet、单元与 `-race` 测试，以及双语文档站链接/搜索/契约校验（`make site-check`）。默认 15 个工具，全部 40 个工具和 39 个 HTTP 操作 |
-| 安全、稳定性与形式化不变量（v1.1.0） | 通过 | 20 项安全、稳定性与不变量修复，由确定性属性测试套件覆盖 `SEC-01..06`、`STAB-01..06` 与形式化不变量 `CE-4..CE-11`（含独立 TokenReview 客户端限流隔离、单趟计划校验及 100 倍级热路径优化） |
-| 多端口与 LoadBalancer 蓝绿接管（Issue #1） | 通过 | 单元、控制器与属性测试覆盖多端口 `ports` 与多 Service `services`、已有 `ClusterIP`/`LoadBalancer` 仅原地补丁选择器、Sidecar 保留、`externalTrafficPolicy: Local`（`requireOverlap`/`preserveNodes`/`anyNode`）及多 Service 逆序回退补偿 |
-| 发布生命周期钩子（Issue #2） | 通过 | 单元、策略、执行器属性与控制器测试覆盖 `preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`、`JobTemplate.secretRefs`、fail-closed `/dev/termination-log` 解析（`Passed`/`Failed`/`Inconclusive`/`Timeout`，退出码 `75`）、锚定切流截止时间 `cutoverDL` 与零循环 `postRollback` |
-| NotificationPolicy 与加签飞书投递（Issue #3） | 通过 | 单元、属性、传输与恢复测试覆盖 `exact`/`label`/`wildcard` 三级路由、`DeliveryApplication.spec.labels`、加签飞书自定义机器人（含 HTTP 200 非零 `code`/`StatusCode` 失败检测）、控制面 Secret 隔离与 `-notification-secrets-dir`、SSRF IP 校验、8 目的地并行扇出、`notification_preview`/`notification_status`/`notification_control` 及向下兼容 `management-v2` 的 `management-v3` 冷备份恢复 |
-| 多架构发布打包（v1.1.0） | 通过 | `make package-all` 构建并完成 `linux/arm64` 与 `linux/amd64` 离线包及镜像、源码、技能、双语站点、OpenAPI 与工具契约的 SHA-256 校验 |
-| 主流程（Kind E2E 基线） | 通过 | 两个隔离集群。灰度和蓝绿分别走完 v1 → v2 → v3 → 回退 v2 → v4，核对稳定版、配置和入口。v5 业务退化与 v6 HTTP 错误均在外部核实后回退到 v4 |
-| 平台接入（Kind E2E 基线） | 通过 | 真实 OCI 仓库、CI 登记、已有应用接管与原选择器恢复。TLS 下的 OTLP/HTTP 和 OTLP/gRPC、Collector 中断和恢复 |
-| 生命周期（Kind E2E 基线） | 通过 | 模拟年度轮换，仓库匹配 285 个标签，按测试策略保留 12 个、归档 273 个。另验同摘要重新激活、配置保护、事件顺序、漂移审批与自动修复 |
-| 协作与审批（Kind E2E 基线） | 通过 | 双人评审、转交后旧票失效、无缓存工作节点回退、死信重投与迁移 |
-| 外部副作用（Kind E2E 基线） | 通过 | 迁移中断后核实回执，任务只派发一次。恢复应用时保留已生效的数据库变更 |
-| 节点故障（Kind E2E 基线） | 通过 | 冻结主副本所在工作节点，在另一节点完成原任务。约 12.8 秒完成选主，约 49.3 秒达到连续 10 次读取成功 |
-| 运维与规模（Kind E2E 基线） | 通过 | 进程故障、通知、管理冷备份与 etcd 恢复。4 轮共 512 个不同门禁任务，最后待处理命令、待决门禁和未投递通知均为 0 |
+2026 年 12 月 29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20、Python 3.13.7。
 
-在单独的演示集群中按[快速开始](quickstart.md)完成 v1 首发，并以 64 次真实入口请求对模拟 v5 进行抽样。外部客户端拒绝 v5，控制器恢复 v1。最终 `deliveryOutcome=Restored`、`businessVerdict=Failed`、`resourceVerification=Passed`。使用原请求 ID 查到相同运行。
+| 检查 | 验证结果 |
+| --- | --- |
+| Go 与接口契约 | 模块、格式、vet、单元、属性和竞态检查通过。集成测试打乱顺序并启用竞态检测，与 Kind 测试分开执行。CLI 与 OpenAPI 核对了默认 15 个工具、全部 40 个工具和 39 个 HTTP 操作。 |
+| 回归测试 | 确定性测试覆盖 `SEC-01..06`、`STAB-01..06` 和 `CE-4..CE-11`。另验 Sidecar 保留、`externalTrafficPolicy: Local`、多 Service 回退、全部五个钩子阶段及共享切流截止时间。 |
+| 通知测试 | 覆盖精确、标签与通配符匹配，使用测试接收端核验飞书加签请求和 HTTP 200 下的业务错误。另验人工隔离后的单条重放，以及 `management-v3` 恢复对 `management-v2` 备份的兼容。 |
+| 站点和打包 | 双语站点通过链接、搜索、契约检查和 14 项测试。Linux ARM64 与 AMD64 离线包、源码、技能、站点、OpenAPI 及两份工具契约共 8 项 SHA-256 校验通过。 |
+
+## Kind 稳定性回归
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 1.1.0 → 1.1.1 滚动升级 | 单节点双副本集群完成主备切换，Deployment UID 不变。等待中的门禁保留了原任务 ID、步骤、截止时间、revision 和 epoch。决策前后重放原请求均命中同一任务，任务仅完成一次，新版 CLI 可读取完成事件。此次未测量升级期间的连续可用性。 |
+| 发布与回退 | 双集群主流程产生 70 条验收记录，另有 23 项顶层 Kind 集成测试全部通过。灰度和蓝绿均完成 v1 → v2 → v3 → 回退 v2 → v4。外部客户端通过独立 Prometheus 核实模拟的 v5 业务退化和 v6 HTTP 错误，两次均恢复到 v4。 |
+| 接管与连续发布 | 使用 `targetPort: web` 的已有 LoadBalancer 和 ClusterIP 切流时均保留 UID，Service 规格只改变选择器。回退恢复原选择器，再次发布可复用闲置槽。补充测试覆盖两个各含双端口的 Service，在 14 个检查点核对了 84 个 HTTP 响应。 |
+| 发布钩子 | 首发和升级时，`postDeploy` 从预览入口读到候选版本。已完成钩子的 Pod 在判定记录前被删除，恢复时返回 `Inconclusive` 和 `INVALID_HOOK_OUTPUT`，阻止切流。切流后检查失败则恢复原版，只执行一次 `postRollback`。 |
+| 收件箱与迁移 | MCP 可读取 `NotEvaluated` 完成事件。跨页确认事件后，未决的迁移仍可发现。恢复和应用回退后，SQLite 变更与回执均保留，迁移只派发一次。 |
+| 通知恢复 | 补齐首次投递缺失的 Secret 后，按事件 ID 和核实过的路由指纹重放成功。另一个接收端只收到一次，未绑定路由的死信不能批量重放。 |
+| 平台和维护 | 验证 OCI 同步、CI 登记、TLS 下的 OTLP/HTTP 和 OTLP/gRPC，以及 Collector 中断和恢复。保留策略在 285 个匹配的 OCI 标签中保留 12 个、归档 273 个。另验审批、自动修复漂移、转交后旧票失效及无缓存工作节点回退。 |
+| 进程与节点故障 | 在 Job 执行中分别强杀、暂停和正常终止主进程，每次均沿用原 Job 完成。冻结主副本所在工作节点后，12.8 秒选出新主，47.7 秒时完成连续 10 次成功读取。原任务在节点仍冻结时完成。 |
+| 备份与恢复 | 管理备份和 etcd 恢复覆盖 11 类记录。etcd 恢复保留对象 UID 和原决策截止时间，从开始恢复到完成验证耗时 32.6 秒。另一项历史恢复测试补回 3 条缺失记录，并成功重放原请求。 |
+| 并发与积压 | 12 个客户端分 4 轮运行 512 个不同门禁任务。在 128 个门禁和 12 个发布等待决策时强制切主，原有决策步骤和截止时间均保留。最终核对 550 条运行记录和 1,094 条请求记录，待处理命令、待决门禁和未投递通知均为 0。 |
+| 重放与读取一致性 | 重放 50 轮正式操作和 2 轮预热后，每条运行记录仍只有一步，工作负载代次未变。新版本首次巡检完成后，两个集群各用 8 个客户端对 5 个接口执行并发读取，分别采集的 1,200 和 480 个样本均与各自的完整基准响应一致。 |
+
+另用模拟时钟执行 Go 集成测试，在 365 个模拟日内处理 3,650 个版本，重启控制器 15 次。
 
 ## 复现步骤
 
-先按[快速开始](quickstart.md)准备 Linux 工具，在源码根目录执行。安装支持 Draft 2020-12 的 Python `jsonschema`。将外部二进制路径换成实际绝对路径，`etcdutl` 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。
+先按[快速开始](quickstart.md)准备 Linux 工具，安装支持 Draft 2020-12 的 Python `jsonschema`。在 `v1.1.1` 源码根目录执行，将外部二进制路径换成实际绝对路径，`etcdutl` 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。
 
 ```bash
 go mod tidy -diff
@@ -40,12 +49,23 @@ make e2e-platform
 make e2e-maintenance
 make e2e-autonomy
 make e2e-effects
+make e2e-hooks
 make e2e-ha
 AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
 ```
 
-脚本输出当前执行的证据目录。按实际运行获取 `results.jsonl` 与日志。原始记录可能含环境标识和执行细节，请在受控位置保管。
+各套件会输出证据目录。`results.jsonl` 与日志可能含环境标识和执行细节，请在受控位置保管。
+
+补充复现重放和读取检查时，在新终端执行 `make demo-agent`，按输出提示加载 `env.sh`。在提交其他发布前执行下列命令，完成后按提示清理集群。复现第二组读取样本时，换用全新集群，将最后一条命令中的 `--rounds 30` 改为 `--rounds 12`。
+
+```bash
+python3 test/e2e/demo.py
+python3 test/e2e/operation_benchmark.py --rounds 50
+python3 test/e2e/session_size.py catalog
+python3 test/e2e/session_size.py shipping
+python3 test/e2e/read_benchmark.py --clients 8 --rounds 30
+```
 
 ## 如何解读结果
 
-业务样本由演示服务模拟，入口和独立 Prometheus 实际运行。Agent 侧由自动化外部客户端发起查询和决策，本次未重新进行真实大模型自主发布评估。浏览器演示是本地模拟。节点切换时间和规模数据是特定环境下的一次观测，不能据此承诺生产容量或恢复时限。上线前请在目标集群验证 Gateway、私有仓库、身份、外部观测和备份恢复。
+HTTP 入口、独立 Prometheus 和本地 HTTPS 接收端实际运行，业务数据来自模拟服务，决策由自动化外部客户端提交。本轮未接入自主大模型、真实飞书或云厂商负载均衡数据面，也未进行生产环境长时间负载测试。HTTP 抽样无法证明切流瞬间零中断。上线前请在目标环境验证容量、恢复时间、Gateway、仓库、身份和外部观测。

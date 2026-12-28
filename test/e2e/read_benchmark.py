@@ -11,7 +11,7 @@ from threading import Barrier
 import time
 from urllib.parse import urlsplit
 
-from harness import guard
+from harness import guard, wait_for
 
 
 def main():
@@ -55,9 +55,14 @@ def main():
             "run_watch": run + "/watch?cursor=" + context["cursor"],
             "app_inspect": "apps/shop/shipping?view=live",
         }
-        reference = {key: read(initial, path)[0] for key, path in paths.items()}
+        # The first background patrol adds lastInspection after promotion.
+        # Take the full reference only once that snapshot belongs to this release.
+        live = wait_for("shipping v4 patrol", lambda: read(initial, paths["app_inspect"])[0],
+                        lambda data: data.get("lastInspection", {}).get("stableRunId") == state["stable"]["runId"],
+                        seconds=120, interval=1)
+        assert live["lastInspection"]["status"] == "Healthy" and live["stableVerified"], live
+        reference = {key: live if key == "app_inspect" else read(initial, path)[0] for key, path in paths.items()}
         assert not reference["run_watch"]["changed"]
-        assert reference["app_inspect"]["stableVerified"]
         assert len(reference["app_list"]["items"]) == 2
     finally:
         initial.close()

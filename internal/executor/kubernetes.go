@@ -79,6 +79,9 @@ type (
 		AttemptID    string             `json:"attemptId,omitempty"`
 	}
 	Task struct {
+		ApplicationContainer string
+		legacyTargetName     string
+
 		Release     *v.ReleaseRecord
 		Baselines   []v.Baseline
 		Target      v.Target
@@ -373,6 +376,11 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 		o := k.getOpt(ctx, t.Target, r)
 		missing := o == nil
 		c.DoIf(missing, func() { o = k.newObject(ctx, t) })
+		if !missing && t.Undo == nil && t.Release != nil && a.Type == "service" && a.Port != 0 &&
+			(at[string](one(mapAt(o, "spec"), "ports", false), "targetPort") != "" || len(t.Protect.AllServices()) > 1) {
+			dep := k.mustGet(ctx, t.Target, res("Deployment", t.Release.Candidate.Slot.Deployment))
+			t.legacyTargetName = containerPortName(dep, t.ApplicationContainer, cmp.Or(a.TargetPort, a.Port))
+		}
 		t.Op.Change = propose(t, r, o, missing)
 		k.checkRouting(ctx, t, t.Op.Change)
 		claim, state := binding(ctx, k.DB, t.Target, t.Op.Change, false, nil)
@@ -402,7 +410,7 @@ func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 		})
 	} else {
 		c.DoIf(c.OneOf(a.Type, "image", "deploy", "configure"), func() { ch.Container = at[string](container(o, a.Container, true), "name") })
-		ch.After = desired(o, t.Target, a, t.Op.ID, missing)
+		ch.After = desired(o, t.Target, a, t.Op.ID, missing, t.legacyTargetName)
 		c.DoIf(!missing, func() { ch.Before = values(o, a.Container, ch.After) })
 	}
 	c.Ensure(v.Size(ch) <= v.MaxSnapshot, v.Err(422, "SNAPSHOT_TOO_LARGE", "managed fields of %s exceed %d bytes", r, v.MaxSnapshot))
@@ -827,7 +835,13 @@ func ParseHookEvidence(terminal string, exitCode *int, rawMsg, expectedRunID, st
 		ev.Outcome, ev.Code = "Unknown", "RESULT_UNKNOWN"
 		return ev
 	}
-	exitOK := terminal == v.Succeeded && (exitCode == nil || *exitCode == 0)
+	// A completed Job can outlive its Pod. The missing termination message may
+	// have reported a failed check even when the container exited successfully.
+	if terminal == v.Succeeded && exitCode == nil {
+		ev.Outcome, ev.Code, ev.OutputInvalid = "Inconclusive", "INVALID_HOOK_OUTPUT", true
+		return ev
+	}
+	exitOK := terminal == v.Succeeded && *exitCode == 0
 	exitInconclusive := terminal == v.Failed && exitCode != nil && *exitCode == HookExitInconclusive
 	exitFailed := !exitOK && !exitInconclusive
 
@@ -935,7 +949,7 @@ func ParseHookEvidence(terminal string, exitCode *int, rawMsg, expectedRunID, st
 	}
 	return ev
 }
-func podStatus(j *v.JobStatus, pods []obj) (termMsg string) {
+func podStatus(j *v.JobStatus, pods []obj) (termMsg string, observedExit *int) {
 	if len(pods) > 0 {
 		chosen := slices.MaxFunc(pods, func(a, b obj) int {
 			return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), strings.Compare(a.GetName(), b.GetName()))
@@ -944,14 +958,15 @@ func podStatus(j *v.JobStatus, pods []obj) (termMsg string) {
 		for _, x := range sliceAt(&chosen, "status", "containerStatuses") {
 			if ctr := c.As[M](x); ctr["name"] == "script" {
 				code, ok, _ := unstructured.NestedInt64(ctr, "state", "terminated", "exitCode")
-				c.SetIf(&j.ExitCode, ok, new(int(code)))
 				if ok {
+					j.ExitCode = new(int(code))
 					termMsg, _, _ = unstructured.NestedString(ctr, "state", "terminated", "message")
+					return termMsg, j.ExitCode
 				}
 			}
 		}
 	}
-	return termMsg
+	return "", nil
 }
 func stoppedJob(o *obj, pods []obj) bool {
 	return jobTerminal(o) != "" && integer(o, "status", "active") == 0 && integer(o, "status", "terminating") == 0 && !slices.ContainsFunc(pods, func(p obj) bool {
@@ -1045,14 +1060,14 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 				continue
 			}
 			failures = 0
-			termMsg := podStatus(j, pods)
+			termMsg, observedExit := podStatus(j, pods)
 			observed := k.now()
 			now := observed.Truncate(time.Second)
 			j.Stopped = stoppedJob(o, pods)
 			c.DoIf(j.Stopped, func() {
 				j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods)
 				if t.Hook != nil {
-					ev := ParseHookEvidence(j.Terminal, j.ExitCode, termMsg, t.Hook.RunID, t.Hook.Stage, t.Op.ID)
+					ev := ParseHookEvidence(j.Terminal, observedExit, termMsg, t.Hook.RunID, t.Hook.Stage, t.Op.ID)
 					j.Hook = &ev
 				}
 			})
@@ -1201,6 +1216,19 @@ func desiredServicePorts(o *obj, ports []v.PortSpec) []any {
 	}
 	return out
 }
+
+// A legacy application declares a number. Accept a named target only if the
+// selected workload container resolves it to that TCP port, never a sidecar.
+func containerPortName(dep *obj, name string, port int) string {
+	if dep == nil || name == "" || port == 0 {
+		return ""
+	}
+	cp := one(container(dep, name, false), "ports", false)
+	if cp["protocol"] != "TCP" || valueInt(cp["containerPort"]) != port {
+		return ""
+	}
+	return at[string](cp, "name")
+}
 func matchServicePorts(svc *obj, want []v.PortSpec, allowLegacyNamed string) bool {
 	svcPorts := sliceAt(svc, "spec", "ports")
 	if len(want) == 0 || len(svcPorts) != len(want) {
@@ -1303,7 +1331,7 @@ func mergeContainerPorts(o *obj, cont string, ports []v.PortSpec) []any {
 	}
 	return out
 }
-func desired(o *obj, t v.Target, a v.Action, id string, creating bool) v.Patch {
+func desired(o *obj, t v.Target, a v.Action, id string, creating bool, legacyTargetName string) v.Patch {
 	p := v.Patch{}
 	switch a.Type {
 	case "deploy":
@@ -1335,7 +1363,7 @@ func desired(o *obj, t v.Target, a v.Action, id string, creating bool) v.Patch {
 		} else {
 			c.Ensure(isSupportedService(o, true), v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP or LoadBalancer"))
 			p["selector"] = M{appLabel: t.App, trackLabel: a.Track}
-			if !matchServicePorts(o, a.EffectivePorts(), "") {
+			if !matchServicePorts(o, a.EffectivePorts(), legacyTargetName) {
 				c.Ensure(textAt(o, "spec", "type") != "LoadBalancer", drift(res("Service", o.GetName()), "LoadBalancer Service ports do not match declaration; reconcile ports out-of-band to preserve allocated nodePorts"))
 				if len(a.Ports) > 0 {
 					p["ports"] = desiredServicePorts(o, a.Ports)
@@ -1605,7 +1633,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 				otherSvc := k.mustGet(ctx, t.Target, otherRes)
 				c.Ensure(!del(otherSvc) && isSupportedService(otherSvc, true), drift(otherRes, "protected Service is deleting or unsupported"))
 				if wantPorts := t.DrainPorts[otherName]; len(wantPorts) > 0 {
-					c.Ensure(matchServicePorts(otherSvc, wantPorts, ""), drift(otherRes, "protected Service ports do not match declaration"))
+					c.Ensure(matchServicePorts(otherSvc, wantPorts, t.legacyTargetName), drift(otherRes, "protected Service ports do not match declaration"))
 				}
 				if isLocalTraffic(otherSvc) && minR > 0 {
 					otherNew := k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), targetSel)
@@ -2150,7 +2178,7 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 	} else {
 		depAct.Port = app.Port
 	}
-	fields := desired(dep, t, depAct, "", false)
+	fields := desired(dep, t, depAct, "", false, "")
 	delete(fields, "track")
 	delete(fields, "application")
 	c.Ensure(c.Try(func() { compare(dep, app.Container, fields) }) == nil, adoptErr(d, "container, port or configuration differs from the selected version"))
@@ -2256,9 +2284,20 @@ func (k *Kubernetes) newObject(ctx context.Context, t *Task) *obj {
 	c.Ensure(dep != nil && len(svcs) > 0, errors.New("missing adoption baseline"))
 	return cloneSlot(dep, svcs, t.Target, t.Action)
 }
-func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource, id string, sel M) string {
-	if _, s, ok := k.bindingOf(ctx, t, r); ok && id != "" && len(sel) > 0 && s.UID == id && s.Original != nil && s.Original.SelectorDigest == v.Digest(sel) && s.Original.DeploymentUID != "" {
+
+// The binding survives a switch so rollback can restore the original selector.
+// Only that selector makes the adoption record evidence of current traffic.
+func originalDeploymentUID(s v.BindingState, id string, sel M) string {
+	if id != "" && len(sel) > 0 && s.UID == id && s.Original != nil && s.Original.SelectorDigest == v.Digest(sel) {
 		return s.Original.DeploymentUID
+	}
+	return ""
+}
+func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource, id string, sel M) string {
+	if _, s, ok := k.bindingOf(ctx, t, r); ok {
+		if dep := originalDeploymentUID(s, id, sel); dep != "" {
+			return dep
+		}
 	}
 	c.Ensure(false, v.Err(409, "INVALID_BACKEND", "expected the managed or the verified original selector for this Service"))
 	return ""
@@ -2345,12 +2384,16 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 		k.owned(ctx, t, r, o)
 		return o
 	}
+	var legacyTargetName string
 	for _, a := range workflow.StableActions(app, ref) {
 		if a.Type == "traffic" {
 			continue
 		}
 		o := load(a.Resource())
-		compare(o, a.Container, desired(o, t, a, "", false))
+		if a.Type == "deploy" {
+			legacyTargetName = containerPortName(o, app.Container, app.Port)
+		}
+		compare(o, a.Container, desired(o, t, a, "", false, legacyTargetName))
 		c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady, a.EffectivePorts(), nil) })()
 	}
 	c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
@@ -2509,7 +2552,7 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		}
 		var want, got v.Patch
 		if c.Try(func() {
-			want = desired(o, app.Target, a, "", a.Type == "traffic")
+			want = desired(o, app.Target, a, "", a.Type == "traffic", containerPortName(x.dep, app.Container, app.Port))
 			c.DoIf(ref.Adopted != nil && a.Type == "deploy", func() { delete(want, "track") }, func() { delete(want, "application") })
 			got = values(o, a.Container, want)
 		}) != nil {
@@ -2688,6 +2731,12 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 	}
 	task, live, missing := &Task{Target: p.Target, Release: p.Release, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
 	c.DoIf(missing, func() { o = x.k.newObject(ctx, task) })
+	if !missing && p.Release != nil && a.Type == "service" && a.Port != 0 {
+		if i := workflow.Index(p.Plan, "candidate"); i >= 0 {
+			candidate := p.Plan.Steps[i].Action
+			task.legacyTargetName = containerPortName(x.live[candidate.Resource()], candidate.Container, cmp.Or(a.TargetPort, a.Port))
+		}
+	}
 	ch := propose(task, r, o, missing)
 	im.Effect, im.Recovery, im.Before, im.After, im.UID = c.Pick(ch.Created, "create", "update"), c.Pick(ch.Created, c.Pick(r.Kind == "ConfigMap", "retained", "removeIfUnchanged"), "restoreFields"), ch.Before, ch.After, ch.UID
 	switch r.Kind {
@@ -2697,7 +2746,8 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 			if svc == nil || len(mapAt(svc, "spec", "selector")) == 0 {
 				continue
 			}
-			sel, adoptedUID := mapAt(svc, "spec", "selector"), c.Deref(x.bindings[res("Service", name)].Original).DeploymentUID
+			sel := mapAt(svc, "spec", "selector")
+			adoptedUID := originalDeploymentUID(x.bindings[res("Service", name)], uid(svc), sel)
 			prot, managedSel := p.Plan.Protect.Contains(name), sel[appLabel] == p.Target.App && sel[trackLabel] != nil
 			serving, joining := live != nil && (adoptedUID != "" && uid(live) == adoptedUID || matchesSelector(sel, mapAt(live, "spec", "template", "metadata", "labels"))), managedSel && im.After["track"] == sel[trackLabel]
 			if !managedSel && adoptedUID == "" && !prot || !serving && !joining {

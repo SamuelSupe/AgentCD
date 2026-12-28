@@ -18,6 +18,8 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 
 Prepare [workload access](operations.md#authorize-one-application) and caller identities. Create a `DeliveryApplication` and `ReleasePolicy` in the controller namespace. The [single-port adoption example](../examples/onboarding/shipping.yaml) uses existing Deployment `shop/shipping` and reserves `shipping-green`. Original names and labels can stay. Container `port` is 8080 and `servicePort` is 80. The latter defaults to the former. For multi-port workloads fronted by multiple ClusterIP or existing `LoadBalancer` Services, use the [multi-port LoadBalancer example](../examples/onboarding/rgnix.yaml).
 
+For a single-port application, an existing Service can use `targetPort: web` if the declared container names its TCP port 8080 `web`. AgentCD preserves that name when switching slots and verifies the mapping on the target container. A matching port on a sidecar alone is insufficient.
+
 Substitute the actual repository, identities, topology, image and change limits. Use the example separately from the same-named demo application. Make sure the external agent can distinguish stable and candidate traffic in its own platform.
 
 ```yaml

@@ -610,7 +610,6 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 	add(art.ConfigMap != "" && !reuse, "config", v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config})
 	add(true, "candidate", deployVersion(app, slot, art))
 	add(true, "ready", v.Action{Type: "ready", Name: slot.Deployment})
-	addHook("postDeploy")
 	if !bootstrap {
 		var modes map[string]string
 		for _, svc := range svcs {
@@ -626,9 +625,12 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 		} else {
 			p.Protect = &v.Availability{Services: app.ServiceNames(), MinReady: app.MinReady, LocalTrafficModes: modes}
 		}
-		addSvc("previewService", "backends", app.PreviewService, false, "")
-		addHook("prePromote")
 	}
+	if post := app.Hooks.Spec("postDeploy"); !bootstrap || post != nil && post.RunOnBootstrap {
+		addSvc("previewService", "backends", app.PreviewService, false, "")
+	}
+	addHook("postDeploy")
+	addHook("prePromote")
 	if !bootstrap && app.Strategy == "canary" {
 		for _, w := range app.Percentages {
 			suf := strconv.Itoa(w)

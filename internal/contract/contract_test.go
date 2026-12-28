@@ -23,6 +23,17 @@ func TestCE4PercentagesMaxItems(t *testing.T) {
 	}
 }
 
+func TestInboxAcceptsUnevaluatedCompletion(t *testing.T) {
+	op, _ := Lookup("agent_inbox")
+	page := []byte(`{"items":[{"target":{"namespace":"shop","app":"orders"},
+		"cursor":"1.event","acknowledged":0,"latestSequence":1,"floor":0,
+		"events":[{"id":"1.event","sequence":1,"type":"operation.completed","at":"2026-12-28T00:00:00Z",
+			"summary":{"kind":"standalone_operation","businessVerdict":"NotEvaluated"}}]}]}`)
+	if err := op.ValidateReply(page, Args{}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestValidateCommandParity(t *testing.T) {
 	hex64 := strings.Repeat("a", 64)
 	hex64b := strings.Repeat("b", 64)

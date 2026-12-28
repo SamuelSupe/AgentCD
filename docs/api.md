@@ -93,6 +93,8 @@ Filter `agent_inbox` by `namespace` and `app`, or follow `next` as `after` acros
 | `pending` | Live work, including items owned by others | Refresh after a change. Both live views are independent of acknowledgements. |
 | `events` (default) | Durable events and replay | Persist each application's events in order, then use `inbox_ack` with its `target`, `cursor` and applicable subscription or `reconcileDigest`. |
 
+An event with `summary.businessVerdict=NotEvaluated` has no final business verdict. Clients can read this value in completion events, including webhook and notification history. When submitting a decision without a verdict, omit `businessVerdict`.
+
 Omit `after` to resume a single target from its durable position. `after=start` or an old event ID starts a replay. Never acknowledge the tail of a replay in place of the next pending page. Filtered empty pages can still advance the cursor. Deduplicate by cluster, target and event ID. Inspect `reconciliation` for gaps. See [cross-session work](autonomy.md).
 
 ## Role extensions

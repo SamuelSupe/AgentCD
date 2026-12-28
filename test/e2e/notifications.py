@@ -117,6 +117,63 @@ def exercise(received, applied, accept, standard):
     emit("priority-webhook", runId=rid, http503=True, lostAcknowledgement=True, changedLeader=True,
          deliveredWhileBlocked=True, sameDeliveryID=True, attempts=len(copies), unique=len(applied),
          warningAttempts=warning["attempts"], rollback=r["release"]["result"])
+    return applied[urgent["id"]]
+
+
+def policy_secret(name, config):
+    secret = {"apiVersion": "v1", "kind": "Secret", "type": "agentcd.io/notification-destination",
+              "metadata": {"name": name, "labels": {"agentcd.io/secret-role": "notification-destination"}},
+              "stringData": config}
+    kube("-n", "agentcd", "create", "-f", "-", data=json.dumps(secret))
+
+
+def policy_recovery(trigger):
+    name = "test-incident"
+    policy = {"apiVersion": "agentcd.io/v1alpha1", "kind": "NotificationPolicy", "metadata": {"name": name},
+              "spec": {"targets": {"namespaces": ["shop"], "apps": ["shipping"]},
+                       "eventTypes": ["release.circuit_opened"],
+                       "destinations": [{"name": dest, "type": "webhook", "secretRef": name + "-" + dest}
+                                        for dest in ("ready", "late")]}}
+    with receiver("shipping", lose_first=False) as (ready, sent, _, allow), \
+            receiver("shipping", lose_first=False) as (late, replayed, _, resume):
+        allow.set()
+        resume.set()
+        kube("-n", "agentcd", "create", "rolebinding", name, "--role=agentcd-notification-secrets",
+             "--serviceaccount=agentcd:agentcd")
+        try:
+            policy_secret(name + "-ready", ready)
+            kube("-n", "agentcd", "create", "-f", "-", data=json.dumps(policy))
+            urgent = trigger()
+            event_id = urgent["id"]
+
+            def status():
+                report = cli("notification", "status", "shop/shipping", "--policy", name, "--lane", "incident",
+                             "--event-id", event_id)
+                event, = report["events"]
+                states = {d["destination"]: d["state"] for d in event["deliveries"]}
+                return {d["destination"]: {**d, "state": states[d["destination"]]} for d in report["destinations"]}
+
+            before = wait_for("isolated missing Secret", status,
+                              lambda s: s["late"]["deadCount"] == 1 and not s["ready"]["pending"])
+            assert before["late"]["state"] == "dead_lettered" and before["ready"]["state"] == "delivered"
+            dead, = before["late"]["items"]
+            assert dead["error"] == "RouteUnavailable" and dead["event"]["id"] == event_id
+            assert not dead["event"].get("hook") and sent == [urgent] and not replayed
+            policy_secret(name + "-late", late)
+            route = wait_for("repaired Secret", status, lambda s: s["late"].get("route"))["late"]["route"]
+            change = {"policy": name, "destination": "late", "mode": "replay", "lane": "incident",
+                      "fromRoute": route, "toRoute": route, "reason": "Restore the missing notification Secret"}
+            rejected = cli("notification", "control", "shop/shipping", body=change, error=True)
+            assert rejected["error"]["code"] == "DELIVERY_CHANGED", rejected
+            cli("notification", "control", "shop/shipping", body={**change, "eventId": event_id})
+            final = wait_for("replay after Secret creation", status, lambda s: not s["late"]["deadCount"])
+            assert final["late"]["state"] == final["ready"]["state"] == "delivered"
+            assert final["late"]["replay"]["delivered"] == 1 and replayed == [urgent] and sent == [urgent]
+            emit("notification-policy-recovered", eventId=event_id, missingSecret=True, bulkReplayRejected=True,
+                 replayed=len(replayed), siblingDeliveries=len(sent))
+        finally:
+            kube("-n", "agentcd", "delete", "--ignore-not-found", "notificationpolicy/" + name, "rolebinding/" + name,
+                 "secret/" + name + "-ready", "secret/" + name + "-late")
 
 
 def main():
@@ -133,7 +190,7 @@ def main():
                  "-p", json.dumps([{"op": "add", "path": "/spec/rules/0/actions/-", "value": "delivery"}]))
             toggle(True)
             patch_risk({"decisionTimeoutSeconds": 9})
-            exercise(*args, standard)
+            policy_recovery(lambda: exercise(*args, standard))
         finally:
             standard.set()
             patch_risk(original)

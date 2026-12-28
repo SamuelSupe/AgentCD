@@ -1,30 +1,39 @@
-# AgentCD 1.1.0 verification
+# AgentCD 1.1.1 verification
 
-Verified on December 28–29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20+ and Python 3.13.7. The Go unit, race, property-based, contract, site and multi-architecture package checks ran against the v1.1.0 release tree; the multi-cluster Kind end-to-end suite baseline ran on the v1.0.0 core engine and remains reproducible with the commands below.
+The stability checks passed for the fixes included in 1.1.1. Testing started from `v1.1.0` (`cc992d5`), where the MCP inbox could return `503 INVALID_RESPONSE` and a suspended leader could leave the replica pair unable to regain readiness. We reran affected suites in batches as fixes landed. The results below span several builds. No single release binary ran every scenario.
 
 ## Coverage
 
-| Check | Result | Observed behavior |
-| --- | --- | --- |
-| Go, race and contracts (v1.1.0) | Passed | Formatting, module integrity, vet, unit and `-race` tests across the consolidated 17-file control plane, plus static website link/search/contract verification (`make site-check`). 15 default tools, 40 total tools and 39 HTTP operations. |
-| Security, stability and formal invariants (v1.1.0) | Passed | 20 security, stability and invariant fixes verified by deterministic property-based suites covering `SEC-01..06`, `STAB-01..06` and formal invariants `CE-4..CE-11` (including isolated TokenReview client budgets, single-pass planning/validation and 100x+ hot-path optimizations). |
-| Multi-port & LoadBalancer blue-green adoption (Issue #1) | Passed | Unit, controller and property tests covering multi-port `ports` & multi-Service `services`, selector-only in-place patching on existing `ClusterIP`/`LoadBalancer` Services, sidecar preservation, `externalTrafficPolicy: Local` (`requireOverlap`/`preserveNodes`/`anyNode`) and multi-Service rollback compensation. |
-| Release lifecycle hooks (Issue #2) | Passed | Unit, policy, executor property and controller suites covering `preDeploy`, `postDeploy`, `prePromote`, `postPromote` and `postRollback`, `JobTemplate.secretRefs`, fail-closed `/dev/termination-log` parsing (`Passed`/`Failed`/`Inconclusive`/`Timeout`, exit `75`), anchored `cutoverDL` and zero-loop `postRollback`. |
-| NotificationPolicy & signed Feishu delivery (Issue #3) | Passed | Unit, property, transport and recovery tests covering 3-tier `exact`/`label`/`wildcard` routing, `DeliveryApplication.spec.labels`, signed Feishu custom bots (including HTTP 200 nonzero `code`/`StatusCode` failure detection), control-plane-only Secret isolation & `-notification-secrets-dir`, SSRF IP validation, 8-destination fan-out, `notification_preview`/`notification_status`/`notification_control` and `management-v3` backup/restore (backward-compatible with `management-v2`). |
-| Multi-arch packaging (v1.1.0) | Passed | `make package-all` built and checksum-verified `linux/arm64` and `linux/amd64` bundles and images, source, skills, bilingual website, OpenAPI and tool schemas. |
-| Main journey (Kind E2E baseline) | Passed | Two isolated clusters. Canary and blue-green both followed v1 → v2 → v3 → restore v2 → v4, verifying stable state, configuration and entry points. After external checks, v5 degradation and v6 HTTP errors both led to restoration of v4. |
-| Platform (Kind E2E baseline) | Passed | Real OCI registry, CI registration, live adoption and original selector restoration. OTLP/HTTP and OTLP/gRPC over TLS, including Collector outage and recovery. |
-| Lifecycle (Kind E2E baseline) | Passed | Simulated yearly rotation. A test policy retained 12 of 285 matching tags and archived 273. Exact digest reactivation, configuration protection, ordered events, approved and automatic drift repair. |
-| Coordination (Kind E2E baseline) | Passed | Two independent reviewers, stale votes rejected after transfer, rollback on an uncached worker, dead-letter replay and migration. |
-| External effects (Kind E2E baseline) | Passed | Reconnected to a migration and verified the receipt with one dispatch. Application rollback preserved the database change. |
-| Worker failure (Kind E2E baseline) | Passed | Froze the leader's worker. The other worker completed the original run. Election took about 12.8 seconds. Ten consecutive reads succeeded by about 49.3 seconds. |
-| Operations and scale (Kind E2E baseline) | Passed | Process loss, notification recovery, cold management backup and etcd recovery. Across four waves, 512 distinct gate runs drained with no pending commands, pending gates or undelivered notifications. |
+The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20 and Python 3.13.7.
 
-A separate [quickstart](quickstart.md) cluster promoted v1. The external client sampled 64 real requests to the demo entry point during the v5 canary and rejected the candidate. AgentCD restored v1 with `deliveryOutcome=Restored`, `businessVerdict=Failed` and `resourceVerification=Passed`. Looking up the original submission ID returned the same run.
+| Check | Observed result |
+| --- | --- |
+| Go and contracts | Module, formatting, vet, unit, property and race checks passed. Integration tests ran in randomized order with the race detector, separately from the Kind tests. CLI and OpenAPI checks covered 15 default tools, 40 total tools and 39 HTTP operations. |
+| Regression tests | Deterministic tests covered `SEC-01..06`, `STAB-01..06` and `CE-4..CE-11`. Other checks covered sidecar preservation, `externalTrafficPolicy: Local`, multi-Service rollback, all five hook stages and the shared cutover deadline. |
+| Notification tests | Covered exact, label and wildcard matching, signed Feishu payloads against a test receiver, error responses with HTTP 200, selective replay after manual isolation, and `management-v3` recovery with support for `management-v2` backups. |
+| Site and packaging | The bilingual site passed link, search and contract checks and 14 tests. Eight SHA-256 checks passed for the Linux ARM64 and AMD64 bundles, source, skills, website, OpenAPI and two tool schemas. |
+
+## Stability results in Kind
+
+| Scenario | Observed behavior |
+| --- | --- |
+| Rolling upgrade from 1.1.0 to 1.1.1 | On a single-node cluster with two replicas, leadership changed and the Deployment UID stayed the same. A pending gate retained its run ID, step, deadline, revision and epoch. Retrying the original request before and after the decision returned the same run. It completed once and the new CLI read the completion event. This check did not measure continuous availability during the upgrade. |
+| Release and rollback | The two-cluster journey produced 70 evidence records. All 23 top-level Kind integration tests passed. Canary and blue-green both followed v1 → v2 → v3 → restore v2 → v4. External checks using an independent Prometheus led to restoration of v4 after simulated v5 degradation and v6 HTTP errors. |
+| Adoption and consecutive releases | Existing LoadBalancer and ClusterIP Services with `targetPort: web` kept their UIDs. Only the selector changed in each Service spec. Rollback restored the original selector and later releases reused the idle slot. A supplemental test of two Services with two ports each verified 84 HTTP responses at 14 checkpoints. |
+| Release hooks | On bootstrap and upgrade, `postDeploy` reached the candidate through the preview Service. Losing the completed hook Pod before its verdict was recorded produced `Inconclusive` with `INVALID_HOOK_OUTPUT` and blocked the switch. A check that failed after the switch restored the previous version and ran `postRollback` once. |
+| Inbox and migration | MCP read completion events with a `NotEvaluated` verdict. The pending migration remained visible after acknowledging multiple event pages. Recovery and application rollback preserved the SQLite change and receipt with one dispatch. |
+| Notifications | After restoring a missing Secret, the operator replayed one event by ID and verified route fingerprint. The other receiver got one copy. Bulk replay excluded the event without an original route. |
+| Platform and maintenance | Tested OCI synchronization, CI registration, OTLP/HTTP and OTLP/gRPC over TLS, and Collector outage and recovery. The retention policy kept 12 of 285 matching OCI tags and archived 273. Approval, automatic drift repair, stale votes after transfer and rollback on an uncached worker were also checked. |
+| Process and node loss | Killing, suspending or gracefully stopping the leader during a Job preserved the original Job through completion. With the leader's worker frozen, election took 12.8 seconds and ten consecutive reads succeeded by 47.7 seconds. The run finished while the worker was still frozen. |
+| Backup and restore | Management backup and etcd recovery covered 11 collections. The etcd restore preserved UIDs and the original decision deadline. Verification finished 32.6 seconds after restore began. A separate history restore recovered three missing records and replayed the original request. |
+| Concurrency and backlog | Twelve clients ran 512 distinct gates in four waves. Leader loss with 128 gates and 12 releases awaiting decisions preserved the decision steps and deadlines. The final check covered 550 runs and 1,094 requests with no pending commands, pending gates or undelivered notifications. |
+| Replay and consistent reads | Replaying 50 measured operations and two warm-ups left one step per run and the workload generation unchanged. After the first patrol of the new release, eight clients per cluster compared five endpoints against their full reference responses. All 1,200 samples in one cluster and 480 in another matched. |
+
+A separate Go integration test used a simulated clock to process 3,650 versions over 365 days with 15 controller restarts.
 
 ## Reproduce the checks
 
-Prepare the Linux [quickstart tools](quickstart.md) and a Python `jsonschema` installation with Draft 2020-12 support. Run from the source root. Supply absolute paths to compatible executables, including `etcdutl` matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.
+Prepare the Linux [quickstart tools](quickstart.md) and Python `jsonschema` with Draft 2020-12 support. Run from the `v1.1.1` source root. Supply absolute paths to compatible executables, including `etcdutl` matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.
 
 ```bash
 go mod tidy -diff
@@ -40,12 +49,23 @@ make e2e-platform
 make e2e-maintenance
 make e2e-autonomy
 make e2e-effects
+make e2e-hooks
 make e2e-ha
 AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
 ```
 
-Each suite prints the evidence directory for that execution. Inspect `results.jsonl` and the corresponding logs there. Retain raw records privately because they can include environment identifiers and operational details.
+The suites print their evidence directories. Keep `results.jsonl` and logs private because they may include environment identifiers and operational details.
+
+For the additional replay and read checks, run `make demo-agent` in a fresh shell, source the printed `env.sh` and run the following commands before submitting any other releases. Use the printed cleanup command afterwards. For the second read sample, repeat on a fresh cluster with `--rounds 12` on the last command.
+
+```bash
+python3 test/e2e/demo.py
+python3 test/e2e/operation_benchmark.py --rounds 50
+python3 test/e2e/session_size.py catalog
+python3 test/e2e/session_size.py shipping
+python3 test/e2e/read_benchmark.py --clients 8 --rounds 30
+```
 
 ## Interpreting the results
 
-The demo service simulates business data. The HTTP entry point and independent Prometheus ran for real. Automated external clients submitted decisions. This release run did not repeat a live language model autonomy evaluation. The browser demo is a local simulation. Single-environment failover times and load measurements cannot establish a production capacity or recovery guarantee. Before rollout validate your actual Gateway, registry, identities, external observation and restore paths.
+The HTTP entry point, independent Prometheus and local HTTPS receivers ran against simulated business data. Automated external clients made decisions. These tests did not exercise autonomous language models, live Feishu delivery, cloud load balancer data planes or sustained production load. HTTP samples cannot establish uninterrupted traffic during cutover. Before rollout, validate capacity, recovery time, Gateway, registry, identities and external monitoring in your target environment.

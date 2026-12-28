@@ -746,6 +746,8 @@ func (e *Engine) step(ctx context.Context, r *v.Run, a *v.Attempt) (s v.Step, er
 	return entry.rev.Plan.Steps[i], nil
 }
 func (e *Engine) Start(ctx context.Context) error {
+	// Shut down both sets of queues before waiting for workers blocked in Get.
+	defer e.workers.Wait()
 	for i := range e.eventQueues {
 		e.eventQueues[i] = workqueue.NewTypedDelayingQueue[v.Target]()
 		defer e.eventQueues[i].ShutDown()
@@ -762,9 +764,9 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	e.Ready.Store(true)
 	e.Telemetry.Leadership(ctx, true, true)
-	defer do(func() {
+	defer func() {
 		ct.DoIf(e.Ready.Swap(false), func() { e.Telemetry.Leadership(context.Background(), true, false) })
-	}, e.workers.Wait)
+	}()
 	goEvery := func(iv time.Duration, fn func()) {
 		e.workers.Go(func() {
 			t := time.NewTimer(0)
@@ -1563,8 +1565,9 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		fail(ok, 409, "MANAGED_APPLICATION", "target now requires a managed release")
 	}
 	if t.Undo == nil && !t.InRestore && t.Release != nil && !t.Action.ReadOnly() {
-		_, digest, aerr := e.appSpec(ctx, t.Target)
+		app, digest, aerr := e.appSpec(ctx, t.Target)
 		fail(aerr != nil || digest != t.Release.ApplicationDigest, 409, "APP_STALE", "application definition changed during release")
+		t.ApplicationContainer = app.Container
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
 		ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 	}
@@ -1681,15 +1684,11 @@ func (e *Engine) buildHookContext(r, source *v.Run, a *v.Attempt, stage string) 
 		hc.ProductionService, hc.ProductionServices, hc.PreviewService, hc.ServicePort, hc.Ports = rel.Hooks.Service, slices.Clone(rel.Hooks.Services), rel.Hooks.PreviewService, rel.Hooks.ServicePort, slices.Clone(rel.Hooks.Ports)
 	}
 	switch stage {
-	case "postDeploy":
-		if rd := workflow.Latest(r, "ready"); workflow.Done(rd) && rd.EndedAt != nil {
-			hc.StageReadyAt = rd.EndedAt.UTC().Format(time.RFC3339)
-		}
 	case "prePromote":
 		if be := workflow.Latest(r, "backends"); workflow.Done(be) && be.EndedAt != nil {
 			hc.StageReadyAt = be.EndedAt.UTC().Format(time.RFC3339)
 		}
-	case "postPromote":
+	case "postDeploy", "postPromote":
 		if hi := workflow.Index(r.Plan, a.StepID); hi > 0 {
 			if rd := workflow.Latest(r, r.Plan.Steps[hi-1].ID); workflow.Done(rd) && rd.EndedAt != nil {
 				hc.StageReadyAt = rd.EndedAt.UTC().Format(time.RFC3339)
@@ -4140,6 +4139,17 @@ func (e *Engine) ensurePolicyDelivery(ctx context.Context, t v.Target, policyNam
 	ndRow, err = e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd)
 	return ndRow, nd, err
 }
+func matchesPolicyDeadLetter(d v.DeadLetter, move v.RouteTransfer, eventID string) bool {
+	if eventID != "" && d.Event.ID != eventID {
+		return false
+	}
+	if d.Event.Hook != "" {
+		return d.Event.Hook == move.From
+	}
+	// A missing Secret on first delivery leaves no original route. Only an explicit
+	// single-event replay can bind it to the operator-confirmed current receiver.
+	return ct.OneOf(d.Error, "RouteUnavailable", "OperatorIsolated") && eventID != "" && move.From != "" && move.From == move.To
+}
 func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string, lane deliveryLane) (delay time.Duration, err error) {
 	defer ct.Catch(&err)
 	policyName, destName, ok := strings.Cut(key, "/")
@@ -4188,7 +4198,7 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 	if replay {
 		r := q.Replay
 		ct.Check(e.visitDead(ctx, t, q, r.After, func(x v.DeadLetter) bool {
-			if x.Event.Sequence <= r.Through && x.Event.Hook == r.From && (r.EventID == "" || r.EventID == x.Event.ID) {
+			if x.Event.Sequence <= r.Through && matchesPolicyDeadLetter(x, r.RouteTransfer, r.EventID) {
 				dead, item = x, x.Event
 			}
 			return dead.Event.ID == "" && x.Event.Sequence <= r.Through
@@ -4265,7 +4275,12 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 				items := e.deadPage(ctx, t, w, i)
 				j := slices.IndexFunc(items, func(d v.DeadLetter) bool { return d.Event.ID == dead.Event.ID })
 				ct.Ensure(j >= 0, errors.New("redrive lost its original event"))
-				ifElse(failure == "", func() { w.DeadCount, items = w.DeadCount-1, slices.Delete(items, j, j+1) }, func() { items[j].Attempts, items[j].Error, items[j].FailedAt = items[j].Attempts+1, failure, now })
+				if failure == "" {
+					w.DeadCount, items = w.DeadCount-1, slices.Delete(items, j, j+1)
+				} else {
+					items[j].Event.Hook = cmp.Or(items[j].Event.Hook, r.To)
+					items[j].Attempts, items[j].Error, items[j].FailedAt = items[j].Attempts+1, failure, now
+				}
 				ifElse(i == len(w.Pages), func() { w.Tail = items }, func() {
 					ifElse(len(items) == 0, func() { w.Pages = slices.Delete(w.Pages, i, i+1) }, func() {
 						w.Pages[i] = v.DeadPage{Name: e.seal(ctx, "", v.Archive{Kind: "dead", Target: t, Dead: items}).Name, End: items[len(items)-1].Event.Sequence}
@@ -4351,7 +4366,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 		failAny(!destFound || liveRoute == "" || liveRoute != inp.ToRoute, 409, "ROUTE_CHANGED", "toRoute must match the currently configured destination receiver", q.Replay != nil && !q.Replay.Done, 409, "REDRIVE_BUSY", "wait for the current replay to finish")
 		move, live, first := v.RouteTransfer{From: inp.FromRoute, To: inp.ToRoute, Through: log.Sequence, AuditRunID: reqRow.RunID}, false, v.DeadLetter{}
 		ct.Check(e.visitDead(ctx, t, q, 0, func(x v.DeadLetter) bool {
-			if x.Event.Hook == inp.FromRoute && (inp.EventID == "" || inp.EventID == x.Event.ID) {
+			if matchesPolicyDeadLetter(x, move, inp.EventID) {
 				first = x
 			}
 			return first.Event.ID == ""
@@ -4669,6 +4684,7 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 					} else {
 						q := evLane.policyState(&nd)
 						if dl, isDead := e.findDeadByEventID(ctx, t, q, ev.ID); isDead {
+							putStr(dEntry, "route", dl.Event.Hook)
 							dEntry["state"], dEntry["attempts"], dEntry["lastError"], dEntry["failedAt"] = "dead_lettered", dl.Attempts, dl.Error, dl.FailedAt
 						} else if !hasND || ev.Sequence > q.Delivery.Ack {
 							head := e.nextPolicyEvent(ctx, t, &s.Feed, ct.Pick(hasND, q.Delivery.Ack, s.Feed.Floor), k, evLane)

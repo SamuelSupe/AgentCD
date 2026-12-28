@@ -602,6 +602,10 @@ func infer(t reflect.Type) schema {
 	}
 	res := schema{"type": "object", "properties": p, "additionalProperties": false}
 	PutIf(res, len(req) > 0, "required", any(req))
+	if t == reflect.TypeFor[v.EventSummary]() {
+		// A completed operation can have no caller verdict. Decision inputs cannot supply this value.
+		p["businessVerdict"] = parseType("e(Passed|Failed|Inconclusive|NotEvaluated)")
+	}
 	if t == reflect.TypeFor[v.Action]() {
 		names, variants := slices.DeleteFunc(slices.Sorted(maps.Keys(v.Actions)), func(n string) bool { return n == "rollback" }), []schema(nil)
 		for _, n := range names {

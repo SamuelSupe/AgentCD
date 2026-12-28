@@ -157,7 +157,7 @@ func TestHookValidationTopologyAndBootstrapParity(t *testing.T) {
 	for _, s := range pFull.Steps {
 		ids = append(ids, s.ID)
 	}
-	wantIDs := []string{"hook_preDeploy", "candidate", "ready", "hook_postDeploy", "previewService", "backends", "hook_prePromote", "switch", "routed", "hook_postPromote", "review100", "drain"}
+	wantIDs := []string{"hook_preDeploy", "candidate", "ready", "previewService", "backends", "hook_postDeploy", "hook_prePromote", "switch", "routed", "hook_postPromote", "review100", "drain"}
 	if !slices.Equal(ids, wantIDs) {
 		t.Fatalf("step order = %v, want %v", ids, wantIDs)
 	}
@@ -180,6 +180,16 @@ func TestHookValidationTopologyAndBootstrapParity(t *testing.T) {
 	wantBoot := []string{"hook_preDeploy", "candidate", "ready", "switch", "routed", "hook_postPromote", "review100"}
 	if !slices.Equal(ids, wantBoot) {
 		t.Fatalf("bootstrap step order = %v, want %v", ids, wantBoot)
+	}
+	bootApp.Hooks.PostDeploy.RunOnBootstrap = true
+	pBoot, err = ApplicationPlan(bootApp, bootApp.Versions[0], bootApp.Slots[0], true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, ready, post := Index(pBoot, "previewService"), Index(pBoot, "backends"), Index(pBoot, "hook_postDeploy")
+	if preview < 0 || ready <= preview || post <= ready || post >= Index(pBoot, "switch") ||
+		pBoot.Steps[preview].Action.Track != bootApp.Slots[0].Track || pBoot.Steps[ready].Action.Name != bootApp.PreviewService {
+		t.Fatalf("bootstrap hook must see ready candidate backends before cutover: %+v", pBoot.Steps)
 	}
 
 	// 5. Validation failures.

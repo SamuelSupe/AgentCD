@@ -22,18 +22,18 @@ AgentCD 在每个集群运行一个 Go 控制面，默认两个副本。管理�
 
 ## 从请求追踪到执行
 
-AgentCD 1.1.0 将全部生产控制面、CLI、MCP 服务与内置技能整合为 **17 个生产 Go 文件**，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。
+AgentCD 1.1.1 将全部生产控制面、CLI、MCP 服务与内置技能整合为 **17 个生产 Go 文件**，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。
 
 | 要检查的行为 | 代码入口 | 必须保持的约束 |
 |---|---|---|
-| 协议类型与契约 | [types.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go)、[contract.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go) | MCP Schema、CLI 参数、HTTP 查询与 OpenAPI 共用唯一字段定义。路径参数不重复接受为查询条件。 |
-| CLI、客户端、MCP 与技能 | [agentctl/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go)、[client.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go)、[skills.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go) | 发送变更前先原子落盘请求 ID。内置技能同时供 CLI 与 MCP 离线读取。 |
-| 服务入口、HTTP 与选主 | [agentcd/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go)、[transport.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go)、[lease.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go) | TokenReview 使用独立限流客户端（不消耗 Lease 护栏配额）。备用副本用相同叶证书单跳转发。 |
-| 策略、计划与回退顺序 | [policy.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go)、[workflow.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go) | 提交与执行分别核权。多端口/多 Service 蓝绿与生命周期钩子静态校验，回退严格按依赖逆序执行。 |
-| 控制器、门禁、调度与查询 | [controller.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go) | 先保存执行记录再派发；`postPromote` 锚定切流截止时间，`postRollback` 防循环；仅对可读条目分页并复核每个动作。 |
-| 资源核验、接管与 Job/钩子 | [kubernetes.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go) | 已有 ClusterIP/LoadBalancer 仅原地补丁选择器、保留 Sidecar、校验 `externalTrafficPolicy: Local` 覆盖，并从 `/dev/termination-log` 做 fail-closed 钩子证据解析。 |
-| 通知路由、飞书与 SSRF 防护 | [notification.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go) | `NotificationPolicy` 按 `exact` > `label` > `wildcard` 三级匹配，仅从控制面解析 Secret，建连前校验全部解析 IP 防 SSRF，识别飞书 HTTP 200 非零业务码。 |
-| 存储、仓库、遥测与备份恢复 | [store.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go)、[registry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go)、[telemetry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go)、[recovery.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go) | CRD 条件写、摘要校验的 OCI 轮询、非阻塞 OTLP 导出，以及向下兼容 `management-v2` 的 `management-v3` 冷备份恢复。 |
+| 协议类型与契约 | [types.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/api/v1alpha1/types.go)、[contract.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/contract/contract.go) | MCP Schema、CLI 参数、HTTP 查询与 OpenAPI 共用唯一字段定义。路径参数不重复接受为查询条件。 |
+| CLI、客户端、MCP 与技能 | [agentctl/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentctl/main.go)、[client.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/client/client.go)、[skills.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/skills/skills.go) | 发送变更前先原子落盘请求 ID。内置技能同时供 CLI 与 MCP 离线读取。 |
+| 服务入口、HTTP 与选主 | [agentcd/main.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentcd/main.go)、[transport.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/transport/transport.go)、[lease.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/leadership/lease.go) | TokenReview 使用独立限流客户端（不消耗 Lease 护栏配额）。备用副本用相同叶证书单跳转发。 |
+| 策略、计划与回退顺序 | [policy.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/policy/policy.go)、[workflow.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/workflow/workflow.go) | 提交与执行分别核权。多端口/多 Service 蓝绿与生命周期钩子静态校验，回退严格按依赖逆序执行。 |
+| 控制器、门禁、调度与查询 | [controller.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/controller/controller.go) | 先保存执行记录再派发；`postPromote` 锚定切流截止时间，`postRollback` 防循环；仅对可读条目分页并复核每个动作。 |
+| 资源核验、接管与 Job/钩子 | [kubernetes.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/executor/kubernetes.go) | 已有 ClusterIP/LoadBalancer 仅原地补丁选择器、保留 Sidecar、校验 `externalTrafficPolicy: Local` 覆盖，并从 `/dev/termination-log` 做 fail-closed 钩子证据解析。 |
+| 通知路由、飞书与 SSRF 防护 | [notification.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/notification/notification.go) | `NotificationPolicy` 按 `exact` > `label` > `wildcard` 三级匹配，仅从控制面解析 Secret，建连前校验全部解析 IP 防 SSRF，识别飞书 HTTP 200 非零业务码。 |
+| 存储、仓库、遥测与备份恢复 | [store.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/store/store.go)、[registry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/registry/registry.go)、[telemetry.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/telemetry/telemetry.go)、[recovery.go](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/recovery/recovery.go) | CRD 条件写、摘要校验的 OCI 轮询、非阻塞 OTLP 导出，以及向下兼容 `management-v2` 的 `management-v3` 冷备份恢复。 |
 
 [验证记录](verification.md)列出这些模块在发布、回退、安全与不变量属性测试及故障切换中的验收结果。
 

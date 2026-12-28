@@ -412,6 +412,93 @@ func TestIssue3_Acceptance2_FeishuNonzeroCodeIsolatesFailureAndSelectiveReplay(t
 	}
 }
 
+func TestNotificationReplayAfterMissingSecret(t *testing.T) {
+	for _, cause := range []string{"RouteUnavailable", "OperatorIsolated"} {
+		t.Run(cause, func(t *testing.T) { checkNotificationReplayAfterMissingSecret(t, cause) })
+	}
+}
+
+func checkNotificationReplayAfterMissingSecret(t *testing.T, cause string) {
+	t.Helper()
+	ctx, now, db := t.Context(), origin, memory()
+	bot := newTestBotServer(503, "")
+	defer bot.close()
+	e := testEngine(t, db, &driver{}, &now)
+	e.NotificationEgress = notification.EgressPolicy{AllowLoopback: true}
+	secrets := notification.StaticSecrets{}
+	e.NotificationSecrets = secrets
+	fixtureRecord(t, db, store.NotificationPolicies, "alerts", v.NotificationPolicy{
+		Targets:      v.NotificationTargets{Namespaces: []string{target.Namespace}, Apps: []string{target.App}},
+		Destinations: []v.NotificationDestination{{Name: "audit", Type: "webhook", SecretRef: "late"}},
+	}, nil)
+	applyCommand(t, e, key(now, "notify-missing"), once(v.Action{Type: "image", Name: "orders", Image: "shop:v2"}))
+	ticks(t, e, 4)
+	status := func() M {
+		t.Helper()
+		report, err := e.NotificationStatus(ctx, "agent", target, "alerts", "audit", "standard", "", "", "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report["destinations"].([]M)[0]
+	}
+	if cause == "OperatorIsolated" {
+		// Both lanes are queued. The idle incident worker can initialize delivery
+		// before the standard worker resolves the first event's Secret.
+		if _, err := e.deliverPolicyEvent(ctx, target, "alerts/audit", incidentLane); err != nil {
+			t.Fatal(err)
+		}
+		head := status()["head"].(v.DeliveryEvent)
+		applyCommand(t, e, key(now, "notify-isolate"), v.Command{Kind: "notifyControl", Input: v.Input{
+			Target: &target, Policy: "alerts", Destination: "audit", Mode: "isolate", EventID: head.ID,
+			Reason: "Hold the first event until its Secret is configured",
+		}})
+	}
+	drainPolicy(t, e, target, "alerts/audit", &now)
+	dead := status()["items"].([]v.DeadLetter)[0]
+	if dead.Error != cause || dead.Event.Hook != "" {
+		t.Fatalf("expected a dead letter without a known route, got %+v", dead)
+	}
+	secrets["late"] = notification.ResolvedCreds{URL: bot.srv.URL, CAPEM: bot.caPEM()}
+	route := status()["route"].(string)
+	control := v.Command{Kind: "notifyControl", Input: v.Input{Target: &target, Policy: "alerts", Destination: "audit",
+		Mode: "replay", FromRoute: route, ToRoute: route, Reason: "Secret is now available"}}
+	_, err := e.Submit(ctx, "agent", key(now, "notify-bulk"), control)
+	checkError(t, err, "DELIVERY_CHANGED")
+	control.Input.EventID = dead.Event.ID
+	applyCommand(t, e, key(now, "notify-bind"), control)
+	drainPolicy(t, e, target, "alerts/audit", &now)
+	failed := status()["items"].([]v.DeadLetter)[0]
+	if failed.Event.Hook != route || failed.Error != "HTTP_503" {
+		t.Fatalf("failed replay must retain the authorized route, got %+v", failed)
+	}
+	creds := secrets["late"]
+	secrets["late"] = notification.ResolvedCreds{URL: bot.srv.URL + "/changed", CAPEM: bot.caPEM()}
+	bot.setResponse(204, "")
+	applyCommand(t, e, key(now, "notify-next"), once(v.Action{Type: "image", Name: "orders", Image: "shop:v3"}))
+	ticks(t, e, 4)
+	drainPolicy(t, e, target, "alerts/audit", &now)
+	report, err := e.NotificationStatus(ctx, "agent", target, "alerts", "audit", "standard", "", dead.Event.ID, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := report["events"].([]M)[0]["deliveries"].([]M)[0]; d["route"] != route || d["state"] != "dead_lettered" {
+		t.Fatalf("diagnosis lost the original failed route after rotation: %+v", d)
+	}
+	_, err = e.Submit(ctx, "agent", key(now, "notify-stale"), control)
+	checkError(t, err, "ROUTE_CHANGED")
+	changed := control
+	current := status()["route"].(string)
+	changed.Input.FromRoute, changed.Input.ToRoute = current, current
+	_, err = e.Submit(ctx, "agent", key(now, "notify-other"), changed)
+	checkError(t, err, "DELIVERY_CHANGED")
+	secrets["late"] = creds
+	applyCommand(t, e, key(now, "notify-retry"), control)
+	drainPolicy(t, e, target, "alerts/audit", &now)
+	if sent := bot.snapshot(); len(sent) != 3 || sent[0].idemKey != dead.Event.ID || sent[1].idemKey == dead.Event.ID || sent[2].idemKey != dead.Event.ID || status()["deadCount"] != int64(0) {
+		t.Fatalf("expected two attempts for %q with no remaining dead letter, got %+v", dead.Event.ID, sent)
+	}
+}
+
 // TestIssue3_Acceptance3_SixStateExplainCoverageAndZeroCredentialLeak verifies Acceptance Test #3:
 //   - All 6 exact explain states: no_matching_policy, filtered, pending, delivered, failed, dead_lettered
 //   - notification_preview & uncovered-target surfacing in release_plan, app_adopt, app_inspect,

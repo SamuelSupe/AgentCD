@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/docker.sh
 export PATH="$PWD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-: "${VERSION:=1.1.0}"
+: "${VERSION:=1.1.1}"
 : "${IMAGE:=agentcd:$VERSION}"
 export VERSION IMAGE
 if [[ ${AGENTCD_PLATFORM:-0} == 1 || ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
@@ -202,6 +202,13 @@ REFRESH
   printf 'To stop the demo, run  '
   printf '%q ' "${ENGINE[@]}" "$kind_bin" delete cluster --name "$main" --kubeconfig "$work/$main/kubeconfig"
   echo
+  exit 0
+fi
+if [[ ${AGENTCD_HOOKS:-0} == 1 ]]; then
+  export AGENTCD_RECOVERY_UID
+  AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+  run_case hooks
+  echo "Lifecycle hook acceptance completed. Evidence $work/results.jsonl"
   exit 0
 fi
 if [[ ${AGENTCD_EFFECTS:-0} == 1 ]]; then

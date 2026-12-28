@@ -93,6 +93,8 @@
 | `pending` | 读取实时未决事项，包括需要其他主体处理的工作 | 与 `actionable` 一样无需确认，事实改变后重新读取 |
 | `events`（默认） | 持久事件与历史重放 | 对每个目标按顺序处理，在持久化后调用 `inbox_ack`，带上该项的 `target`、`cursor`、可选订阅和 `reconcileDigest` |
 
+完成事件中的 `summary.businessVerdict=NotEvaluated` 表示没有最终业务结论。收件箱、Webhook 和通知历史都可能返回这个值。提交决策时，若没有业务结论，应省略 `businessVerdict`。
+
 单目标事件读取时省略 `after` 才会从持久确认点开始。`after=start` 或指定旧事件 ID 是历史重放，可跨越多页正常消费范围。不要用历史页末尾代替待确认页的游标。空过滤页仍可能有需确认的游标。按集群、目标、事件 ID 去重。遇到缺口先核对 `reconciliation`，见[跨会话处理](autonomy.md)。
 
 ## 按角色扩展

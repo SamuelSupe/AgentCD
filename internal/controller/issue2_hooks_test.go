@@ -1004,6 +1004,12 @@ func TestHookSuccessfulPromotionAndApprovalGates(t *testing.T) {
 	if len(jobs) != 4 {
 		t.Fatalf("expected 4 forward hook jobs, got %d", len(jobs))
 	}
+	previewReady := workflow.Latest(r, "backends").EndedAt.UTC().Format(time.RFC3339)
+	for _, job := range jobs[1:3] {
+		if job.Env["AGENTCD_STAGE_READY_AT"] != previewReady {
+			t.Fatalf("%s readiness timestamp = %q, want %q", job.Stage, job.Env["AGENTCD_STAGE_READY_AT"], previewReady)
+		}
+	}
 	ppJob := jobs[3]
 	if ppJob.Stage != "postPromote" || ppJob.TermPolicy != "File" || !slices.Equal(ppJob.SecretRefs, []string{"guance-api-key"}) {
 		t.Fatalf("bad postPromote Job spec: %+v", ppJob)

@@ -77,7 +77,8 @@ def existing(app, original, port):
     apply({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": identity,
            "spec": {"replicas": 2, "selector": {"matchLabels": matches}, "template": template}})
     apply({"apiVersion": "v1", "kind": "Service", "metadata": {"namespace": "shop", "name": app},
-           "spec": {"selector": matches, "ports": [{"port": port, "targetPort": "web"}]}})
+           "spec": {"type": "LoadBalancer" if app == APP else "ClusterIP",
+                    "selector": matches, "ports": [{"port": port, "targetPort": "web"}]}})
     kube("-n", "shop", "rollout", "status", "deployment/" + app + "-blue", "--timeout=75s", timeout=90)
 
 
@@ -88,6 +89,15 @@ def originals(app=APP):
     return [(o["metadata"]["uid"], o["spec"]) for o in objects], sorted(
         p["metadata"]["uid"] for p in get("pods", ns="shop")["items"]
         if p["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "original-" + app)
+
+
+def check_switch(app, before):
+    objects, _ = before
+    uid, spec = objects[1]
+    current = get("service", app, "shop")
+    selector = current["spec"]["selector"]
+    assert current["metadata"]["uid"] == uid and selector != spec["selector"]
+    assert current["spec"] == {**spec, "selector": selector}, current["spec"]
 
 
 def check_stable(version):
@@ -202,6 +212,7 @@ def exercise(client, v2, v3):
     assert live["version"] == "v1" and live["ready"] == live["replicas"] == 2, live
     rid = submit(client, APP, "v2")
     review = gate(rid)
+    check_switch(APP, original)
     ci_during_gate(client, "v3", v3, review)
     pods = restart_service()
     resumed = gate(rid)
@@ -212,6 +223,7 @@ def exercise(client, v2, v3):
     emit("adoption-leader-recovery", release=rid, persistedPins=2, deadlineAndControlPreserved=True,
          changedLeader=True)
     finish(client, rid, "v2")
+    check_switch(APP, original)
     dep = get("deployment", "shipping-green", "shop")["spec"]["template"]
     assert dep["metadata"]["labels"]["team"] == "delivery"
     assert "app.kubernetes.io/name" not in dep["metadata"]["labels"]
@@ -367,6 +379,7 @@ def adopt_canary(client, repo):
     done = wait(rid, predicate=lambda r: "endedAt" in r["run"] or r["runState"] == "Paused", seconds=120)
     assert done["run"]["release"]["result"] == "Promoted", done["run"]["steps"][-1:]
     assert stable(app) == "v2" and entry() == ("v2", "catalog-v2")
+    check_switch(app, before)
     undo = client.call("release_rollback", {"target": t, "sourceRunId": rid})
     restored = wait(undo["runId"], predicate=lambda r: "endedAt" in r["run"] or r["runState"] == "Paused", seconds=120)
     assert restored["run"]["release"]["result"] == "Restored", restored["run"]["steps"][-1:]

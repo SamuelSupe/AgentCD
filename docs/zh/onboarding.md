@@ -18,6 +18,8 @@
 
 为目标命名空间准备[工作负载访问权限](operations.md#为一个应用授权)、调用方身份。在 `agentcd` 命名空间声明 `DeliveryApplication` 与 `ReleasePolicy`。参考[单端口接管示例](../../examples/onboarding/shipping.yaml)。它把现有 `shop/shipping` Deployment 作为第一个槽，第二个槽预留 `shipping-green`。名称和原标签无需重命名为蓝绿格式。`port=8080` 对应容器，`servicePort=80` 对应 Service。省略 `servicePort` 时与容器端口相同。若线上是多端口工作负载并挂载多个 ClusterIP 或已有 `LoadBalancer` Service，参考[多端口 LoadBalancer 接管示例](../../examples/onboarding/rgnix.yaml)。
 
+在这个单端口示例中，若声明的业务容器将 TCP 端口 8080 命名为 `web`，已有 Service 就可以使用 `targetPort: web`。切流时 AgentCD 会保留这个名称，并核对目标容器的端口映射。仅 Sidecar 存在同名端口无法通过核验。
+
 示例需替换仓库、身份、拓扑、当前镜像和变更上限。它与演示应用同名，请单独使用。外部 Agent 应在独立观测平台确认现有版本和候选版本的流量归属。控制器只需应用资源权限，无需接入该平台。
 
 ```yaml

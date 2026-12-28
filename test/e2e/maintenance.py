@@ -167,7 +167,12 @@ def delivery(client, received, applied, accept):
     accept.set()
     wait_for("webhook after lost reply", lambda: target_state()["feed"]["webhook"]["delivery"],
              lambda d: d.get("ack", 0) >= x["sequence"], seconds=100)
-    assert len(received) >= 3 and all(n["id"] == x["id"] for n in received) and len(applied) == 1
+    # The approver subscription filters events, while the webhook receives the full release stream.
+    expected = [event for event in events() if event["sequence"] <= x["sequence"]]
+    assert expected[0]["type"] == "release.started" and expected[-1] == x, expected
+    assert list(applied.values()) == expected
+    retries = [event for event in received if event["id"] == expected[0]["id"]]
+    assert len(retries) >= 3 and all(event == expected[0] for event in retries)
     def batch(**params):
         response = client.call("agent_inbox", {**CAT, "subscription": "approver", **params})
         validate("agent_inbox", response)

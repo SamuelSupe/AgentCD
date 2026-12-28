@@ -87,6 +87,8 @@ agentctl notification control shop/shipping -f notif-change.json
 - `notification_status`（需 `read` + `delivery`）查看各目的地的游标、待投递数与死信，或传入 `--run-id` / `--event-id` 精确解释每个目的地的投递结果（`no_matching_policy`、`filtered`、`pending`、`delivered`、`failed`、`dead_lettered`）。
 - `notification_control`（需 `read` + `delivery`）按精确的 `fromRoute`、`toRoute` 路由指纹与 `reason`，仅对单个 `(target, policy, destination, lane)` 执行幂等 `isolate`、`replay` 或 `migrate`，不影响或重放同目标下的其他目的地。
 
+首次投递前若 Secret 不可用，自动隔离（`RouteUnavailable`）或手动隔离（`OperatorIsolated`）的死信都可能没有 `event.hook`。补齐 Secret 后，用 `notification_status` 核对该目的地当前的 `route`。选择 `mode=replay`，将 `fromRoute` 和 `toRoute` 都设为这个指纹，并指定确切的 `eventId`。批量重放和迁移会跳过尚未绑定路由的事件。单条重放失败时，死信会保留本次确认的指纹，供后续恢复使用。
+
 ## 验证可回退性
 
 在受管应用的 `spec` 中配置制品策略。下例适用于镜像已全部固定为 `registry/repository@sha256:<64 位小写十六进制>` 的应用。静态声明、仓库轮询和 CI 登记均要满足该约束。确认版本库保留了稳定及回退所需的清单和层，并给节点配置拉取权限。
@@ -235,4 +237,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/test/e2e/autonomy.py)和[验收记录](verification.md)。

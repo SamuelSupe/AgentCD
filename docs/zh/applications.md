@@ -73,12 +73,13 @@ agentctl run context "$run" --until action --wait-seconds 30
 | 阶段 | 触发时机 | 首发默认行为 | 失败策略（`onFailure` / `onInconclusive` / `onTimeout`） |
 |---|---|---|---|
 | `preDeploy` | 部署候选槽之前 | 默认跳过，可设 `runOnBootstrap: true` | 仅允许 `block`（在改动候选槽前中止） |
-| `postDeploy` | 候选 Pod 与 `previewService` 就绪后、切流之前 | 默认跳过，可设 `runOnBootstrap: true` | 仅允许 `block`（切流前触发失败处置） |
+| `postDeploy` | 候选 Pod 与 `previewService` 就绪后、切流之前 | 默认跳过。设置 `runOnBootstrap: true` 后，首次发布会先创建预览 Service 并核验后端就绪。 | 仅允许 `block`（切流前触发失败处置） |
 | `prePromote` | 切换正式流量前夕 | 始终跳过（禁止 `runOnBootstrap`） | 仅允许 `block` |
 | `postPromote` | 正式流量切换之后、`review100` 之前/期间 | 默认跳过，可设 `runOnBootstrap: true` | `review`（默认）、`rollback` 或 `pause`；`timeoutSeconds` 必须严格小于 `risk.decisionTimeoutSeconds` |
 | `postRollback` | 回退恢复 Service/路由后执行一次 | 始终跳过（禁止 `runOnBootstrap`） | 仅允许 `recoveryRequired`（防循环：绝不再触发新的回退） |
 
-- **fail-closed `/dev/termination-log` 证据解析**。控制器向钩子容器注入 `AGENTCD_RUN_ID`、`AGENTCD_HOOK_STAGE`、`AGENTCD_ATTEMPT_ID`、`AGENTCD_OUTPUT_PATH=/dev/termination-log`、`AGENTCD_EXIT_INCONCLUSIVE=75` 以及服务地址/端口和基线信息。退出码 `0` 且输出合法 JSON `{"status":"passed",...}` 才判定 `Passed`；退出码 `75` 或 `"status":"inconclusive"` 判定 `Inconclusive`；输出超长、格式非法、含敏感凭据特征或 `runId`/`stage`/`attemptId` 不匹配时按 fail-closed 记为 `INVALID_HOOK_OUTPUT` 或 `STALE_HOOK_RESULT`（绝不当作通过）。
+- **钩子判定**。控制器向钩子容器注入 `AGENTCD_RUN_ID`、`AGENTCD_HOOK_STAGE`、`AGENTCD_ATTEMPT_ID`、`AGENTCD_OUTPUT_PATH=/dev/termination-log`、`AGENTCD_EXIT_INCONCLUSIVE=75` 以及服务地址、端口和基线信息。Job 成功且脚本退出码为 `0` 时，空输出或合法的 `{"status":"passed"}` 表示通过。脚本即使以 `0` 退出，`{"status":"failed"}` 仍表示失败。用退出码 `75` 或 `{"status":"inconclusive"}` 表示无法下结论。输出超长、格式非法、包含敏感凭据特征或 `runId`、`stage`、`attemptId` 不匹配时不会通过。
+- **Pod 清理后的恢复**。控制器会复用已持久化的钩子判定。若 Job 已完成，但在判定写入前脚本容器的终止状态已经丢失，则记录 `Inconclusive` 和错误码 `INVALID_HOOK_OUTPUT`。
 - **锚定切流截止时间（`cutoverDL`）**。`postPromote` 与 `review100` 共享自正式切流完成起算的同一截止时间，耗时较长或失败的 `postPromote` 不会延长未确认流量的暴露窗口。
 - **零循环 `postRollback`**。`postRollback` 失败、超时或结论不确定时进入 `RecoveryRequired`，绝不会触发递归回退；授权运维人员核实现场后可通过 `run_control(control=resolve)` 确认解除。
 - **步骤上限**。灰度发布的阶段与启用的正向钩子总数须满足 32 步上限（`10 + 3 * len(percentages) + forwardHooks <= 32`）。每次钩子结束会记录 `release.hook_completed` 事件。

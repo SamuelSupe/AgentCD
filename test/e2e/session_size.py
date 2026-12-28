@@ -9,7 +9,7 @@ from contextlib import closing
 import json
 import sys
 
-from harness import Stdio, emit, guard, request_id, versions, wait
+from harness import Stdio, drain_events, emit, guard, request_id, versions, wait
 from lifecycle import gate, target
 
 
@@ -71,9 +71,8 @@ def compare(client, app):
         done = call("run_context", {**ref, "until": "finished", "waitSeconds": 5})
         assert done["finished"]
         assert done["release"]["result"] == ("Restored" if rollback else "Promoted")
-        page, = call("agent_inbox", t)["items"]
-        assert any(e["runId"] == rid and e["type"] == "release.completed" for e in page["events"])
-        call("inbox_ack", {"target": t, "cursor": page["cursor"]})
+        events = drain_events(call, t)
+        assert any(e.get("runId") == rid and e["type"] == "release.completed" for e in events)
         previous = rid
         emit("measured-stage", app=app, version=version, result=done["release"]["result"], calls=len(sequence))
 

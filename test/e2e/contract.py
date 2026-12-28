@@ -12,9 +12,12 @@ def contract():
         local = cli("schema")
         assert all(tools[t["name"]]["inputSchema"] == t["inputSchema"] and
                    tools[t["name"]]["outputSchema"] == t["outputSchema"] for t in local)
-        queued = open_gate()
-        assert queued["runState"] == "Queued" and queued["cursor"] and not queued["finished"] and "run" not in queued
-        run_id = queued["runId"]
+        receipt = open_gate()
+        # The worker can advance the gate before the server reads the receipt snapshot.
+        assert receipt["commandState"] == "Applied" and not receipt["replayed"], receipt
+        assert receipt["runState"] in ("Queued", "Running", "WaitingDecision"), receipt
+        assert receipt["cursor"] and receipt["finished"] is False and "run" not in receipt, receipt
+        run_id = receipt["runId"]
         decide(wait(run_id, "WaitingDecision"), "operation")
         wait(run_id, "Completed")
         path = f"runs/{run_id}/context?waitSeconds="
