@@ -1,0 +1,303 @@
+package transport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"agentcd/internal/controller"
+)
+
+type secPropTerm struct {
+	mu    sync.Mutex
+	peer  string
+	calls atomic.Int32
+}
+
+func (t *secPropTerm) Active() bool { return false }
+func (t *secPropTerm) Peer(context.Context) string {
+	t.calls.Add(1)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peer
+}
+func (t *secPropTerm) setPeer(p string) {
+	t.mu.Lock()
+	t.peer = p
+	t.mu.Unlock()
+}
+
+type secPropRT func(*http.Request) (*http.Response, error)
+
+func (f secPropRT) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type secPropDrainBody struct {
+	r      *strings.Reader
+	readN  int
+	eof    bool
+	closed bool
+}
+
+func (b *secPropDrainBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.readN += n
+	if err == io.EOF {
+		b.eof = true
+	}
+	return n, err
+}
+func (b *secPropDrainBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func secPropRandString(rng *rand.Rand, n int) string {
+	const alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-~"
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alpha[rng.IntN(len(alpha))]
+	}
+	return string(b)
+}
+
+func TestPropertySEC04StandbyRejectsUnauthenticatedWithoutPeerOrRelay(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x5ec04b22, 0x57aadb70))
+	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodOptions, http.MethodHead}
+	nonProbePaths := []string{
+		"/v1/whoami", "/v1/apps", "/v1/releases", "/v1/runs", "/v1/inbox",
+		"/v1/requests/req-1", "/v1/apps/shop/orders", "/metrics", "/",
+		"/healthz/extra", "/readyz/extra", "/leaderz/extra", "/v1/leaderz",
+	}
+	badSchemes := []string{"Basic", "Digest", "Token", "ApiKey", "HMAC", "Negotiate", "Bearer2"}
+
+	s := Server{Engine: &controller.Engine{}}
+	term := &secPropTerm{peer: "10.0.0.10"}
+	var relays atomic.Int32
+	peers := secPropRT(func(*http.Request) (*http.Response, error) {
+		relays.Add(1)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})
+	handler := s.HA(t.Context(), term, peers, "8443")
+
+	const iterations = 300
+	for i := range iterations {
+		method := methods[rng.IntN(len(methods))]
+		path := nonProbePaths[rng.IntN(len(nonProbePaths))]
+		if rng.IntN(2) == 0 {
+			path += "?q=" + secPropRandString(rng, 1+rng.IntN(16))
+		}
+		var hdr string
+		kind := ""
+		switch rng.IntN(6) {
+		case 0:
+			kind = "missing"
+		case 1:
+			kind = "non-bearer-scheme"
+			hdr = badSchemes[rng.IntN(len(badSchemes))] + " " + secPropRandString(rng, 1+rng.IntN(64))
+		case 2:
+			kind = "bare-bearer"
+			hdr = "Bearer"
+		case 3:
+			kind = "empty-bearer"
+			hdr = "Bearer "
+		case 4:
+			kind = "oversized-bearer"
+			// Strictly > 16384 bytes
+			hdr = "Bearer " + strings.Repeat("a", 16385+rng.IntN(8192))
+		case 5:
+			kind = "no-space-garbage"
+			hdr = secPropRandString(rng, 1+rng.IntN(64))
+		}
+
+		req := httptest.NewRequest(method, path, nil)
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		if rng.IntN(4) == 0 {
+			req.Header.Set("X-Agentcd-Relayed", "1")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("iter=%d kind=%s method=%s path=%s hdrLen=%d: got status %d, want 401; body=%s",
+				i, kind, method, path, len(hdr), rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("WWW-Authenticate") == "" {
+			t.Fatalf("iter=%d kind=%s method=%s path=%s: missing WWW-Authenticate header", i, kind, method, path)
+		}
+		if !strings.Contains(rec.Body.String(), "UNAUTHENTICATED") {
+			t.Fatalf("iter=%d kind=%s method=%s path=%s: body missing UNAUTHENTICATED: %s", i, kind, method, path, rec.Body.String())
+		}
+		if got := term.calls.Load(); got != 0 {
+			t.Fatalf("SEC-04 violation iter=%d kind=%s method=%s path=%s: triggered %d term.Peer calls (want 0)", i, kind, method, path, got)
+		}
+		if got := relays.Load(); got != 0 {
+			t.Fatalf("SEC-04 violation iter=%d kind=%s method=%s path=%s: triggered %d upstream relays (want 0)", i, kind, method, path, got)
+		}
+	}
+}
+
+func TestPropertySEC04StandbyPeerCacheInvalidationAndReadyzDrain(t *testing.T) {
+	rng := rand.New(rand.NewPCG(0x5ec04c33, 0xca00e444))
+	proxyErrs := []error{io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, context.DeadlineExceeded, errors.New("dial tcp: connection refused")}
+	bearerCases := []string{"Bearer", "bearer", "BEARER", "BeArEr"}
+
+	const trials = 40
+	for trial := range trials {
+		s := Server{Engine: &controller.Engine{}}
+		initialPeer := fmt.Sprintf("10.0.%d.1", trial%200+1)
+		rotatedPeer := fmt.Sprintf("10.0.%d.2", trial%200+1)
+		term := &secPropTerm{peer: initialPeer}
+
+		var mu sync.Mutex
+		var nextProxyErr error
+		var readyStatus int
+		var readyBodyLen int
+		var lastReadyBody *secPropDrainBody
+		var lastDestHost string
+
+		peers := secPropRT(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			lastDestHost = r.URL.Host
+			if r.URL.Path == "/leaderz" {
+				st, blen, perr := readyStatus, readyBodyLen, nextProxyErr
+				nextProxyErr = nil
+				mu.Unlock()
+				if perr != nil {
+					return nil, perr
+				}
+				b := &secPropDrainBody{r: strings.NewReader(strings.Repeat("r", blen))}
+				mu.Lock()
+				lastReadyBody = b
+				mu.Unlock()
+				return &http.Response{StatusCode: st, Header: make(http.Header), Body: b}, nil
+			}
+			perr := nextProxyErr
+			nextProxyErr = nil
+			mu.Unlock()
+			if perr != nil {
+				return nil, perr
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			}, nil
+		})
+
+		handler := s.HA(t.Context(), term, peers, "8443")
+
+		// 1. Burst of B in [2, 12] valid Bearer requests reuses cached Peer within peerCacheTTL.
+		burst := 2 + rng.IntN(11)
+		t0 := time.Now()
+		callsBefore := term.calls.Load()
+		for j := range burst {
+			tokLen := 1 + rng.IntN(128)
+			if j == 0 && trial%5 == 0 {
+				tokLen = 16384 // Exact maximum boundary accepted.
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)
+			req.Header.Set("Authorization", bearerCases[rng.IntN(len(bearerCases))]+" "+secPropRandString(rng, tokLen))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("trial=%d burst=%d tokLen=%d: got %d, want 200; body=%s", trial, j, tokLen, rec.Code, rec.Body.String())
+			}
+		}
+		if time.Since(t0) < peerCacheTTL-50*time.Millisecond {
+			if delta := term.calls.Load() - callsBefore; delta != 1 {
+				t.Fatalf("trial=%d burst=%d: expected 1 cached Peer lookup, got %d", trial, burst, delta)
+			}
+		}
+
+		// 2. Proxy error must return 503 with Retry-After AND immediately invalidate Peer cache.
+		term.setPeer(rotatedPeer)
+		perr := proxyErrs[rng.IntN(len(proxyErrs))]
+		mu.Lock()
+		nextProxyErr = perr
+		mu.Unlock()
+		callsBeforeErr := term.calls.Load()
+		req := httptest.NewRequest(http.MethodPost, "/v1/releases", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+secPropRandString(rng, 16))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("trial=%d proxyErr=%v: got status=%d retryAfter=%q", trial, perr, rec.Code, rec.Header().Get("Retry-After"))
+		}
+
+		// Next valid request MUST re-query term.Peer immediately (not wait peerCacheTTL) and reach rotatedPeer.
+		req = httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)
+		req.Header.Set("Authorization", "Bearer "+secPropRandString(rng, 16))
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		mu.Lock()
+		gotHost := lastDestHost
+		mu.Unlock()
+		if rec.Code != http.StatusOK || term.calls.Load() <= callsBeforeErr || gotHost != net.JoinHostPort(rotatedPeer, "8443") {
+			t.Fatalf("trial=%d proxyErr=%v: peer cache not invalidated: code=%d calls=%d->%d host=%s want=%s",
+				trial, perr, rec.Code, callsBeforeErr, term.calls.Load(), gotHost, net.JoinHostPort(rotatedPeer, "8443"))
+		}
+
+		// 3. /readyz response body draining (bounded up to 4096B) and cache invalidation on non-200 / error.
+		bodyLen := []int{0, 1, 16, 512, 4095, 4096, 4097, 8192}[rng.IntN(8)]
+		if rng.IntN(2) == 0 {
+			bodyLen = rng.IntN(6000)
+		}
+		statusChoices := []int{http.StatusOK, http.StatusOK, http.StatusServiceUnavailable, http.StatusInternalServerError}
+		st := statusChoices[rng.IntN(len(statusChoices))]
+		mu.Lock()
+		readyStatus = st
+		readyBodyLen = bodyLen
+		lastReadyBody = nil
+		mu.Unlock()
+
+		callsBeforeReadyz := term.calls.Load()
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		mu.Lock()
+		rb := lastReadyBody
+		mu.Unlock()
+		if rb == nil {
+			t.Fatalf("trial=%d status=%d bodyLen=%d: /readyz did not hit upstream /leaderz", trial, st, bodyLen)
+		}
+		if !rb.closed {
+			t.Fatalf("trial=%d status=%d bodyLen=%d: /readyz leaked unclosed response body", trial, st, bodyLen)
+		}
+		wantRead := min(bodyLen, 4096)
+		if rb.readN != wantRead {
+			t.Fatalf("trial=%d status=%d bodyLen=%d: /readyz drained %d bytes, want %d", trial, st, bodyLen, rb.readN, wantRead)
+		}
+		if bodyLen < 4096 && !rb.eof {
+			t.Fatalf("trial=%d status=%d bodyLen=%d: /readyz did not drain body to EOF", trial, st, bodyLen)
+		}
+		if st == http.StatusOK {
+			if rec.Code != http.StatusOK {
+				t.Fatalf("trial=%d bodyLen=%d: /readyz got %d, want 200", trial, bodyLen, rec.Code)
+			}
+		} else {
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("trial=%d status=%d bodyLen=%d: /readyz got %d, want 503", trial, st, bodyLen, rec.Code)
+			}
+			// Non-200 /readyz must also invalidate Peer cache so next request calls term.Peer again.
+			req = httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)
+			req.Header.Set("Authorization", "Bearer "+secPropRandString(rng, 12))
+			rec = httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || term.calls.Load() <= callsBeforeReadyz {
+				t.Fatalf("trial=%d status=%d: non-200 /readyz did not invalidate peer cache: code=%d calls=%d->%d",
+					trial, st, rec.Code, callsBeforeReadyz, term.calls.Load())
+			}
+		}
+	}
+}
