@@ -216,6 +216,7 @@
 </tbody>
 </table></div><h2 id="administrator-setup" data-alternate="管理员配置">Administrator setup<a class="anchor" aria-label="Section link" href="#administrator-setup">#</a></h2>
 <p>Prepare <a href="../../docs/operations/#authorize-one-application">workload access</a> and caller identities. Create a <code>DeliveryApplication</code> and <code>ReleasePolicy</code> in the controller namespace. The <a href="../../files/examples/onboarding/shipping.yaml">single-port adoption example</a> uses existing Deployment <code>shop/shipping</code> and reserves <code>shipping-green</code>. Original names and labels can stay. Container <code>port</code> is 8080 and <code>servicePort</code> is 80. The latter defaults to the former. For multi-port workloads fronted by multiple ClusterIP or existing <code>LoadBalancer</code> Services, use the <a href="../../files/examples/onboarding/rgnix.yaml">multi-port LoadBalancer example</a>.</p>
+<p>For a single-port application, an existing Service can use <code>targetPort: web</code> if the declared container names its TCP port 8080 <code>web</code>. AgentCD preserves that name when switching slots and verifies the mapping on the target container. A matching port on a sidecar alone is insufficient.</p>
 <p>Substitute the actual repository, identities, topology, image and change limits. Use the example separately from the same-named demo application. Make sure the external agent can distinguish stable and candidate traffic in its own platform.</p>
 <div class="code-block">
     <div class="code-label">yaml
@@ -637,12 +638,12 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

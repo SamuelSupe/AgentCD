@@ -526,7 +526,8 @@ EN</a>
 <td>对每个目标按顺序处理，在持久化后调用 <code>inbox_ack</code>，带上该项的 <code>target</code>、<code>cursor</code>、可选订阅和 <code>reconcileDigest</code></td>
 </tr>
 </tbody>
-</table></div><p>单目标事件读取时省略 <code>after</code> 才会从持久确认点开始。<code>after=start</code> 或指定旧事件 ID 是历史重放，可跨越多页正常消费范围。不要用历史页末尾代替待确认页的游标。空过滤页仍可能有需确认的游标。按集群、目标、事件 ID 去重。遇到缺口先核对 <code>reconciliation</code>，见<a href="../../../zh/docs/autonomy/">跨会话处理</a>。</p>
+</table></div><p>完成事件中的 <code>summary.businessVerdict=NotEvaluated</code> 表示没有最终业务结论。收件箱、Webhook 和通知历史都可能返回这个值。提交决策时，若没有业务结论，应省略 <code>businessVerdict</code>。</p>
+<p>单目标事件读取时省略 <code>after</code> 才会从持久确认点开始。<code>after=start</code> 或指定旧事件 ID 是历史重放，可跨越多页正常消费范围。不要用历史页末尾代替待确认页的游标。空过滤页仍可能有需确认的游标。按集群、目标、事件 ID 去重。遇到缺口先核对 <code>reconciliation</code>，见<a href="../../../zh/docs/autonomy/">跨会话处理</a>。</p>
 <h2 id="按角色扩展" data-alternate="role-extensions">按角色扩展<a class="anchor" aria-label="本节链接" href="#按角色扩展">#</a></h2>
 <p><code>agentctl mcp --roles approval,collaboration</code> 或 <code>AGENTCD_MCP_ROLES</code> 选择角色。<code>all</code> 选择全部角色。<code>identity_get(view=permissions)</code> 查看身份可用的扩展。授权变化后重新请求 <code>tools/list</code>。客户端按当前授权过滤扩展，并在调用时复核。服务端继续对每个目标、动作和资源授权。默认工具的可见性也不代表拥有对应权限。</p>
 <ul>
@@ -1101,12 +1102,12 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

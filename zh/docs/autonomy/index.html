@@ -521,6 +521,7 @@ agentctl notification control shop/shipping <span class="hljs-attr">-f</span> no
 <li><code>notification_status</code>（需 <code>read</code> + <code>delivery</code>）查看各目的地的游标、待投递数与死信，或传入 <code>--run-id</code> / <code>--event-id</code> 精确解释每个目的地的投递结果（<code>no_matching_policy</code>、<code>filtered</code>、<code>pending</code>、<code>delivered</code>、<code>failed</code>、<code>dead_lettered</code>）。</li>
 <li><code>notification_control</code>（需 <code>read</code> + <code>delivery</code>）按精确的 <code>fromRoute</code>、<code>toRoute</code> 路由指纹与 <code>reason</code>，仅对单个 <code>(target, policy, destination, lane)</code> 执行幂等 <code>isolate</code>、<code>replay</code> 或 <code>migrate</code>，不影响或重放同目标下的其他目的地。</li>
 </ul>
+<p>首次投递前若 Secret 不可用，自动隔离（<code>RouteUnavailable</code>）或手动隔离（<code>OperatorIsolated</code>）的死信都可能没有 <code>event.hook</code>。补齐 Secret 后，用 <code>notification_status</code> 核对该目的地当前的 <code>route</code>。选择 <code>mode=replay</code>，将 <code>fromRoute</code> 和 <code>toRoute</code> 都设为这个指纹，并指定确切的 <code>eventId</code>。批量重放和迁移会跳过尚未绑定路由的事件。单条重放失败时，死信会保留本次确认的指纹，供后续恢复使用。</p>
 <h2 id="验证可回退性" data-alternate="verify-rollback-readiness">验证可回退性<a class="anchor" aria-label="本节链接" href="#验证可回退性">#</a></h2>
 <p>在受管应用的 <code>spec</code> 中配置制品策略。下例适用于镜像已全部固定为 <code>registry/repository@sha256:&lt;64 位小写十六进制&gt;</code> 的应用。静态声明、仓库轮询和 CI 登记均要满足该约束。确认版本库保留了稳定及回退所需的清单和层，并给节点配置拉取权限。</p>
 <div class="code-block">
@@ -1145,7 +1146,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 <h2 id="紧急恢复" data-alternate="emergency-recovery">紧急恢复<a class="anchor" aria-label="本节链接" href="#紧急恢复">#</a></h2>
 <p>优先读 <code>app_inspect(view=diagnosis)</code>、<code>run_context</code> 和 <code>rollback_readiness</code>。核实当前控制方、已完成的写入、未知副作用、来源快照及线上后端。按<a href="../../../zh/docs/applications/">回退流程</a>选择当前任务的回退或以历史任务为来源发起恢复。</p>
 <p>回退独立检查原有的 <code>rollback</code>、必要时的 <code>rollbackCreated</code>、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。</p>
-<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
+<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1187,12 +1188,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

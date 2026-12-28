@@ -516,6 +516,7 @@ agentctl notification control shop/shipping <span class="hljs-attr">-f</span> no
 <li><code>notification_status</code> (<code>read</code> + <code>delivery</code>) inspects per-destination cursors, pending counts and dead letters, or explains exact outcomes for a specific <code>--run-id</code> or <code>--event-id</code> across <code>no_matching_policy</code>, <code>filtered</code>, <code>pending</code>, <code>delivered</code>, <code>failed</code> and <code>dead_lettered</code>.</li>
 <li><code>notification_control</code> (<code>read</code> + <code>delivery</code>) isolates, replays or migrates one <code>(target, policy, destination, lane)</code> idempotently using exact <code>fromRoute</code> and <code>toRoute</code> fingerprints and a <code>reason</code>, without affecting or replaying any sibling destination.</li>
 </ul>
+<p>If a Secret was unavailable before the first delivery, automatic isolation (<code>RouteUnavailable</code>) or manual isolation (<code>OperatorIsolated</code>) can leave a dead letter without <code>event.hook</code>. Restore the Secret and verify the destination's current <code>route</code> in <code>notification_status</code>. Use <code>mode=replay</code> with that fingerprint in both <code>fromRoute</code> and <code>toRoute</code> and the exact <code>eventId</code>. Bulk replay and migration skip unbound events. A failed replay retains the confirmed fingerprint for subsequent recovery.</p>
 <h2 id="verify-rollback-readiness" data-alternate="验证可回退性">Verify rollback readiness<a class="anchor" aria-label="Section link" href="#verify-rollback-readiness">#</a></h2>
 <p>For images pinned as <code>registry/repository@sha256:&lt;64 lowercase hex digits&gt;</code>, configure the application artifact policy.</p>
 <div class="code-block">
@@ -1138,7 +1139,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1180,12 +1181,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

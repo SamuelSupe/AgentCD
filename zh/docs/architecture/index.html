@@ -235,7 +235,7 @@ EN</a>
                                    └── 已登记 Job          └── HTTPS 投递
 </code></pre>
   </div><h2 id="从请求追踪到执行" data-alternate="follow-a-request-through-the-code">从请求追踪到执行<a class="anchor" aria-label="本节链接" href="#从请求追踪到执行">#</a></h2>
-<p>AgentCD 1.1.0 将全部生产控制面、CLI、MCP 服务与内置技能整合为 <strong>17 个生产 Go 文件</strong>，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。</p>
+<p>AgentCD 1.1.1 将全部生产控制面、CLI、MCP 服务与内置技能整合为 <strong>17 个生产 Go 文件</strong>，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>要检查的行为</th>
@@ -246,42 +246,42 @@ EN</a>
 <tbody>
 <tr>
 <td>协议类型与契约</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go">types.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go">contract.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/api/v1alpha1/types.go">types.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/contract/contract.go">contract.go</a></td>
 <td>MCP Schema、CLI 参数、HTTP 查询与 OpenAPI 共用唯一字段定义。路径参数不重复接受为查询条件。</td>
 </tr>
 <tr>
 <td>CLI、客户端、MCP 与技能</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go">agentctl/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go">client.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go">skills.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentctl/main.go">agentctl/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/client/client.go">client.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/skills/skills.go">skills.go</a></td>
 <td>发送变更前先原子落盘请求 ID。内置技能同时供 CLI 与 MCP 离线读取。</td>
 </tr>
 <tr>
 <td>服务入口、HTTP 与选主</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go">agentcd/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go">transport.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go">lease.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentcd/main.go">agentcd/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/transport/transport.go">transport.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/leadership/lease.go">lease.go</a></td>
 <td>TokenReview 使用独立限流客户端（不消耗 Lease 护栏配额）。备用副本用相同叶证书单跳转发。</td>
 </tr>
 <tr>
 <td>策略、计划与回退顺序</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go">policy.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go">workflow.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/policy/policy.go">policy.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/workflow/workflow.go">workflow.go</a></td>
 <td>提交与执行分别核权。多端口/多 Service 蓝绿与生命周期钩子静态校验，回退严格按依赖逆序执行。</td>
 </tr>
 <tr>
 <td>控制器、门禁、调度与查询</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go">controller.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/controller/controller.go">controller.go</a></td>
 <td>先保存执行记录再派发；<code>postPromote</code> 锚定切流截止时间，<code>postRollback</code> 防循环；仅对可读条目分页并复核每个动作。</td>
 </tr>
 <tr>
 <td>资源核验、接管与 Job/钩子</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go">kubernetes.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/executor/kubernetes.go">kubernetes.go</a></td>
 <td>已有 ClusterIP/LoadBalancer 仅原地补丁选择器、保留 Sidecar、校验 <code>externalTrafficPolicy: Local</code> 覆盖，并从 <code>/dev/termination-log</code> 做 fail-closed 钩子证据解析。</td>
 </tr>
 <tr>
 <td>通知路由、飞书与 SSRF 防护</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go">notification.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/notification/notification.go">notification.go</a></td>
 <td><code>NotificationPolicy</code> 按 <code>exact</code> &gt; <code>label</code> &gt; <code>wildcard</code> 三级匹配，仅从控制面解析 Secret，建连前校验全部解析 IP 防 SSRF，识别飞书 HTTP 200 非零业务码。</td>
 </tr>
 <tr>
 <td>存储、仓库、遥测与备份恢复</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go">store.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go">registry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go">telemetry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go">recovery.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/store/store.go">store.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/registry/registry.go">registry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/telemetry/telemetry.go">telemetry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/recovery/recovery.go">recovery.go</a></td>
 <td>CRD 条件写、摘要校验的 OCI 轮询、非阻塞 OTLP 导出，以及向下兼容 <code>management-v2</code> 的 <code>management-v3</code> 冷备份恢复。</td>
 </tr>
 </tbody>
@@ -533,12 +533,12 @@ Managed ←──复核通过── Draining ←──明确交还────�
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

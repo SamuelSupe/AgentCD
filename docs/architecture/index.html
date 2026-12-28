@@ -234,7 +234,7 @@
                                   Resources and Jobs    Inbox and HTTPS
 </code></pre>
   </div><h2 id="follow-a-request-through-the-code" data-alternate="从请求追踪到执行">Follow a request through the code<a class="anchor" aria-label="Section link" href="#follow-a-request-through-the-code">#</a></h2>
-<p>AgentCD 1.1.0 consolidates the entire production control plane, CLI, MCP server and embedded skills into <strong>17 production Go files</strong> with compiled policy/notification caches, single-pass planning and validation, and 100x+ hot-path optimizations.</p>
+<p>AgentCD 1.1.1 consolidates the entire production control plane, CLI, MCP server and embedded skills into <strong>17 production Go files</strong> with compiled policy/notification caches, single-pass planning and validation, and 100x+ hot-path optimizations.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Behavior</th>
@@ -245,42 +245,42 @@
 <tbody>
 <tr>
 <td>Wire types and schema</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go">types.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go">contract.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/api/v1alpha1/types.go">types.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/contract/contract.go">contract.go</a></td>
 <td>One canonical definition drives MCP schemas, CLI flags, HTTP queries and OpenAPI. Path variables cannot be duplicated in the query.</td>
 </tr>
 <tr>
 <td>CLI, client, MCP and skills</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go">agentctl/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go">client.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go">skills.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentctl/main.go">agentctl/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/client/client.go">client.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/skills/skills.go">skills.go</a></td>
 <td>Atomically record every mutation ID before sending. Embedded skills ship offline in both CLI and MCP.</td>
 </tr>
 <tr>
 <td>Server entrypoint, HTTP and HA</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go">agentcd/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go">transport.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go">lease.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/cmd/agentcd/main.go">agentcd/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/transport/transport.go">transport.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/leadership/lease.go">lease.go</a></td>
 <td>TokenReview uses an isolated client budget (never consuming Lease fencing). Standbys forward one hop using identical leaf certificates.</td>
 </tr>
 <tr>
 <td>Policy, planning and rollback order</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go">policy.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go">workflow.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/policy/policy.go">policy.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/workflow/workflow.go">workflow.go</a></td>
 <td>Authorize at admission and execution. Multi-port/Service blue-green plans and lifecycle hooks validate statically and reverse in dependency order.</td>
 </tr>
 <tr>
 <td>Controller, gates, dispatch and queries</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go">controller.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/controller/controller.go">controller.go</a></td>
 <td>Persist intent before dispatch. Anchor cutover deadlines across <code>postPromote</code>, prevent recursive <code>postRollback</code> loops, page only readable items and reauthorize every suggested action.</td>
 </tr>
 <tr>
 <td>Resource verification, adoption and Jobs</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go">kubernetes.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/executor/kubernetes.go">kubernetes.go</a></td>
 <td>Patch existing ClusterIP/LoadBalancer selectors in place, preserve sidecars, verify <code>externalTrafficPolicy: Local</code> coverage, and parse fail-closed hook evidence from <code>/dev/termination-log</code>.</td>
 </tr>
 <tr>
 <td>Notifications, Feishu and SSRF egress</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go">notification.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/notification/notification.go">notification.go</a></td>
 <td>Match <code>NotificationPolicy</code> tiers (<code>exact</code> &gt; <code>label</code> &gt; <code>wildcard</code>), resolve control-plane-only Secrets, validate every resolved IP against SSRF, and reject Feishu HTTP 200 nonzero codes.</td>
 </tr>
 <tr>
 <td>Storage, registry, telemetry and backup</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go">store.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go">registry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go">telemetry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go">recovery.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/store/store.go">store.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/registry/registry.go">registry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/telemetry/telemetry.go">telemetry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/internal/recovery/recovery.go">recovery.go</a></td>
 <td>Conditional CRD writes, digest-verified OCI polling, non-blocking OTLP export and <code>management-v3</code> cold backup/restore (backward-compatible with <code>management-v2</code>).</td>
 </tr>
 </tbody>
@@ -516,12 +516,12 @@ Managed ←── verified ── Draining ←── handback ── Delegated
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

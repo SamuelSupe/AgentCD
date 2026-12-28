@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.0 verification · AgentCD Docs</title>
-  <meta name="description" content="Verified on December 28–29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20+ and Pytho">
+  <title>AgentCD 1.1.1 verification · AgentCD Docs</title>
+  <meta name="description" content="The stability checks passed for the fixes included in 1.1.1. Testing started from v1.1.0 (cc992d5), where the MCP inbox could return 503 INVALID">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,86 +182,90 @@
   <path d="m9 18 6-6-6-6" />
 </svg>
  Release</div>
-        <article><h1>AgentCD 1.1.0 verification</h1>
-<p>Verified on December 28–29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20+ and Python 3.13.7. The Go unit, race, property-based, contract, site and multi-architecture package checks ran against the v1.1.0 release tree; the multi-cluster Kind end-to-end suite baseline ran on the v1.0.0 core engine and remains reproducible with the commands below.</p>
+        <article><h1>AgentCD 1.1.1 verification</h1>
+<p>The stability checks passed for the fixes included in 1.1.1. Testing started from <code>v1.1.0</code> (<code>cc992d5</code>), where the MCP inbox could return <code>503 INVALID_RESPONSE</code> and a suspended leader could leave the replica pair unable to regain readiness. We reran affected suites in batches as fixes landed. The results below span several builds. No single release binary ran every scenario.</p>
 <h2 id="coverage" data-alternate="验收范围">Coverage<a class="anchor" aria-label="Section link" href="#coverage">#</a></h2>
+<p>The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20 and Python 3.13.7.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Check</th>
-<th>Result</th>
+<th>Observed result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Go and contracts</td>
+<td>Module, formatting, vet, unit, property and race checks passed. Integration tests ran in randomized order with the race detector, separately from the Kind tests. CLI and OpenAPI checks covered 15 default tools, 40 total tools and 39 HTTP operations.</td>
+</tr>
+<tr>
+<td>Regression tests</td>
+<td>Deterministic tests covered <code>SEC-01..06</code>, <code>STAB-01..06</code> and <code>CE-4..CE-11</code>. Other checks covered sidecar preservation, <code>externalTrafficPolicy: Local</code>, multi-Service rollback, all five hook stages and the shared cutover deadline.</td>
+</tr>
+<tr>
+<td>Notification tests</td>
+<td>Covered exact, label and wildcard matching, signed Feishu payloads against a test receiver, error responses with HTTP 200, selective replay after manual isolation, and <code>management-v3</code> recovery with support for <code>management-v2</code> backups.</td>
+</tr>
+<tr>
+<td>Site and packaging</td>
+<td>The bilingual site passed link, search and contract checks and 14 tests. Eight SHA-256 checks passed for the Linux ARM64 and AMD64 bundles, source, skills, website, OpenAPI and two tool schemas.</td>
+</tr>
+</tbody>
+</table></div><h2 id="stability-results-in-kind" data-alternate="kind-稳定性回归">Stability results in Kind<a class="anchor" aria-label="Section link" href="#stability-results-in-kind">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Scenario</th>
 <th>Observed behavior</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Go, race and contracts (v1.1.0)</td>
-<td>Passed</td>
-<td>Formatting, module integrity, vet, unit and <code>-race</code> tests across the consolidated 17-file control plane, plus static website link/search/contract verification (<code>make site-check</code>). 15 default tools, 40 total tools and 39 HTTP operations.</td>
+<td>Rolling upgrade from 1.1.0 to 1.1.1</td>
+<td>On a single-node cluster with two replicas, leadership changed and the Deployment UID stayed the same. A pending gate retained its run ID, step, deadline, revision and epoch. Retrying the original request before and after the decision returned the same run. It completed once and the new CLI read the completion event. This check did not measure continuous availability during the upgrade.</td>
 </tr>
 <tr>
-<td>Security, stability and formal invariants (v1.1.0)</td>
-<td>Passed</td>
-<td>20 security, stability and invariant fixes verified by deterministic property-based suites covering <code>SEC-01..06</code>, <code>STAB-01..06</code> and formal invariants <code>CE-4..CE-11</code> (including isolated TokenReview client budgets, single-pass planning/validation and 100x+ hot-path optimizations).</td>
+<td>Release and rollback</td>
+<td>The two-cluster journey produced 70 evidence records. All 23 top-level Kind integration tests passed. Canary and blue-green both followed v1 → v2 → v3 → restore v2 → v4. External checks using an independent Prometheus led to restoration of v4 after simulated v5 degradation and v6 HTTP errors.</td>
 </tr>
 <tr>
-<td>Multi-port &amp; LoadBalancer blue-green adoption (Issue #1)</td>
-<td>Passed</td>
-<td>Unit, controller and property tests covering multi-port <code>ports</code> &amp; multi-Service <code>services</code>, selector-only in-place patching on existing <code>ClusterIP</code>/<code>LoadBalancer</code> Services, sidecar preservation, <code>externalTrafficPolicy: Local</code> (<code>requireOverlap</code>/<code>preserveNodes</code>/<code>anyNode</code>) and multi-Service rollback compensation.</td>
+<td>Adoption and consecutive releases</td>
+<td>Existing LoadBalancer and ClusterIP Services with <code>targetPort: web</code> kept their UIDs. Only the selector changed in each Service spec. Rollback restored the original selector and later releases reused the idle slot. A supplemental test of two Services with two ports each verified 84 HTTP responses at 14 checkpoints.</td>
 </tr>
 <tr>
-<td>Release lifecycle hooks (Issue #2)</td>
-<td>Passed</td>
-<td>Unit, policy, executor property and controller suites covering <code>preDeploy</code>, <code>postDeploy</code>, <code>prePromote</code>, <code>postPromote</code> and <code>postRollback</code>, <code>JobTemplate.secretRefs</code>, fail-closed <code>/dev/termination-log</code> parsing (<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>, exit <code>75</code>), anchored <code>cutoverDL</code> and zero-loop <code>postRollback</code>.</td>
+<td>Release hooks</td>
+<td>On bootstrap and upgrade, <code>postDeploy</code> reached the candidate through the preview Service. Losing the completed hook Pod before its verdict was recorded produced <code>Inconclusive</code> with <code>INVALID_HOOK_OUTPUT</code> and blocked the switch. A check that failed after the switch restored the previous version and ran <code>postRollback</code> once.</td>
 </tr>
 <tr>
-<td>NotificationPolicy &amp; signed Feishu delivery (Issue #3)</td>
-<td>Passed</td>
-<td>Unit, property, transport and recovery tests covering 3-tier <code>exact</code>/<code>label</code>/<code>wildcard</code> routing, <code>DeliveryApplication.spec.labels</code>, signed Feishu custom bots (including HTTP 200 nonzero <code>code</code>/<code>StatusCode</code> failure detection), control-plane-only Secret isolation &amp; <code>-notification-secrets-dir</code>, SSRF IP validation, 8-destination fan-out, <code>notification_preview</code>/<code>notification_status</code>/<code>notification_control</code> and <code>management-v3</code> backup/restore (backward-compatible with <code>management-v2</code>).</td>
+<td>Inbox and migration</td>
+<td>MCP read completion events with a <code>NotEvaluated</code> verdict. The pending migration remained visible after acknowledging multiple event pages. Recovery and application rollback preserved the SQLite change and receipt with one dispatch.</td>
 </tr>
 <tr>
-<td>Multi-arch packaging (v1.1.0)</td>
-<td>Passed</td>
-<td><code>make package-all</code> built and checksum-verified <code>linux/arm64</code> and <code>linux/amd64</code> bundles and images, source, skills, bilingual website, OpenAPI and tool schemas.</td>
+<td>Notifications</td>
+<td>After restoring a missing Secret, the operator replayed one event by ID and verified route fingerprint. The other receiver got one copy. Bulk replay excluded the event without an original route.</td>
 </tr>
 <tr>
-<td>Main journey (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Two isolated clusters. Canary and blue-green both followed v1 → v2 → v3 → restore v2 → v4, verifying stable state, configuration and entry points. After external checks, v5 degradation and v6 HTTP errors both led to restoration of v4.</td>
+<td>Platform and maintenance</td>
+<td>Tested OCI synchronization, CI registration, OTLP/HTTP and OTLP/gRPC over TLS, and Collector outage and recovery. The retention policy kept 12 of 285 matching OCI tags and archived 273. Approval, automatic drift repair, stale votes after transfer and rollback on an uncached worker were also checked.</td>
 </tr>
 <tr>
-<td>Platform (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Real OCI registry, CI registration, live adoption and original selector restoration. OTLP/HTTP and OTLP/gRPC over TLS, including Collector outage and recovery.</td>
+<td>Process and node loss</td>
+<td>Killing, suspending or gracefully stopping the leader during a Job preserved the original Job through completion. With the leader's worker frozen, election took 12.8 seconds and ten consecutive reads succeeded by 47.7 seconds. The run finished while the worker was still frozen.</td>
 </tr>
 <tr>
-<td>Lifecycle (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Simulated yearly rotation. A test policy retained 12 of 285 matching tags and archived 273. Exact digest reactivation, configuration protection, ordered events, approved and automatic drift repair.</td>
+<td>Backup and restore</td>
+<td>Management backup and etcd recovery covered 11 collections. The etcd restore preserved UIDs and the original decision deadline. Verification finished 32.6 seconds after restore began. A separate history restore recovered three missing records and replayed the original request.</td>
 </tr>
 <tr>
-<td>Coordination (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Two independent reviewers, stale votes rejected after transfer, rollback on an uncached worker, dead-letter replay and migration.</td>
+<td>Concurrency and backlog</td>
+<td>Twelve clients ran 512 distinct gates in four waves. Leader loss with 128 gates and 12 releases awaiting decisions preserved the decision steps and deadlines. The final check covered 550 runs and 1,094 requests with no pending commands, pending gates or undelivered notifications.</td>
 </tr>
 <tr>
-<td>External effects (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Reconnected to a migration and verified the receipt with one dispatch. Application rollback preserved the database change.</td>
-</tr>
-<tr>
-<td>Worker failure (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Froze the leader's worker. The other worker completed the original run. Election took about 12.8 seconds. Ten consecutive reads succeeded by about 49.3 seconds.</td>
-</tr>
-<tr>
-<td>Operations and scale (Kind E2E baseline)</td>
-<td>Passed</td>
-<td>Process loss, notification recovery, cold management backup and etcd recovery. Across four waves, 512 distinct gate runs drained with no pending commands, pending gates or undelivered notifications.</td>
+<td>Replay and consistent reads</td>
+<td>Replaying 50 measured operations and two warm-ups left one step per run and the workload generation unchanged. After the first patrol of the new release, eight clients per cluster compared five endpoints against their full reference responses. All 1,200 samples in one cluster and 480 in another matched.</td>
 </tr>
 </tbody>
-</table></div><p>A separate <a href="../../docs/quickstart/">quickstart</a> cluster promoted v1. The external client sampled 64 real requests to the demo entry point during the v5 canary and rejected the candidate. AgentCD restored v1 with <code>deliveryOutcome=Restored</code>, <code>businessVerdict=Failed</code> and <code>resourceVerification=Passed</code>. Looking up the original submission ID returned the same run.</p>
+</table></div><p>A separate Go integration test used a simulated clock to process 3,650 versions over 365 days with 15 controller restarts.</p>
 <h2 id="reproduce-the-checks" data-alternate="复现步骤">Reproduce the checks<a class="anchor" aria-label="Section link" href="#reproduce-the-checks">#</a></h2>
-<p>Prepare the Linux <a href="../../docs/quickstart/">quickstart tools</a> and a Python <code>jsonschema</code> installation with Draft 2020-12 support. Run from the source root. Supply absolute paths to compatible executables, including <code>etcdutl</code> matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.</p>
+<p>Prepare the Linux <a href="../../docs/quickstart/">quickstart tools</a> and Python <code>jsonschema</code> with Draft 2020-12 support. Run from the <code>v1.1.1</code> source root. Supply absolute paths to compatible executables, including <code>etcdutl</code> matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.</p>
 <div class="code-block">
     <div class="code-label">bash
       <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
@@ -326,12 +330,71 @@ make e2e-platform
 make e2e-maintenance
 make e2e-autonomy
 make e2e-effects
+make e2e-hooks
 make e2e-ha
 AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
 </code></pre>
-  </div><p>Each suite prints the evidence directory for that execution. Inspect <code>results.jsonl</code> and the corresponding logs there. Retain raw records privately because they can include environment identifiers and operational details.</p>
-<h2 id="interpreting-the-results" data-alternate="如何解读结果">Interpreting the results<a class="anchor" aria-label="Section link" href="#interpreting-the-results">#</a></h2>
-<p>The demo service simulates business data. The HTTP entry point and independent Prometheus ran for real. Automated external clients submitted decisions. This release run did not repeat a live language model autonomy evaluation. The browser demo is a local simulation. Single-environment failover times and load measurements cannot establish a production capacity or recovery guarantee. Before rollout validate your actual Gateway, registry, identities, external observation and restore paths.</p>
+  </div><p>The suites print their evidence directories. Keep <code>results.jsonl</code> and logs private because they may include environment identifiers and operational details.</p>
+<p>For the additional replay and read checks, run <code>make demo-agent</code> in a fresh shell, source the printed <code>env.sh</code> and run the following commands before submitting any other releases. Use the printed cleanup command afterwards. For the second read sample, repeat on a fresh cluster with <code>--rounds 12</code> on the last command.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>python3 <span class="hljs-built_in">test</span>/e2e/demo.py
+python3 <span class="hljs-built_in">test</span>/e2e/operation_benchmark.py <span class="hljs-attr">--rounds</span> 50
+python3 <span class="hljs-built_in">test</span>/e2e/session_size.py catalog
+python3 <span class="hljs-built_in">test</span>/e2e/session_size.py shipping
+python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span class="hljs-attr">--clients</span> 8 <span class="hljs-attr">--rounds</span> 30
+</code></pre>
+  </div><h2 id="interpreting-the-results" data-alternate="如何解读结果">Interpreting the results<a class="anchor" aria-label="Section link" href="#interpreting-the-results">#</a></h2>
+<p>The HTTP entry point, independent Prometheus and local HTTPS receivers ran against simulated business data. Automated external clients made decisions. These tests did not exercise autonomous language models, live Feishu delivery, cloud load balancer data planes or sustained production load. HTTP samples cannot establish uninterrupted traffic during cutover. Before rollout, validate capacity, recovery time, Gateway, registry, identities and external monitoring in your target environment.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/resilience/">
     <small><svg aria-hidden="true"
@@ -352,16 +415,16 @@ AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#coverage">Coverage</a><a class="h2" href="#reproduce-the-checks">Reproduce the checks</a><a class="h2" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#coverage">Coverage</a><a class="h2" href="#stability-results-in-kind">Stability results in Kind</a><a class="h2" href="#reproduce-the-checks">Reproduce the checks</a><a class="h2" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

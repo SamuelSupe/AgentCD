@@ -402,7 +402,7 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 <tr>
 <td><code>postDeploy</code></td>
 <td>After candidate Pods and <code>previewService</code> are ready, before production cutover</td>
-<td>Skipped unless <code>runOnBootstrap: true</code></td>
+<td>Skipped by default. Setting <code>runOnBootstrap: true</code> adds preview Service creation and backend verification to the first release.</td>
 <td><code>block</code> only (triggers failure handling before cutover)</td>
 </tr>
 <tr>
@@ -425,7 +425,8 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 </tr>
 </tbody>
 </table></div><ul>
-<li><strong>Fail-closed <code>/dev/termination-log</code> evidence.</strong> Each hook container receives <code>AGENTCD_RUN_ID</code>, <code>AGENTCD_HOOK_STAGE</code>, <code>AGENTCD_ATTEMPT_ID</code>, <code>AGENTCD_OUTPUT_PATH=/dev/termination-log</code>, <code>AGENTCD_EXIT_INCONCLUSIVE=75</code>, plus service host/port and baseline metadata. Exit <code>0</code> with valid JSON <code>{&quot;status&quot;:&quot;passed&quot;,...}</code> yields <code>Passed</code>; exit <code>75</code> or <code>&quot;status&quot;:&quot;inconclusive&quot;</code> yields <code>Inconclusive</code>; malformed, oversized, secret-bearing, or mismatched (<code>runId</code>/<code>stage</code>/<code>attemptId</code>) output fails closed as <code>INVALID_HOOK_OUTPUT</code> or <code>STALE_HOOK_RESULT</code> (never treated as <code>Passed</code>).</li>
+<li><strong>Hook verdicts.</strong> Each hook container receives <code>AGENTCD_RUN_ID</code>, <code>AGENTCD_HOOK_STAGE</code>, <code>AGENTCD_ATTEMPT_ID</code>, <code>AGENTCD_OUTPUT_PATH=/dev/termination-log</code>, <code>AGENTCD_EXIT_INCONCLUSIVE=75</code>, plus service host, port and baseline metadata. With a successful Job and an observed exit code of <code>0</code>, empty output or valid <code>{&quot;status&quot;:&quot;passed&quot;}</code> means the check passed. A result of <code>{&quot;status&quot;:&quot;failed&quot;}</code> fails the check even with exit code <code>0</code>. Use exit code <code>75</code> or <code>{&quot;status&quot;:&quot;inconclusive&quot;}</code> when the check cannot reach a verdict. Malformed, oversized or secret-bearing output and mismatched <code>runId</code>, <code>stage</code> or <code>attemptId</code> cannot pass.</li>
+<li><strong>Recovery after Pod cleanup.</strong> AgentCD reuses a recorded hook verdict. If the Job completed but the script's termination status is gone before the verdict was recorded, the outcome is <code>Inconclusive</code> with code <code>INVALID_HOOK_OUTPUT</code>.</li>
 <li><strong>Anchored cutover deadline (<code>cutoverDL</code>).</strong> <code>postPromote</code> shares the cutover deadline anchored when production traffic switched, so a slow or failing <code>postPromote</code> hook never extends the exposure window of <code>review100</code>.</li>
 <li><strong>Zero-loop <code>postRollback</code>.</strong> If <code>postRollback</code> fails, times out or is inconclusive, the run enters <code>RecoveryRequired</code> rather than triggering recursive rollbacks; an authorized operator can verify live health and resolve the failed <code>postRollback</code> attempt via <code>run_control(control=resolve)</code>.</li>
 <li><strong>Step budget.</strong> For canary applications, stages plus enabled forward hooks (<code>preDeploy</code>..<code>postPromote</code>) must fit within the 32-step workflow limit (<code>10 + 3 * len(percentages) + forwardHooks &lt;= 32</code>). Each finished hook emits a <code>release.hook_completed</code> event.</li>
@@ -618,12 +619,12 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

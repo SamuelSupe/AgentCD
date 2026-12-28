@@ -406,7 +406,7 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 <tr>
 <td><code>postDeploy</code></td>
 <td>候选 Pod 与 <code>previewService</code> 就绪后、切流之前</td>
-<td>默认跳过，可设 <code>runOnBootstrap: true</code></td>
+<td>默认跳过。设置 <code>runOnBootstrap: true</code> 后，首次发布会先创建预览 Service 并核验后端就绪。</td>
 <td>仅允许 <code>block</code>（切流前触发失败处置）</td>
 </tr>
 <tr>
@@ -429,7 +429,8 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 </tr>
 </tbody>
 </table></div><ul>
-<li><strong>fail-closed <code>/dev/termination-log</code> 证据解析</strong>。控制器向钩子容器注入 <code>AGENTCD_RUN_ID</code>、<code>AGENTCD_HOOK_STAGE</code>、<code>AGENTCD_ATTEMPT_ID</code>、<code>AGENTCD_OUTPUT_PATH=/dev/termination-log</code>、<code>AGENTCD_EXIT_INCONCLUSIVE=75</code> 以及服务地址/端口和基线信息。退出码 <code>0</code> 且输出合法 JSON <code>{&quot;status&quot;:&quot;passed&quot;,...}</code> 才判定 <code>Passed</code>；退出码 <code>75</code> 或 <code>&quot;status&quot;:&quot;inconclusive&quot;</code> 判定 <code>Inconclusive</code>；输出超长、格式非法、含敏感凭据特征或 <code>runId</code>/<code>stage</code>/<code>attemptId</code> 不匹配时按 fail-closed 记为 <code>INVALID_HOOK_OUTPUT</code> 或 <code>STALE_HOOK_RESULT</code>（绝不当作通过）。</li>
+<li><strong>钩子判定</strong>。控制器向钩子容器注入 <code>AGENTCD_RUN_ID</code>、<code>AGENTCD_HOOK_STAGE</code>、<code>AGENTCD_ATTEMPT_ID</code>、<code>AGENTCD_OUTPUT_PATH=/dev/termination-log</code>、<code>AGENTCD_EXIT_INCONCLUSIVE=75</code> 以及服务地址、端口和基线信息。Job 成功且脚本退出码为 <code>0</code> 时，空输出或合法的 <code>{&quot;status&quot;:&quot;passed&quot;}</code> 表示通过。脚本即使以 <code>0</code> 退出，<code>{&quot;status&quot;:&quot;failed&quot;}</code> 仍表示失败。用退出码 <code>75</code> 或 <code>{&quot;status&quot;:&quot;inconclusive&quot;}</code> 表示无法下结论。输出超长、格式非法、包含敏感凭据特征或 <code>runId</code>、<code>stage</code>、<code>attemptId</code> 不匹配时不会通过。</li>
+<li><strong>Pod 清理后的恢复</strong>。控制器会复用已持久化的钩子判定。若 Job 已完成，但在判定写入前脚本容器的终止状态已经丢失，则记录 <code>Inconclusive</code> 和错误码 <code>INVALID_HOOK_OUTPUT</code>。</li>
 <li><strong>锚定切流截止时间（<code>cutoverDL</code>）</strong>。<code>postPromote</code> 与 <code>review100</code> 共享自正式切流完成起算的同一截止时间，耗时较长或失败的 <code>postPromote</code> 不会延长未确认流量的暴露窗口。</li>
 <li><strong>零循环 <code>postRollback</code></strong>。<code>postRollback</code> 失败、超时或结论不确定时进入 <code>RecoveryRequired</code>，绝不会触发递归回退；授权运维人员核实现场后可通过 <code>run_control(control=resolve)</code> 确认解除。</li>
 <li><strong>步骤上限</strong>。灰度发布的阶段与启用的正向钩子总数须满足 32 步上限（<code>10 + 3 * len(percentages) + forwardHooks &lt;= 32</code>）。每次钩子结束会记录 <code>release.hook_completed</code> 事件。</li>
@@ -622,12 +623,12 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

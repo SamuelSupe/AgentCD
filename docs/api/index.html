@@ -526,7 +526,8 @@ Operation lookup</a>
 <td>Persist each application's events in order, then use <code>inbox_ack</code> with its <code>target</code>, <code>cursor</code> and applicable subscription or <code>reconcileDigest</code>.</td>
 </tr>
 </tbody>
-</table></div><p>Omit <code>after</code> to resume a single target from its durable position. <code>after=start</code> or an old event ID starts a replay. Never acknowledge the tail of a replay in place of the next pending page. Filtered empty pages can still advance the cursor. Deduplicate by cluster, target and event ID. Inspect <code>reconciliation</code> for gaps. See <a href="../../docs/autonomy/">cross-session work</a>.</p>
+</table></div><p>An event with <code>summary.businessVerdict=NotEvaluated</code> has no final business verdict. Clients can read this value in completion events, including webhook and notification history. When submitting a decision without a verdict, omit <code>businessVerdict</code>.</p>
+<p>Omit <code>after</code> to resume a single target from its durable position. <code>after=start</code> or an old event ID starts a replay. Never acknowledge the tail of a replay in place of the next pending page. Filtered empty pages can still advance the cursor. Deduplicate by cluster, target and event ID. Inspect <code>reconciliation</code> for gaps. See <a href="../../docs/autonomy/">cross-session work</a>.</p>
 <h2 id="role-extensions" data-alternate="按角色扩展">Role extensions<a class="anchor" aria-label="Section link" href="#role-extensions">#</a></h2>
 <p>Use <code>agentctl mcp --roles approval,collaboration</code> or <code>AGENTCD_MCP_ROLES</code>. <code>all</code> selects all eligible roles. Use <code>identity_get(view=permissions)</code> and refresh <code>tools/list</code> when grants change. The client filters extensions and rechecks eligibility at call time. The server authorizes each target, action and resource independently of tool visibility.</p>
 <ul>
@@ -1099,12 +1100,12 @@ Wrap</button>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

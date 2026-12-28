@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.0 验收记录 · AgentCD 文档</title>
-  <meta name="description" content="2026 年 12 月 28–29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20+、Python 3.13.7。Go 单元/竞态/属性">
+  <title>AgentCD 1.1.1 验收记录 · AgentCD 文档</title>
+  <meta name="description" content="1.1.1 所含修复已通过稳定性回归。测试从 v1.1.0（cc992d5）开始，在原标签上复现了 MCP 收件箱返回 503 INVALID_RESPONSE、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../../docs/verification/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,86 +182,90 @@ EN</a>
   <path d="m9 18 6-6-6-6" />
 </svg>
  版本</div>
-        <article><h1>AgentCD 1.1.0 验收记录</h1>
-<p>2026 年 12 月 28–29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20+、Python 3.13.7。Go 单元/竞态/属性测试、接口契约、双语文档站及多架构打包均在 v1.1.0 发布树上完整通过；多集群 Kind 端到端套件基线运行于 v1.0.0 核心引擎，并可通过下方命令完整复现。</p>
+        <article><h1>AgentCD 1.1.1 验收记录</h1>
+<p>1.1.1 所含修复已通过稳定性回归。测试从 <code>v1.1.0</code>（<code>cc992d5</code>）开始，在原标签上复现了 MCP 收件箱返回 <code>503 INVALID_RESPONSE</code>、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文件重跑全部场景。</p>
 <h2 id="验收范围" data-alternate="coverage">验收范围<a class="anchor" aria-label="本节链接" href="#验收范围">#</a></h2>
+<p>2026 年 12 月 29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20、Python 3.13.7。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>检查</th>
-<th>结果</th>
-<th>已核实的行为</th>
+<th>验证结果</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Go、竞态与接口契约（v1.1.0）</td>
-<td>通过</td>
-<td>整合后的 17 文件控制面通过格式、模块完整性、vet、单元与 <code>-race</code> 测试，以及双语文档站链接/搜索/契约校验（<code>make site-check</code>）。默认 15 个工具，全部 40 个工具和 39 个 HTTP 操作</td>
+<td>Go 与接口契约</td>
+<td>模块、格式、vet、单元、属性和竞态检查通过。集成测试打乱顺序并启用竞态检测，与 Kind 测试分开执行。CLI 与 OpenAPI 核对了默认 15 个工具、全部 40 个工具和 39 个 HTTP 操作。</td>
 </tr>
 <tr>
-<td>安全、稳定性与形式化不变量（v1.1.0）</td>
-<td>通过</td>
-<td>20 项安全、稳定性与不变量修复，由确定性属性测试套件覆盖 <code>SEC-01..06</code>、<code>STAB-01..06</code> 与形式化不变量 <code>CE-4..CE-11</code>（含独立 TokenReview 客户端限流隔离、单趟计划校验及 100 倍级热路径优化）</td>
+<td>回归测试</td>
+<td>确定性测试覆盖 <code>SEC-01..06</code>、<code>STAB-01..06</code> 和 <code>CE-4..CE-11</code>。另验 Sidecar 保留、<code>externalTrafficPolicy: Local</code>、多 Service 回退、全部五个钩子阶段及共享切流截止时间。</td>
 </tr>
 <tr>
-<td>多端口与 LoadBalancer 蓝绿接管（Issue #1）</td>
-<td>通过</td>
-<td>单元、控制器与属性测试覆盖多端口 <code>ports</code> 与多 Service <code>services</code>、已有 <code>ClusterIP</code>/<code>LoadBalancer</code> 仅原地补丁选择器、Sidecar 保留、<code>externalTrafficPolicy: Local</code>（<code>requireOverlap</code>/<code>preserveNodes</code>/<code>anyNode</code>）及多 Service 逆序回退补偿</td>
+<td>通知测试</td>
+<td>覆盖精确、标签与通配符匹配，使用测试接收端核验飞书加签请求和 HTTP 200 下的业务错误。另验人工隔离后的单条重放，以及 <code>management-v3</code> 恢复对 <code>management-v2</code> 备份的兼容。</td>
 </tr>
 <tr>
-<td>发布生命周期钩子（Issue #2）</td>
-<td>通过</td>
-<td>单元、策略、执行器属性与控制器测试覆盖 <code>preDeploy</code>、<code>postDeploy</code>、<code>prePromote</code>、<code>postPromote</code>、<code>postRollback</code>、<code>JobTemplate.secretRefs</code>、fail-closed <code>/dev/termination-log</code> 解析（<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>，退出码 <code>75</code>）、锚定切流截止时间 <code>cutoverDL</code> 与零循环 <code>postRollback</code></td>
-</tr>
-<tr>
-<td>NotificationPolicy 与加签飞书投递（Issue #3）</td>
-<td>通过</td>
-<td>单元、属性、传输与恢复测试覆盖 <code>exact</code>/<code>label</code>/<code>wildcard</code> 三级路由、<code>DeliveryApplication.spec.labels</code>、加签飞书自定义机器人（含 HTTP 200 非零 <code>code</code>/<code>StatusCode</code> 失败检测）、控制面 Secret 隔离与 <code>-notification-secrets-dir</code>、SSRF IP 校验、8 目的地并行扇出、<code>notification_preview</code>/<code>notification_status</code>/<code>notification_control</code> 及向下兼容 <code>management-v2</code> 的 <code>management-v3</code> 冷备份恢复</td>
-</tr>
-<tr>
-<td>多架构发布打包（v1.1.0）</td>
-<td>通过</td>
-<td><code>make package-all</code> 构建并完成 <code>linux/arm64</code> 与 <code>linux/amd64</code> 离线包及镜像、源码、技能、双语站点、OpenAPI 与工具契约的 SHA-256 校验</td>
-</tr>
-<tr>
-<td>主流程（Kind E2E 基线）</td>
-<td>通过</td>
-<td>两个隔离集群。灰度和蓝绿分别走完 v1 → v2 → v3 → 回退 v2 → v4，核对稳定版、配置和入口。v5 业务退化与 v6 HTTP 错误均在外部核实后回退到 v4</td>
-</tr>
-<tr>
-<td>平台接入（Kind E2E 基线）</td>
-<td>通过</td>
-<td>真实 OCI 仓库、CI 登记、已有应用接管与原选择器恢复。TLS 下的 OTLP/HTTP 和 OTLP/gRPC、Collector 中断和恢复</td>
-</tr>
-<tr>
-<td>生命周期（Kind E2E 基线）</td>
-<td>通过</td>
-<td>模拟年度轮换，仓库匹配 285 个标签，按测试策略保留 12 个、归档 273 个。另验同摘要重新激活、配置保护、事件顺序、漂移审批与自动修复</td>
-</tr>
-<tr>
-<td>协作与审批（Kind E2E 基线）</td>
-<td>通过</td>
-<td>双人评审、转交后旧票失效、无缓存工作节点回退、死信重投与迁移</td>
-</tr>
-<tr>
-<td>外部副作用（Kind E2E 基线）</td>
-<td>通过</td>
-<td>迁移中断后核实回执，任务只派发一次。恢复应用时保留已生效的数据库变更</td>
-</tr>
-<tr>
-<td>节点故障（Kind E2E 基线）</td>
-<td>通过</td>
-<td>冻结主副本所在工作节点，在另一节点完成原任务。约 12.8 秒完成选主，约 49.3 秒达到连续 10 次读取成功</td>
-</tr>
-<tr>
-<td>运维与规模（Kind E2E 基线）</td>
-<td>通过</td>
-<td>进程故障、通知、管理冷备份与 etcd 恢复。4 轮共 512 个不同门禁任务，最后待处理命令、待决门禁和未投递通知均为 0</td>
+<td>站点和打包</td>
+<td>双语站点通过链接、搜索、契约检查和 14 项测试。Linux ARM64 与 AMD64 离线包、源码、技能、站点、OpenAPI 及两份工具契约共 8 项 SHA-256 校验通过。</td>
 </tr>
 </tbody>
-</table></div><p>在单独的演示集群中按<a href="../../../zh/docs/quickstart/">快速开始</a>完成 v1 首发，并以 64 次真实入口请求对模拟 v5 进行抽样。外部客户端拒绝 v5，控制器恢复 v1。最终 <code>deliveryOutcome=Restored</code>、<code>businessVerdict=Failed</code>、<code>resourceVerification=Passed</code>。使用原请求 ID 查到相同运行。</p>
+</table></div><h2 id="kind-稳定性回归" data-alternate="stability-results-in-kind">Kind 稳定性回归<a class="anchor" aria-label="本节链接" href="#kind-稳定性回归">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>场景</th>
+<th>实测结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1.1.0 → 1.1.1 滚动升级</td>
+<td>单节点双副本集群完成主备切换，Deployment UID 不变。等待中的门禁保留了原任务 ID、步骤、截止时间、revision 和 epoch。决策前后重放原请求均命中同一任务，任务仅完成一次，新版 CLI 可读取完成事件。此次未测量升级期间的连续可用性。</td>
+</tr>
+<tr>
+<td>发布与回退</td>
+<td>双集群主流程产生 70 条验收记录，另有 23 项顶层 Kind 集成测试全部通过。灰度和蓝绿均完成 v1 → v2 → v3 → 回退 v2 → v4。外部客户端通过独立 Prometheus 核实模拟的 v5 业务退化和 v6 HTTP 错误，两次均恢复到 v4。</td>
+</tr>
+<tr>
+<td>接管与连续发布</td>
+<td>使用 <code>targetPort: web</code> 的已有 LoadBalancer 和 ClusterIP 切流时均保留 UID，Service 规格只改变选择器。回退恢复原选择器，再次发布可复用闲置槽。补充测试覆盖两个各含双端口的 Service，在 14 个检查点核对了 84 个 HTTP 响应。</td>
+</tr>
+<tr>
+<td>发布钩子</td>
+<td>首发和升级时，<code>postDeploy</code> 从预览入口读到候选版本。已完成钩子的 Pod 在判定记录前被删除，恢复时返回 <code>Inconclusive</code> 和 <code>INVALID_HOOK_OUTPUT</code>，阻止切流。切流后检查失败则恢复原版，只执行一次 <code>postRollback</code>。</td>
+</tr>
+<tr>
+<td>收件箱与迁移</td>
+<td>MCP 可读取 <code>NotEvaluated</code> 完成事件。跨页确认事件后，未决的迁移仍可发现。恢复和应用回退后，SQLite 变更与回执均保留，迁移只派发一次。</td>
+</tr>
+<tr>
+<td>通知恢复</td>
+<td>补齐首次投递缺失的 Secret 后，按事件 ID 和核实过的路由指纹重放成功。另一个接收端只收到一次，未绑定路由的死信不能批量重放。</td>
+</tr>
+<tr>
+<td>平台和维护</td>
+<td>验证 OCI 同步、CI 登记、TLS 下的 OTLP/HTTP 和 OTLP/gRPC，以及 Collector 中断和恢复。保留策略在 285 个匹配的 OCI 标签中保留 12 个、归档 273 个。另验审批、自动修复漂移、转交后旧票失效及无缓存工作节点回退。</td>
+</tr>
+<tr>
+<td>进程与节点故障</td>
+<td>在 Job 执行中分别强杀、暂停和正常终止主进程，每次均沿用原 Job 完成。冻结主副本所在工作节点后，12.8 秒选出新主，47.7 秒时完成连续 10 次成功读取。原任务在节点仍冻结时完成。</td>
+</tr>
+<tr>
+<td>备份与恢复</td>
+<td>管理备份和 etcd 恢复覆盖 11 类记录。etcd 恢复保留对象 UID 和原决策截止时间，从开始恢复到完成验证耗时 32.6 秒。另一项历史恢复测试补回 3 条缺失记录，并成功重放原请求。</td>
+</tr>
+<tr>
+<td>并发与积压</td>
+<td>12 个客户端分 4 轮运行 512 个不同门禁任务。在 128 个门禁和 12 个发布等待决策时强制切主，原有决策步骤和截止时间均保留。最终核对 550 条运行记录和 1,094 条请求记录，待处理命令、待决门禁和未投递通知均为 0。</td>
+</tr>
+<tr>
+<td>重放与读取一致性</td>
+<td>重放 50 轮正式操作和 2 轮预热后，每条运行记录仍只有一步，工作负载代次未变。新版本首次巡检完成后，两个集群各用 8 个客户端对 5 个接口执行并发读取，分别采集的 1,200 和 480 个样本均与各自的完整基准响应一致。</td>
+</tr>
+</tbody>
+</table></div><p>另用模拟时钟执行 Go 集成测试，在 365 个模拟日内处理 3,650 个版本，重启控制器 15 次。</p>
 <h2 id="复现步骤" data-alternate="reproduce-the-checks">复现步骤<a class="anchor" aria-label="本节链接" href="#复现步骤">#</a></h2>
-<p>先按<a href="../../../zh/docs/quickstart/">快速开始</a>准备 Linux 工具，在源码根目录执行。安装支持 Draft 2020-12 的 Python <code>jsonschema</code>。将外部二进制路径换成实际绝对路径，<code>etcdutl</code> 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。</p>
+<p>先按<a href="../../../zh/docs/quickstart/">快速开始</a>准备 Linux 工具，安装支持 Draft 2020-12 的 Python <code>jsonschema</code>。在 <code>v1.1.1</code> 源码根目录执行，将外部二进制路径换成实际绝对路径，<code>etcdutl</code> 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。</p>
 <div class="code-block">
     <div class="code-label">bash
       <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
@@ -326,12 +330,71 @@ make e2e-platform
 make e2e-maintenance
 make e2e-autonomy
 make e2e-effects
+make e2e-hooks
 make e2e-ha
 AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
 </code></pre>
-  </div><p>脚本输出当前执行的证据目录。按实际运行获取 <code>results.jsonl</code> 与日志。原始记录可能含环境标识和执行细节，请在受控位置保管。</p>
-<h2 id="如何解读结果" data-alternate="interpreting-the-results">如何解读结果<a class="anchor" aria-label="本节链接" href="#如何解读结果">#</a></h2>
-<p>业务样本由演示服务模拟，入口和独立 Prometheus 实际运行。Agent 侧由自动化外部客户端发起查询和决策，本次未重新进行真实大模型自主发布评估。浏览器演示是本地模拟。节点切换时间和规模数据是特定环境下的一次观测，不能据此承诺生产容量或恢复时限。上线前请在目标集群验证 Gateway、私有仓库、身份、外部观测和备份恢复。</p>
+  </div><p>各套件会输出证据目录。<code>results.jsonl</code> 与日志可能含环境标识和执行细节，请在受控位置保管。</p>
+<p>补充复现重放和读取检查时，在新终端执行 <code>make demo-agent</code>，按输出提示加载 <code>env.sh</code>。在提交其他发布前执行下列命令，完成后按提示清理集群。复现第二组读取样本时，换用全新集群，将最后一条命令中的 <code>--rounds 30</code> 改为 <code>--rounds 12</code>。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>python3 <span class="hljs-built_in">test</span>/e2e/demo.py
+python3 <span class="hljs-built_in">test</span>/e2e/operation_benchmark.py <span class="hljs-attr">--rounds</span> 50
+python3 <span class="hljs-built_in">test</span>/e2e/session_size.py catalog
+python3 <span class="hljs-built_in">test</span>/e2e/session_size.py shipping
+python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span class="hljs-attr">--clients</span> 8 <span class="hljs-attr">--rounds</span> 30
+</code></pre>
+  </div><h2 id="如何解读结果" data-alternate="interpreting-the-results">如何解读结果<a class="anchor" aria-label="本节链接" href="#如何解读结果">#</a></h2>
+<p>HTTP 入口、独立 Prometheus 和本地 HTTPS 接收端实际运行，业务数据来自模拟服务，决策由自动化外部客户端提交。本轮未接入自主大模型、真实飞书或云厂商负载均衡数据面，也未进行生产环境长时间负载测试。HTTP 抽样无法证明切流瞬间零中断。上线前请在目标环境验证容量、恢复时间、Gateway、仓库、身份和外部观测。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/resilience/">
     <small><svg aria-hidden="true"
@@ -352,16 +415,16 @@ AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
  上一篇</small>
     <strong>高可用与恢复</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#验收范围">验收范围</a><a class="h2" href="#复现步骤">复现步骤</a><a class="h2" href="#如何解读结果">如何解读结果</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#验收范围">验收范围</a><a class="h2" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h2" href="#复现步骤">复现步骤</a><a class="h2" href="#如何解读结果">如何解读结果</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
