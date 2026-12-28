@@ -1,0 +1,11 @@
+{
+  "target": {
+    "namespace": "shop",
+    "app": "orders"
+  },
+  "action": {
+    "type": "scale",
+    "name": "orders",
+    "replicas": 3
+  }
+}

@@ -1,0 +1,1186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent inbox, coordination and approvals · AgentCD Docs</title>
+  <meta name="description" content="Use the inbox to resume work from another session. The current caller, target permissions and execution state determine which actions are availa">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/autonomy/">
+  <link rel="alternate" hreflang="en" href="../../docs/autonomy/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/autonomy/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" aria-current="page">Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Release guides</div>
+        <article><h1>Agent inbox, coordination and approvals</h1>
+<p>Use the inbox to resume work from another session. The current caller, target permissions and execution state determine which actions are available.</p>
+<h2 id="start-with-outstanding-work" data-alternate="从未处理的事件开始">Start with outstanding work<a class="anchor" aria-label="Section link" href="#start-with-outstanding-work">#</a></h2>
+<p>Start with <code>agent_inbox(view=actionable)</code>. It filters by subject, control, invitations, reviewer eligibility and votes. Recovery and unknown effects take precedence over interventions, transfers, gates, approvals and repairs. MCP adds <code>available</code> and <code>requiresRole</code> to pending items. Use <code>view=pending</code> for the larger set of unresolved work and <code>view=events</code> for durable consumption.</p>
+<p>Use <code>request_get(view=unresolved)</code> to locate active requests or <code>view=recent</code> for completed ones. These require target read access and work without local files. See <a href="../../docs/api/#lost-response-or-missing-local-record">lost response recovery</a>.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl identity get
+agentctl agent inbox <span class="hljs-attr">--view</span> actionable
+agentctl agent inbox <span class="hljs-attr">--view</span> pending
+agentctl request get <span class="hljs-attr">--view</span> unresolved <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--app</span> shipping
+agentctl agent inbox <span class="hljs-attr">--limit</span> 20 <span class="hljs-attr">--wait-seconds</span> 20
+agentctl app inspect shop/shipping <span class="hljs-attr">--view</span> diagnosis
+agentctl approval get shop/shipping
+agentctl rollback readiness shop/shipping
+</code></pre>
+  </div><ol>
+<li>The default event inbox uses targets with <code>read</code> and <code>subscribe</code> and requires no setup. <code>--subscription NAME</code> selects only the caller's registered subscriptions of that name with their saved filters and checkpoints.</li>
+<li>Use top-level <code>next</code> as <code>--after</code> to page targets. Default 20, maximum 100. Only the first page can long-poll for 1–30 seconds. After one pass omit <code>after</code> to start the next sweep. Concurrent writes can change later pages.</li>
+<li>Each item has <code>target</code>, <code>acknowledged</code>, <code>latestSequence</code>, <code>floor</code>, <code>events</code> and <code>cursor</code>. It scans at most 64 events and returns up to eight matches. Filtered empty pages can advance. Deduplicate by cluster, target and event ID. Preserve the checkpoint for an item with <code>error</code> and continue other targets.</li>
+<li>Read <code>app_inspect(view=diagnosis)</code> to check stable generation, executor, control epoch, pending step, deadlines, incidents, drift, recovery source and approvals. <code>delivery</code> grants backlog visibility. Busy targets can expose only a prior same-generation readiness check. A failed read, <code>Unknown</code> or an absent field cannot establish health. Inspect <code>issues</code> and refresh actions.</li>
+<li>After persisting the full page, use <code>agentctl inbox ack shop/shipping --cursor &quot;$cursor&quot;</code> per target. Include the same named subscription if applicable. Only acknowledge contiguous processed pages. Explicit <code>after</code> on a single target replays history. Omit it for a fresh normal page. Keep target cursors, pagination markers and run cursors separate.</li>
+</ol>
+<p>The first default acknowledgement creates <code>_inbox</code>. It shares the 64-subscription target limit. To retire it use <code>agentctl event unsubscribe shop/shipping --subscription _inbox</code>. Future use starts without that saved acknowledgement. Serialize consumers sharing a subject and checkpoint or use distinct names.</p>
+<h3 id="reconcile-a-retention-gap" data-alternate="跨过保留窗口">Reconcile a retention gap<a class="anchor" aria-label="Section link" href="#reconcile-a-retention-gap">#</a></h3>
+<p>An expired explicit replay returns HTTP 410 <code>EVENT_CURSOR_EXPIRED</code>. Omit <code>after</code> and read the same subscription. Review the returned <code>reconciliation</code> snapshot against live state, current releases, history and pending work. Process the current page. Retired events may be irretrievable. Acknowledge the cursor and <code>reconcileDigest</code> from that exact item only after reconciliation.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl agent inbox <span class="hljs-attr">--subscription</span> reviewer
+<span class="hljs-comment"># Use both values from the same item after reconciliation.</span>
+agentctl inbox ack shop/shipping <span class="hljs-attr">--subscription</span> reviewer \
+  <span class="hljs-attr">--cursor</span> <span class="hljs-string">&quot;<span class="hljs-variable">$cursor</span>&quot;</span> <span class="hljs-attr">--reconcile-digest</span> <span class="hljs-string">&quot;<span class="hljs-variable">$reconcile_digest</span>&quot;</span>
+</code></pre>
+  </div><h2 id="webhook-failure-and-recovery" data-alternate="webhook-失败与恢复">Webhook failure and recovery<a class="anchor" aria-label="Section link" href="#webhook-failure-and-recovery">#</a></h2>
+<p>Enable <a href="../../docs/maintenance/#webhook-delivery">the receiver</a> with <code>AGENTCD_EVENT_WEBHOOK=1</code>. In <code>destination.json</code> set <code>maxAttempts</code> (default 6, range 1–32) and <code>maxPendingSeconds</code> (default 600, range 5–86,400). Isolation preserves the original event, route, attempt count, latest error and timestamps and allows later events through. Redelivery can arrive out of order.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl webhook status shop/shipping <span class="hljs-attr">--limit</span> 30
+agentctl webhook control shop/shipping <span class="hljs-attr">-f</span> change.json
+agentctl webhook status shop/shipping
+</code></pre>
+  </div><p>Both status and changes require <code>read</code> and <code>delivery</code>. Inspect <code>pending</code>, <code>oldestSeconds</code>, <code>head</code>, <code>delivery</code>, <code>deadCount</code>, <code>items</code> and the current <code>route</code>. Follow <code>--after &quot;$next&quot;</code> up to 100 records a page. Supply an auditable <code>reason</code>. CLI accepts a positional target. MCP and HTTP use a nested <code>target</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Mode</th>
+<th>Fields</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>isolate</code></td>
+<td><code>eventId</code> from <code>head.id</code></td>
+<td>Isolate the confirmed blocking event. Refresh if it changed.</td>
+</tr>
+<tr>
+<td><code>replay</code></td>
+<td>Both route fields equal the current <code>route</code>. Optional <code>eventId</code></td>
+<td>Retry one or all dead letters for a recovered receiver.</td>
+</tr>
+<tr>
+<td><code>migrate</code></td>
+<td><code>fromRoute</code> from the original <code>hook</code>, a different current <code>toRoute</code> and no event ID</td>
+<td>After an administrator changes the receiver and restarts, move matching queued events and dead letters within the captured range.</td>
+</tr>
+</tbody>
+</table></div><p>To replay one item, verify that <code>items[].event.hook</code> matches the current route. Set the variables from fresh status.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--arg</span> <span class="hljs-built_in">id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$event_id</span>&quot;</span> <span class="hljs-attr">--arg</span> route <span class="hljs-string">&quot;<span class="hljs-variable">$route</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{mode:&quot;replay&quot;,eventId:$id,fromRoute:$route,toRoute:$route,
+    reason:&quot;Receiver recovered. Verified durable deduplication.&quot;}&#x27;</span> &gt; change.json
+agentctl webhook control shop/shipping <span class="hljs-attr">-f</span> change.json
+</code></pre>
+  </div><p><code>Applied</code> confirms recording. Check the audit run and the subsequent <code>migration</code>, <code>replay.done</code>, <code>delivered</code>, <code>failed</code>, <code>lastError</code> and backlog. Live delivery alternates with bulk replay. Failed retries stay in the dead log. A receiver may have persisted a request before losing the response. Deduplicate by <code>Idempotency-Key</code>. Migration resets only a matching head's retry budget. Replay cannot change the allowlist or advance pull subscriptions. Correct configuration in the Secret.</p>
+<p>Dead letters are paged in groups of 64 and retained until successful retry. Monitor <a href="../../docs/observability/">delivery metrics</a>. Leader changes, timeouts and isolation can duplicate in-flight messages. Use <code>lane=incident</code> on both <code>webhook_status</code> and <code>webhook_control</code> for the separate worker, cursor, retries and dead letters reserved for incidents. The default is <code>standard</code>.</p>
+<h2 id="verify-rollback-readiness" data-alternate="验证可回退性">Verify rollback readiness<a class="anchor" aria-label="Section link" href="#verify-rollback-readiness">#</a></h2>
+<p>For images pinned as <code>registry/repository@sha256:&lt;64 lowercase hex digits&gt;</code>, configure the application artifact policy.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">artifactPolicy:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">enforce</span>
+    <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">300</span>
+</code></pre>
+  </div><ul>
+<li>By default check on demand. <code>monitor</code> adds periodic checks and notifications. <code>enforce</code> also verifies plans and submissions, blocking a new managed release on failure. Adoption and repair check their own required images and live constraints. Emergency restoration remains possible.</li>
+<li>Checks run every 5–86,400 seconds, default 300, for active idle applications with a stable release. See <code>app_inspect(view=live).lastReadiness</code> and <code>application.rollback_changed</code>. Configure patrol separately.</li>
+<li>Enable <a href="../../docs/onboarding/#administrator-setup">the registry</a>. Reuse a matching polling source or merge this verification-only source into <code>sources.json</code>. Each target can have several repositories, one of which may poll.</li>
+</ul>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;sources&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span>
+    <span class="hljs-punctuation">{</span>
+      <span class="hljs-attr">&quot;target&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;namespace&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;shop&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;app&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;shipping&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;repository&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;registry.example.com/shop/shipping&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;verifyOnly&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-literal"><span class="hljs-keyword">true</span></span>
+    <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">]</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl rollback readiness shop/shipping <span class="hljs-attr">--release-version</span> v3
+agentctl release plan shop/shipping <span class="hljs-attr">--release-version</span> v3
+</code></pre>
+  </div><p>Inspect <code>checks</code> for <code>candidate</code>, <code>stable</code> and <code>rollback</code>. Omit the version to check current state alone. The controller verifies manifests by digest including child manifests, and checks config and layer availability with HEAD. Limits include one index level, 128 descriptors and 1,024 distinct blobs per image. Versioned ConfigMaps must match UID, ownership, immutability and content. <code>CreateFromPlan</code> marks a creatable candidate config. Submission checks must still be valid after live and approval verification, within 30 seconds. Refresh after <code>ARTIFACT_CHECK_STALE</code> or catalog changes.</p>
+<p><code>ready</code> summarizes the required artifacts and snapshots. <code>rollbackReady</code> answers whether the stable version has a usable historical rollback. A first release can satisfy only the former. Trace the actual promotion and predecessor, never catalog order. Recheck after restoration. Resolve <code>TARGET_BUSY</code> or <code>RECOVERY_REQUIRED</code> first. Exercise a cold worker since future connectivity, credentials, scheduling and pulls remain external conditions.</p>
+<h2 id="change-approval-and-business-gates" data-alternate="变更审批与业务门禁">Change approval and business gates<a class="anchor" aria-label="Section link" href="#change-approval-and-business-gates">#</a></h2>
+<p>Configure <code>DeliveryApplication.spec</code>. Daily UTC windows include the start and exclude the end, including across midnight. Specify both different endpoints. <code>dual</code> requires a window. Other modes default to all day. Proposal validity begins after live verification, default 900 seconds, range 30–86,400. Refresh expired proposals.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">dual</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">900</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;22:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;02:00&quot;</span>
+</code></pre>
+  </div><div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Mode</th>
+<th>Managed release, adoption or repair</th>
+<th>Per running gate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default or <code>autonomous</code></td>
+<td>Normal preview, reason, grants and window</td>
+<td>Executor evaluates the evidence</td>
+</tr>
+<tr>
+<td><code>evidence</code></td>
+<td>Also require reason and references</td>
+<td>Executor supplies gate-specific external evidence</td>
+</tr>
+<tr>
+<td><code>independent</code></td>
+<td>Evidence and one other identity's approval</td>
+<td>One independent affirmative vote</td>
+</tr>
+<tr>
+<td><code>dual</code></td>
+<td>Evidence and two other identities' approvals</td>
+<td>Two distinct independent votes</td>
+</tr>
+</tbody>
+</table></div><h3 id="assign-permissions" data-alternate="分配权限">Assign permissions<a class="anchor" aria-label="Section link" href="#assign-permissions">#</a></h3>
+<p>Merge the following rules into <code>ReleasePolicy.spec.rules</code>. Give each reviewer a separate audience-bound token. Reviewers can read proposals, runs and events and vote without deployment rights.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-bullet">-</span> <span class="hljs-attr">subjects:</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-string">system:serviceaccount:shop:reviewer-a</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-string">system:serviceaccount:shop:reviewer-b</span>
+  <span class="hljs-attr">namespaces:</span> [<span class="hljs-string">shop</span>]
+  <span class="hljs-attr">apps:</span> [<span class="hljs-string">shipping</span>]
+  <span class="hljs-attr">actions:</span> [<span class="hljs-string">read</span>, <span class="hljs-string">subscribe</span>, <span class="hljs-string">approve</span>]
+</code></pre>
+  </div><p>The initiator needs <code>read</code>, <code>propose</code> and all original operation rights. Separately grant <code>subscribe</code>, <code>delivery</code> or <code>coordinate</code> where needed. Verify distinct identities and inspect <code>app_inspect(view=permissions)</code>, <code>approval_get</code> and <code>run_context</code>.</p>
+<h3 id="from-preview-to-execution" data-alternate="从预览到执行">From preview to execution<a class="anchor" aria-label="Section link" href="#from-preview-to-execution">#</a></h3>
+<ol>
+<li>Review <code>release_plan</code>, <code>app_adopt(mode=preview)</code> or <code>app_repair(mode=preview)</code>. Save the allowed <code>previewDigest</code>. Prepare up to eight durable references of 256 bytes each, at most 1,024 serialized bytes total, and a reason of at most 512 bytes. Exclude sensitive data.</li>
+<li>For independent approval use <code>approval_request</code> with <code>mode=release</code>, <code>adopt</code> or <code>repair</code>. Supply <code>releaseVersion</code> only for the first two. One pending or approved proposal is allowed per application. Check status, required votes, window and digest with <code>approval_get</code>.</li>
+<li>Independent identities use <code>approval_review</code> with <code>approvalDigest</code>, <code>reason</code> and <code>mode=approve</code> or <code>reject</code>. One vote per identity. Any rejection ends the proposal. Only the initiator can <code>withdraw</code> a pending or approved proposal.</li>
+<li>Within the window, the initiator submits the original operation with the exact preview and <code>proposal.approvalDigest</code>. The server verifies target, identity, operation, version, live preview, authorization version and validity. <code>Consumed</code> links to <code>consumedBy</code>. Recover by original ID and content. Reassess rejection, withdrawal, expiry or drift.</li>
+</ol>
+<p>The initiator creates a proposal with the reviewed preview and external evidence.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--arg</span> d <span class="hljs-string">&quot;<span class="hljs-variable">$preview</span>&quot;</span> <span class="hljs-attr">--arg</span> evidence <span class="hljs-string">&quot;<span class="hljs-variable">$evidence</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{mode:&quot;release&quot;,releaseVersion:&quot;v3&quot;,previewDigest:$d,
+    reason:&quot;Deploy the verified v3 artifact&quot;,evidenceRefs:[$evidence]}&#x27;</span> &gt; proposal.json
+agentctl approval request shop/shipping <span class="hljs-attr">-f</span> proposal.json
+agentctl approval get shop/shipping
+</code></pre>
+  </div><p>Each independent reviewer checks the proposal under their own identity.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl approval get shop/shipping
+jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--arg</span> d <span class="hljs-string">&quot;<span class="hljs-variable">$approval</span>&quot;</span> <span class="hljs-attr">--arg</span> r <span class="hljs-string">&quot;<span class="hljs-variable">$review_reason</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{mode:&quot;approve&quot;,approvalDigest:$d,reason:$r}&#x27;</span> &gt; vote.json
+agentctl approval review shop/shipping <span class="hljs-attr">-f</span> vote.json
+</code></pre>
+  </div><p>After approval the original initiator submits the change.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--arg</span> d <span class="hljs-string">&quot;<span class="hljs-variable">$preview</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{target:{namespace:&quot;shop&quot;,app:&quot;shipping&quot;},releaseVersion:&quot;v3&quot;,previewDigest:$d}&#x27;</span> &gt; release.json
+agentctl release submit <span class="hljs-attr">-f</span> release.json <span class="hljs-attr">--approval-digest</span> <span class="hljs-string">&quot;<span class="hljs-variable">$approval</span>&quot;</span>
+</code></pre>
+  </div><h3 id="review-a-live-gate" data-alternate="复核当前门禁">Review a live gate<a class="anchor" aria-label="Section link" href="#review-a-live-gate">#</a></h3>
+<p>On <code>release.waiting_decision</code> inspect <code>reviews[]</code>, configured traffic, candidate, readiness and deadline. Reviewers must be independent of the initiator and current controller. Verify business data externally. Build <code>gate-vote.json</code> from the offered <code>baseRevision</code>, <code>controlEpoch</code>, <code>stepId</code>, <code>iteration</code> and gate-specific <code>approvalDigest</code>. Add <code>mode</code> (<code>approve</code> or <code>reject</code>), a reason and the reviewer's own <code>evidenceRefs</code>.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
+agentctl run review <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-f</span> gate-vote.json
+</code></pre>
+  </div><p>Vote validity begins at the first review and is bounded by the original deadline. A holder or epoch change requires a fresh digest and votes. After quorum the controller of the run must still submit <code>run_decide</code> with <code>decision=continue</code>, a reason and external references. Only an explicit <code>businessVerdict=Passed</code> declares success. Reviews and renewals never extend the gate deadline.</p>
+<h2 id="claim-and-transfer" data-alternate="认领与交接">Claim and transfer<a class="anchor" aria-label="Section link" href="#claim-and-transfer">#</a></h2>
+<p>Use <code>run_coordinate</code> at safe stops such as a managed decision, a pause or a delegated run without pending effects. In delegated mode the current holder claims first. For executing work use <a href="../../docs/workflows/">takeover</a>. Repair runs cannot be reassigned.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
+jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--argjson</span> rev <span class="hljs-string">&quot;<span class="hljs-variable">$revision</span>&quot;</span> <span class="hljs-attr">--argjson</span> epoch <span class="hljs-string">&quot;<span class="hljs-variable">$epoch</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{baseRevision:$rev,controlEpoch:$epoch,mode:&quot;claim&quot;,
+    leaseSeconds:120,reason:&quot;Investigate current release evidence&quot;}&#x27;</span> &gt; assignment.json
+agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-f</span> assignment.json
+</code></pre>
+  </div><p>Send current <code>baseRevision</code>, <code>controlEpoch</code> and a reason. Refresh after each change. Claiming or accepting requires <code>read</code>, <code>coordinate</code>, <code>control</code>, <code>takeover</code> and remaining plan rights. Automatic mode also requires <code>decide</code> and managed releases require <code>release</code>. Independent approvers cannot become executors of the same change.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Mode</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>claim</code>, <code>renew</code></td>
+<td>Default 300 seconds, range 5–3,600. Existing delegation limits still apply.</td>
+</tr>
+<tr>
+<td><code>offer</code></td>
+<td>Name the complete <code>assignee</code> identity. Eligibility is checked. The current holder retains control.</td>
+</tr>
+<tr>
+<td><code>accept</code></td>
+<td>The invited identity accepts after inspecting context. An optional lease applies after reauthorization.</td>
+</tr>
+<tr>
+<td><code>withdraw</code></td>
+<td>The holder revokes an unaccepted invitation.</td>
+</tr>
+<tr>
+<td><code>release</code></td>
+<td>Relinquish the claim. Use <code>run_control</code> for handback to managed execution.</td>
+</tr>
+</tbody>
+</table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
+<h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
+<p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Operations and control</strong></a><a href="../../docs/api/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>API reference</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#start-with-outstanding-work">Start with outstanding work</a><a class="h3" href="#reconcile-a-retention-gap">Reconcile a retention gap</a><a class="h2" href="#webhook-failure-and-recovery">Webhook failure and recovery</a><a class="h2" href="#verify-rollback-readiness">Verify rollback readiness</a><a class="h2" href="#change-approval-and-business-gates">Change approval and business gates</a><a class="h3" href="#assign-permissions">Assign permissions</a><a class="h3" href="#from-preview-to-execution">From preview to execution</a><a class="h3" href="#review-a-live-gate">Review a live gate</a><a class="h2" href="#claim-and-transfer">Claim and transfer</a><a class="h2" href="#emergency-recovery">Emergency recovery</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

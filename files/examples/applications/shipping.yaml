@@ -1,0 +1,72 @@
+# Disposable Kind fixture. All order metrics and error scenarios are simulated.
+apiVersion: agentcd.io/v1alpha1
+kind: DeliveryApplication
+metadata:
+  name: shop.shipping
+  namespace: agentcd
+spec:
+  target: {namespace: shop, app: shipping}
+  strategy: blueGreen
+  slots:
+    - {deployment: shipping-blue, track: blue}
+    - {deployment: shipping-green, track: green}
+  service: shipping
+  previewService: shipping-preview
+  container: app
+  port: 8080
+  minReady: 2
+  drainSeconds: 3
+  risk:
+    onBreach: rollback
+    decisionTimeoutSeconds: 300
+    maxStepPercent: 100
+    maxReplicas: 4
+    maxScaleDelta: 1
+    maxChangedResources: 5
+  versions:
+    - version: v1
+      image: agentcd-orders:v1
+      replicas: 2
+      configMap: shipping-v1
+      config:
+        APP_CONFIG: shipping-v1
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v2
+      image: agentcd-orders:v2
+      replicas: 2
+      configMap: shipping-v2
+      config:
+        APP_CONFIG: shipping-v2
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v3
+      image: agentcd-orders:v3
+      replicas: 2
+      configMap: shipping-v3
+      config:
+        APP_CONFIG: shipping-v3
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v4
+      image: agentcd-orders:v4
+      replicas: 2
+      configMap: shipping-v4
+      config:
+        APP_CONFIG: shipping-v4
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: shop-shipping
+  namespace: agentcd
+spec:
+  rules:
+  - subjects: ["system:serviceaccount:shop:orders-agent"]
+    namespaces: [shop]
+    apps: [shipping]
+    actions: [read, subscribe, manage, release, submit, operation, decide, control, pause, resume, takeover, handback, renew, cancel, cancelActive, resolve, rollback, rollbackCreated, deploy, image, scale, ready, observe, endpoints, drain, configure, config, service, decision]
+    resources:
+      Deployment: [shipping-blue, shipping-green]
+      Service: [shipping, shipping-preview]
+      ConfigMap: [shipping-v1, shipping-v2, shipping-v3, shipping-v4]
+    images: [agentcd-orders:v1, agentcd-orders:v2, agentcd-orders:v3, agentcd-orders:v4]
+    maxReplicas: 4

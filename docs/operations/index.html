@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Installation and operations · AgentCD Docs</title>
+  <meta name="description" content="Use a fresh installation for 1.0.0. Match the controller, CRDs, RBAC and client versions. In-place migration from prerelease state is unsupporte">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/operations/">
+  <link rel="alternate" hreflang="en" href="../../docs/operations/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/operations/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" aria-current="page">Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Getting started</div>
+        <article><h1>Installation and operations</h1>
+<p>Use a fresh installation for 1.0.0. Match the controller, CRDs, RBAC and client versions. In-place migration from prerelease state is unsupported.</p>
+<h2 id="choose-a-distribution" data-alternate="使用哪份交付物">Choose a distribution<a class="anchor" aria-label="Section link" href="#choose-a-distribution">#</a></h2>
+<ul>
+<li>For a local cluster, use the source tree on Linux. <code>make demo</code> prepares a standalone orders service. <code>make demo-agent</code> starts with empty <code>shop/catalog</code> and <code>shop/shipping</code> applications. <code>make e2e</code> creates and deletes two isolated clusters. These use dedicated kubeconfigs. See <a href="../../docs/quickstart/">quickstart</a>.</li>
+<li>Each <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Linux bundle</a> includes <code>bin/agentcd</code>, <code>bin/agentctl</code>, a controller image, <code>THIRD_PARTY_NOTICES.txt</code>, manifests, examples, docs, both English skills and <code>openapi.json</code>, <code>tools.json</code> and <code>tools-all.json</code>. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.</li>
+<li>The skills archive contains <code>agentcd-cli</code> and <code>agentcd-mcp</code> with <code>SKILL.md</code> and <code>agents/openai.yaml</code>. Install the desired directory intact. The skills require the CLI or a connected MCP server.</li>
+<li>Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.</li>
+</ul>
+<h2 id="verify-and-load" data-alternate="校验和加载">Verify and load<a class="anchor" aria-label="Section link" href="#verify-and-load">#</a></h2>
+<p><code>make package-all</code> builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in <code>dist/</code>. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run <code>sha256sum -c agentcd-1.0.0-SHA256SUMS</code>. For a single archive, get its <code>.sha256</code> file from a trusted channel. The checksum detects corruption.</p>
+<p>This example uses Linux ARM64. Substitute <code>amd64</code> for AMD64. Verify the inner contents after extraction. <code>images/image.txt</code> specifies the image tag in the bundle.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>bundle=agentcd-1.0.0-linux-arm64
+<span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz.sha256&quot;</span>
+tar <span class="hljs-attr">-xzf</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz&quot;</span>
+<span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>&quot;</span>
+<span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> SHA256SUMS <span class="hljs-attr">--quiet</span>
+<span class="hljs-built_in">export</span> PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PWD</span>/bin:<span class="hljs-variable">$PATH</span>&quot;</span>
+agentctl version
+gzip <span class="hljs-attr">-dc</span> images/agentcd.tar.gz | docker load
+<span class="hljs-built_in">export</span> AGENTCD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat images/image.txt)</span>&quot;</span>
+</code></pre>
+  </div><p>Make the image available to the target nodes. For existing Kind clusters use <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code> with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. <code>make image</code> defaults to <code>agentcd:1.0.0</code>. The manifest uses <code>IfNotPresent</code>.</p>
+<h2 id="install-into-an-existing-cluster" data-alternate="安装到已有集群">Install into an existing cluster<a class="anchor" aria-label="Section link" href="#install-into-an-existing-cluster">#</a></h2>
+<p>Verify the kubectl context. The installer needs CRD, RBAC, namespace, workload and TLS Secret access plus read access to management Leases, Pods and EndpointSlices. Assign a distinct stable <code>AGENTCD_CLUSTER_ID</code> per cluster. By default the ClusterIP Service is <code>agentcd.agentcd.svc:443</code>. Certificate SANs must cover <code>agentcd.agentcd.svc</code> and the actual DNS name or IP used by clients. Substitute real certificate paths.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>kubectl config current-context
+<span class="hljs-built_in">export</span> AGENTCD_CLUSTER_ID=shop-staging
+<span class="hljs-built_in">export</span> AGENTCD_TLS_CERT=/etc/agentcd/tls.crt
+<span class="hljs-built_in">export</span> AGENTCD_TLS_KEY=/etc/agentcd/tls.key
+bash deploy/install.sh
+kubectl <span class="hljs-attr">-n</span> agentcd get deployment,service,pod
+kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowruns,resourcebindings
+</code></pre>
+  </div><p>The installer waits for <a href="../../files/deploy/crds.yaml">nine CRDs</a>, applies <a href="../../files/deploy/rbac.yaml">RBAC</a> and installs <a href="../../files/deploy/server.yaml">two replicas and a disruption budget</a>. Omit both TLS variables when <code>agentcd/agentcd-tls</code> already exists. The replicas share a leaf certificate. Schedule downtime for <a href="../../docs/resilience/#certificate-rotation">rotation</a>. The demo generates a seven-day self-signed certificate for isolated use.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AGENTCD_IMAGE</code></td>
+<td>Required</td>
+<td>A controller image the nodes can access</td>
+</tr>
+<tr>
+<td><code>AGENTCD_CLUSTER_ID</code></td>
+<td>Required</td>
+<td>Stable identity in client records and identity responses</td>
+</tr>
+<tr>
+<td><code>AGENTCD_RETENTION</code></td>
+<td><code>720h</code></td>
+<td>Request deduplication window. Integer followed by h, m or s</td>
+</tr>
+<tr>
+<td><code>AGENTCD_MAINTENANCE_INTERVAL</code></td>
+<td><code>1h</code></td>
+<td>History and artifact cleanup interval, minimum 5 seconds</td>
+</tr>
+<tr>
+<td><code>AGENTCD_EVENT_WEBHOOK</code></td>
+<td><code>0</code></td>
+<td>Set to <code>1</code> for <code>agentcd-event-webhook</code> and <code>destination.json</code>. Specify a target allowlist. See <a href="../../docs/autonomy/#webhook-failure-and-recovery">delivery recovery</a></td>
+</tr>
+<tr>
+<td><code>AGENTCD_JOB_TTL</code></td>
+<td><code>86400</code></td>
+<td>Seconds to retain finished template Jobs. Zero disables TTL</td>
+</tr>
+<tr>
+<td><code>AGENTCD_REGISTRY</code></td>
+<td><code>0</code></td>
+<td>Set to <code>1</code> for <code>agentcd-registry</code> and <code>sources.json</code>. A <code>verifyOnly</code> source skips tag polling</td>
+</tr>
+<tr>
+<td><code>agentcd-otel</code>, <code>agentcd-otel-tls</code></td>
+<td>Optional</td>
+<td>Standard <code>OTEL_*</code> variables and certificates under <code>/otel-tls</code></td>
+</tr>
+<tr>
+<td><code>-audience</code></td>
+<td><code>agentcd</code></td>
+<td>TokenReview audience</td>
+</tr>
+<tr>
+<td><code>-poll</code></td>
+<td><code>500ms</code></td>
+<td>Active reconciliation interval, minimum 50 ms</td>
+</tr>
+<tr>
+<td><code>-namespace</code></td>
+<td><code>agentcd</code></td>
+<td>Management namespace. Adjust manifests and bindings together</td>
+</tr>
+</tbody>
+</table></div><h3 id="platform-telemetry-and-registries" data-alternate="平台遥测和仓库来源">Platform telemetry and registries<a class="anchor" aria-label="Section link" href="#platform-telemetry-and-registries">#</a></h3>
+<p>Configure the <a href="../../docs/observability/">OTLP exporter</a> and <a href="../../docs/onboarding/">registry sources</a> independently. Secrets load on startup. Roll the controller after a change, then recheck the Lease and receivers. Preserve enabled OTLP, <a href="../../docs/maintenance/#webhook-delivery">event Webhook</a> and registry options when reinstalling. Ordinary events and incidents share a destination and have separate delivery lanes.</p>
+<h2 id="authorize-one-application" data-alternate="为一个应用授权">Authorize one application<a class="anchor" aria-label="Section link" href="#authorize-one-application">#</a></h2>
+<p>Installing AgentCD alone grants no application access. Configure three layers per workload namespace. See the <a href="../../files/examples/shop/access.yaml">orders policy</a>.</p>
+<ol>
+<li>Bind <code>agentcd-application</code> in the workload namespace to the management namespace's <code>agentcd</code> ServiceAccount. It can operate supported objects, read status, Pods and endpoints and delete created objects for rollback. Narrow it where possible. It cannot read Secret data. Versioned configuration cleanup requires a separate <code>agentcd-config-retention</code> binding. See <a href="../../docs/maintenance/#configuration-and-bindings">cleanup conditions</a>.</li>
+<li>Issue a distinct ServiceAccount to the external agent. Match its TokenReview username, namespace, application, actions, resource names, images, Ingress hosts and replica limits in a management <code>ReleasePolicy</code>. Unmatched requests are denied. Inspect overlapping grants. The role excludes workload logs and diagnostic events.</li>
+<li>Use separate Job identities. Register names, purposes, digest-pinned images, interpreters, scripts and service accounts under <code>jobs</code> in the granting rule. Agents select an allowed name.</li>
+</ol>
+<p>The complete orders example also needs images, an application Secret and an ingress controller. <code>make demo</code> prepares these. Applying only <code>access.yaml</code> lets you verify identity and policy.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>kubectl apply <span class="hljs-attr">-f</span> examples/shop/access.yaml
+<span class="hljs-built_in">umask</span> 077
+<span class="hljs-built_in">mkdir</span> <span class="hljs-attr">-p</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/.agentcd&quot;</span>
+<span class="hljs-built_in">export</span> AGENTCD_TOKEN_FILE=<span class="hljs-string">&quot;<span class="hljs-variable">$HOME</span>/.agentcd/shop.token&quot;</span>
+kubectl <span class="hljs-attr">-n</span> shop create token orders-agent <span class="hljs-attr">--audience</span>=agentcd <span class="hljs-attr">--duration</span>=2h &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_TOKEN_FILE</span>&quot;</span>
+<span class="hljs-built_in">export</span> AGENTCD_CA=/etc/agentcd/ca.crt
+<span class="hljs-built_in">export</span> AGENTCD_SERVER=https://agentcd.agentcd.svc
+agentctl identity get
+agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--app</span> orders
+</code></pre>
+  </div><p>The example address needs cluster DNS. From outside the cluster, run <code>kubectl -n agentcd port-forward service/agentcd 8443:443</code> separately. Use <code>https://localhost:8443</code> if the certificate covers localhost. Trust the correct CA. Mount rotating audience-bound tokens or refresh the token file through an authorized issuer. The CLI rereads it on each request.</p>
+<h3 id="grant-cluster-access-to-a-template" data-alternate="为模板配置集群访问">Grant cluster access to a template<a class="anchor" aria-label="Section link" href="#grant-cluster-access-to-a-template">#</a></h3>
+<p>Ordinary templates omit the token. Direct access needs <code>direct: true</code>, an exact <code>boundTarget</code>, a dedicated account and minimal RBAC. The <a href="../../files/examples/shop/direct-access.yaml">example binding</a> grants only <code>get</code> for Deployment <code>shop/orders</code>. Administrators register the <a href="../../files/examples/shop/direct-check.sh">check</a>. Direct actions and migrations need external receipts.</p>
+<p>Templates, parameters, configuration, IDs and evidence references can appear in custom resources. Keep credentials in Secrets and out of these fields, logs and task output. See <a href="../../docs/workflows/#registered-job-templates">Job templates</a>.</p>
+<h2 id="failover-and-maintenance" data-alternate="主备切换和维护">Failover and maintenance<a class="anchor" aria-label="Section link" href="#failover-and-maintenance">#</a></h2>
+<ul>
+<li>Two replicas use <code>RollingUpdate</code>. For configuration changes with the same state format, keep the cluster ID, namespace and enabled installation flags.</li>
+<li><code>/healthz</code> checks the process. <code>/readyz</code> also checks standby access to the leader. <code>/leaderz</code> succeeds only on a recovered leader. Check <code>kubectl -n agentcd get deployment,pod,lease</code> and <code>agentctl identity get</code>. Recover lost responses by original ID. Control leases and protection deadlines keep running.</li>
+<li>Use <code>agentcd backup</code>, <code>verify-backup</code> and <code>restore</code> for <a href="../../docs/resilience/#cold-management-backup">cold backups</a> in the same cluster. Protect workload resources, keys, RBAC and external effects separately.</li>
+<li>Request retention checks run on startup and hourly. A cutoff is persisted before deletion. Active and unresolved work retains its requests. Monitor <code>retention status</code>, Kubernetes storage and <a href="../../docs/observability/">OTLP metrics</a>. The <a href="../../docs/maintenance/#retention-policy">retention policy</a> handles history, plan revisions, delivered incidents and eligible bindings. Versioned ConfigMaps are retained by default.</li>
+</ul>
+<h3 id="production-checks" data-alternate="生产应用检查">Production checks<a class="anchor" aria-label="Section link" href="#production-checks">#</a></h3>
+<ul>
+<li>Configure <a href="../../docs/autonomy/">artifact protection and independent identities</a>. Start with <code>monitor</code>. Before <code>enforce</code>, pin stable and rollback images by digest, verify registry access and retain versioned config.</li>
+<li>Monitor <code>events.webhook.dead</code> and <code>events.webhook.oldest</code>. Check <code>agentctl webhook status NAMESPACE/APP</code> and repeat with <code>--lane incident</code>. Dead letters remain until successful redelivery. Alert on backlog and storage. Deduplicate at the receiver by original ID.</li>
+<li>Change windows, approvals and claims never extend gate deadlines. Preauthorize the on-call subject for takeover, resource actions and rollback. Exercise recovery on an uncached worker.</li>
+</ul>
+<h3 id="enable-progressive-delivery" data-alternate="启用渐进式发布">Enable progressive delivery<a class="anchor" aria-label="Section link" href="#enable-progressive-delivery">#</a></h3>
+<p>Register a <code>DeliveryApplication</code> and <code>ReleasePolicy</code>. Blue-green uses primary and preview Services. Percentage canaries also require Gateway API v1, a programmable Gateway and a compatible controller. Restrict HTTPRoutes, Services, Gateways, hosts, weights and sources. Choose <a href="../../docs/applications/">initial release</a> or <a href="../../docs/onboarding/">adoption</a>.</p>
+<p>Inspect <code>agentctl app inspect NAMESPACE/APP</code> and <code>agentctl release plan NAMESPACE/APP --release-version VERSION</code>. Give the external agent its own <a href="../../docs/progressive-delivery/">observation tools</a> with minimal read access. Keep observability query credentials out of the controller. Allow egress for Kubernetes, replica forwarding and enabled OCI, Webhook and OTLP destinations.</p>
+<h2 id="circuit-alerts-and-response" data-alternate="熔断告警和处置">Circuit alerts and response<a class="anchor" aria-label="Section link" href="#circuit-alerts-and-response">#</a></h2>
+<p>Before selecting <code>rollback</code> for <code>onDecisionTimeout</code> or <code>onBreach</code>, grant recovery permissions. For <code>pause</code>, arrange authorized on-call coverage. Keep clocks synchronized. Allow time for coordination, verification of outstanding writes, draining and recovery.</p>
+<p>The controller persists <code>release.incident</code> and a <code>release.circuit_opened</code> event. <code>IncidentNotification.status.event</code> tracks a separate Kubernetes Warning receipt. Check the incident lane for open circuits, recovery locks and failed recovery. Notification failures do not delay protection.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotifications
+kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotification <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-o</span> jsonpath=<span class="hljs-string">&#x27;{.status}&#x27;</span>
+kubectl <span class="hljs-attr">-n</span> agentcd get events <span class="hljs-attr">--field-selector</span> reason=ReleaseCircuitOpened <span class="hljs-attr">--watch</span>
+agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> | jq <span class="hljs-string">&#x27;{finished,runState,blockingOperations,issues,release,actions}&#x27;</span>
+agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">--cursor</span> <span class="hljs-string">&quot;<span class="hljs-variable">$cursor</span>&quot;</span> <span class="hljs-attr">--until</span> action <span class="hljs-attr">--wait-seconds</span> 20
+agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incident
+</code></pre>
+  </div><p>Use the run from the event and the cursor from <code>run_context</code> or <code>run_watch</code>. Webhook status requires <code>delivery</code> on the target. See <a href="../../docs/resilience/#circuit-notifications">circuit notifications</a>.</p>
+<h2 id="troubleshooting" data-alternate="常见处理路径">Troubleshooting<a class="anchor" aria-label="Section link" href="#troubleshooting">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Symptom</th>
+<th>First check</th>
+<th>Response</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lost receipt</td>
+<td><code>agentctl request get --view unresolved</code>, <code>--view recent</code> or <code>agentctl request local</code></td>
+<td>Look up the ID. Retry only the same ID and body.</td>
+</tr>
+<tr>
+<td><code>DECISION_TIMEOUT</code></td>
+<td>Protection, incident and recovery state</td>
+<td>Check automatic restoration or take over a paused run with authorization.</td>
+</tr>
+<tr>
+<td>External observations unavailable</td>
+<td>Source, actual version and deadline</td>
+<td>Recover external visibility or roll back. Readiness alone cannot justify an advance.</td>
+</tr>
+<tr>
+<td>401 or 403</td>
+<td>Token, audience, policy and RoleBinding</td>
+<td>Review agent and execution identities separately.</td>
+</tr>
+<tr>
+<td>Persistent <code>Draining</code></td>
+<td>Blockers, Job UID, Pods, cancellation and stop status</td>
+<td>Wait for termination or <a href="../../docs/workflows/#resolve-outstanding-operations">verify the effect</a> as an authorized successor.</td>
+</tr>
+<tr>
+<td><code>RESOURCE_DRIFT</code> or <code>UID_CHANGED</code></td>
+<td><code>agentctl target get</code>, live objects, recorded changes</td>
+<td>Identify external writes or a replacement before intervening.</td>
+</tr>
+<tr>
+<td><code>OWNERSHIP_CONFLICT</code></td>
+<td><code>kubectl -n agentcd get resourcebindings</code> and both targets</td>
+<td>Verify quiescence, identity and a migration plan first.</td>
+</tr>
+<tr>
+<td>Missing logs</td>
+<td>Job, Pods and log rotation</td>
+<td>Check retained structured results and external records. Never replay an unknown effect as a failure.</td>
+</tr>
+<tr>
+<td>Rollback failed</td>
+<td><code>run.rollback.cursor</code> and failed <code>undoOf</code></td>
+<td>Resolve conflicts and permissions. Resume the latest run with a fresh recovery intent.</td>
+</tr>
+</tbody>
+</table></div><p>Use <code>kubectl -n agentcd logs deploy/agentcd --tail=100</code> for service logs. Resolve active runs and standalone Jobs before scaling down. Accepted Jobs and Deployments can outlive the controller. Preserve CRDs during normal maintenance. Remove a disposable demo only with its printed, cluster-specific cleanup command.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/quickstart/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Quickstart</strong></a><a href="../../docs/onboarding/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Artifacts and adoption</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-a-distribution">Choose a distribution</a><a class="h2" href="#verify-and-load">Verify and load</a><a class="h2" href="#install-into-an-existing-cluster">Install into an existing cluster</a><a class="h3" href="#platform-telemetry-and-registries">Platform telemetry and registries</a><a class="h2" href="#authorize-one-application">Authorize one application</a><a class="h3" href="#grant-cluster-access-to-a-template">Grant cluster access to a template</a><a class="h2" href="#failover-and-maintenance">Failover and maintenance</a><a class="h3" href="#production-checks">Production checks</a><a class="h3" href="#enable-progressive-delivery">Enable progressive delivery</a><a class="h2" href="#circuit-alerts-and-response">Circuit alerts and response</a><a class="h2" href="#troubleshooting">Troubleshooting</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

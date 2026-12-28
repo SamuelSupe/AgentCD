@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture and execution boundaries · AgentCD Docs</title>
+  <meta name="description" content="Run one Go control plane per cluster with two replicas by default. Administrators define applications, risks and Job templates. The external age">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/architecture/">
+  <link rel="alternate" hreflang="en" href="../../docs/architecture/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/architecture/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" aria-current="page">Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Reference</div>
+        <article><h1>Architecture and execution boundaries</h1>
+<p>Run one Go control plane per cluster with two replicas by default. Administrators define applications, risks and Job templates. The external agent selects a version, queries its own platform and decides when to advance or recover. AgentCD executes and verifies Kubernetes changes. If the agent disconnects at a gate, the current traffic configuration stays in effect until intervention or the configured timeout response.</p>
+<div class="code-block">
+    <div class="code-label">text
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>Observability platform  ← queries and reports →  External AI agent
+                                                   │
+                                     MCP stdio / CLI / HTTPS
+                                                   │
+                                    TokenReview and target grants
+                                                   │
+                                   Lease leader ← standby forwarding
+                                                   │
+                  Applications → plans → releases / standalone operations
+                                                   │
+                                 Conditional ReleaseTarget updates
+                     ┌───────────────┬─────────────┴──────┬──────────────┐
+               Plans and runs    Kubernetes executor    Event log    OTLP export
+                                  Resources and Jobs    Inbox and HTTPS
+</code></pre>
+  </div><h2 id="follow-a-request-through-the-code" data-alternate="从请求追踪到执行">Follow a request through the code<a class="anchor" aria-label="Section link" href="#follow-a-request-through-the-code">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Behavior</th>
+<th>Source</th>
+<th>Invariant</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Inputs</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/contract/operations.go">operations.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/cmd/agentctl/arguments.go">arguments.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/transport/query.go">query.go</a></td>
+<td>Use the same field definitions for query parameters and OpenAPI. Path variables cannot be duplicated in the query.</td>
+</tr>
+<tr>
+<td>Submission and replay</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/requests.go">requests.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/admission.go">admission.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/apply.go">apply.go</a></td>
+<td>Authorize at admission and execution. Recover recorded receipts before repeating work.</td>
+</tr>
+<tr>
+<td>Control and gates</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/control.go">control.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/gate_review.go">gate_review.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/handoff.go">handoff.go</a></td>
+<td>Verify resume position and remaining permissions before handback and after in-flight work settles.</td>
+</tr>
+<tr>
+<td>Dispatch and recovery</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/reconcile.go">reconcile.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/work_item.go">work_item.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/workflow/restore.go">restore.go</a></td>
+<td>Persist intent before dispatch. Resume with the recorded revision and rollback cursor.</td>
+</tr>
+<tr>
+<td>Resource verification</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/managed_fields.go">managed_fields.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/patrol.go">patrol.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/repair.go">repair.go</a></td>
+<td>Patrol and delivery compare the same managed fields. Refresh identity and differences before repair.</td>
+</tr>
+<tr>
+<td>Jobs</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/job.go">job.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/effects.go">effects.go</a></td>
+<td>Follow the same Job after ambiguous creation. Verify Job and Pod termination even after cancellation.</td>
+</tr>
+<tr>
+<td>Events</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/event_delivery.go">event_delivery.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/dead_letters.go">dead_letters.go</a></td>
+<td>After delivery re-read the cursor and route. Separate live and replay receipts.</td>
+</tr>
+<tr>
+<td>Queries</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/pagination.go">pagination.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/options.go">options.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/actions.go">actions.go</a></td>
+<td>Page only readable items. Reauthorize every suggested action when used.</td>
+</tr>
+</tbody>
+</table></div><p>See <a href="../../docs/verification/">verification</a> for release, rollback and failover exercises.</p>
+<h2 id="nine-custom-resources" data-alternate="九类自定义资源">Nine custom resources<a class="anchor" aria-label="Section link" href="#nine-custom-resources">#</a></h2>
+<p>The <a href="../../files/deploy/crds.yaml">CRDs</a> use <code>agentcd.io/v1alpha1</code>. Product release numbers and Kubernetes API group versions are separate. Management state lives in the controller namespace.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Kind</th>
+<th>Responsibility</th>
+<th>Consistency rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DeliveryApplication</code></td>
+<td>Target, slots, services, versions, sources, thresholds, patrol and approval policy</td>
+<td>Administrator-owned <code>namespace.app</code> declaration. The controller reads it.</td>
+</tr>
+<tr>
+<td><code>ReleaseTarget</code></td>
+<td>Mode, stable and previous versions, history head, recovery lock, active run, epoch, pending receipts, catalog, proposals, inspection, archive references and cursors</td>
+<td>One conditional status update commits a target transition.</td>
+</tr>
+<tr>
+<td><code>ResourceBinding</code></td>
+<td>Resource kind, name, owning application and current or retired UID</td>
+<td>Namespace, kind and name identify a resource independently of the application.</td>
+</tr>
+<tr>
+<td><code>WorkflowRun</code></td>
+<td>Historical steps, manual operations, before and after values, handoff and recovery cursor</td>
+<td>The current snapshot on the target is authoritative. Synchronize history before replacing it.</td>
+</tr>
+<tr>
+<td><code>WorkflowRevision</code></td>
+<td>Plan, author, run and revision</td>
+<td>Immutable content-based identity. Only a target reference activates a revision.</td>
+</tr>
+<tr>
+<td><code>ChangeRequest</code></td>
+<td>Subject, timestamped request ID, canonical command, digest, expiry and result</td>
+<td>One admitted command per subject and ID. Retention is separate from run history.</td>
+</tr>
+<tr>
+<td><code>IncidentNotification</code></td>
+<td>Kubernetes Warning receipt, errors and next retry</td>
+<td>Same name as the run. HTTPS delivery uses the event log.</td>
+</tr>
+<tr>
+<td><code>DeliveryArchive</code></td>
+<td>Artifact identities, event pages, dead-letter pages and run summaries</td>
+<td>Immutable pages become visible through target references. Verify summaries before removing originals.</td>
+</tr>
+<tr>
+<td><code>ReleasePolicy</code></td>
+<td>Allowed identities, targets, actions and argument constraints</td>
+<td>Each action must fit a complete administrator-defined rule.</td>
+</tr>
+</tbody>
+</table></div><h2 id="events-retention-and-patrol" data-alternate="应用事件归档与巡检">Events, retention and patrol<a class="anchor" aria-label="Section link" href="#events-retention-and-patrol">#</a></h2>
+<p>The target commits state and event sequence together. The controller writes an immutable page for every 64 entries before publishing its reference. The next leader resumes from committed sequence and delivery progress. Subscription and artifact changes use separate audit runs, preserving the release head, gate and epoch. Webhook delivery keeps independent standard and incident lanes. Consumption checkpoints are separate from live work.</p>
+<p>Retention preserves stable and rollback sources, outstanding commands, unresolved effects and other active references. The <a href="../../docs/maintenance/">maintenance guide</a> details archive lifetimes, optional config cleanup, drift detection and per-caller repair previews. Background patrol checks the stable baseline only when the application is idle.</p>
+<h2 id="authority-and-rollback-readiness" data-alternate="交付授权和回退可用性">Authority and rollback readiness<a class="anchor" aria-label="Section link" href="#authority-and-rollback-readiness">#</a></h2>
+<p>A policy may require evidence, independent approval or dual review. A ticket binds the initiating subject, action and exact preview. Gate votes bind the current execution position and control epoch. A transfer can invalidate earlier reviews. UTC windows and leases are checked when used. Neither postpones a running protection deadline.</p>
+<p>Artifact readiness follows actual stable and recovery sources. Verify registry data by digest, versioned configuration and the stored predecessor snapshot. A protected forward deployment can be denied while emergency rollback remains available under separate checks. See <a href="../../docs/autonomy/">approvals and recovery</a>.</p>
+<h2 id="artifact-intake-adoption-and-telemetry" data-alternate="制品接管和遥测">Artifact intake, adoption and telemetry<a class="anchor" aria-label="Section link" href="#artifact-intake-adoption-and-telemetry">#</a></h2>
+<p>Static declarations, administrator-bound registry polling and explicit CI registration populate a version catalog. Intake never schedules a release implicitly. Adoption records verified UIDs, templates and the existing Service selector without switching traffic. After interruption, complete only bindings for the original identities. See <a href="../../docs/onboarding/">adoption</a>.</p>
+<p>Platform telemetry flows outward to an <a href="../../docs/observability/">OTLP Collector</a>. Declaration, request and execution records remain authoritative if it is offline. Business measurements and evidence storage belong to the external agent and its platform.</p>
+<h2 id="promotion" data-alternate="版本转正">Promotion<a class="anchor" aria-label="Section link" href="#promotion">#</a></h2>
+<p>The planner distinguishes first release, blue-green and canary. Each requires an explicit 100% decision. Canary adds intermediate decisions after the Gateway accepts each configured weight. Before promotion the controller normalizes the public entry point as needed, checks backends and route, waits the fixed drain interval and verifies final resource identity and ownership.</p>
+<p>One conditional target update commits the stable pointer, generation, history result and <code>Promoted</code> outcome. Recovery similarly verifies before recording <code>Restored</code>. An external rejection and successful resource recovery can coexist. Patrol never treats Kubernetes health as business performance.</p>
+<h2 id="leader-and-standby" data-alternate="协调器主备切换">Leader and standby<a class="anchor" aria-label="Section link" href="#leader-and-standby">#</a></h2>
+<p>A Kubernetes Lease elects a single writer. The standby forwards to the active leader and checks the serving path for readiness. A term change stops stale workers. The next leader reconciles persisted commands, ambiguous operations, protections and retention before serving as ready. An old request may already have reached Kubernetes. Conditional writes and effect verification remain necessary across the Lease boundary. See <a href="../../docs/resilience/#failover">failover</a>.</p>
+<h2 id="submission-and-restart" data-alternate="提交和重启">Submission and restart<a class="anchor" aria-label="Section link" href="#submission-and-restart">#</a></h2>
+<ol>
+<li>TokenReview verifies the audience and supplies the username. Cluster storage isolates records. The subject and business ID determine request identity. Check existing receipts and read rights before new-request timing, arguments and grants.</li>
+<li>Persist the request and prepare an immutable plan revision. Reconciliation or restart can complete pending commands. Existing runs require revision and control checks.</li>
+<li>Commit the target with enough information to project run and request receipts. Clear that pending record only after both projections are confirmed. Reconciliation repairs interrupted projections even for idle targets and runs waiting for decisions.</li>
+<li>Prepare the write and before-state. Recheck policy after preparation and verify mode, holder, epoch and lease at dispatch. Persist step, iteration, attempt, revision, authorization version, operation ID and dispatch marker first. Operations on independent resources can run concurrently. Conflicting resource access is serialized.</li>
+<li>On missing results, inspect the original operation. Native changes use the <code>agentcd.io/operation</code> marker, UID and managed fields. Jobs use deterministic names, UIDs, markers, template digests and execution identities. Unproven effects enter <code>Unknown</code>. Raw logs stay outside custom resources.</li>
+</ol>
+<p><code>appliedRevision</code> identifies the current plan. <code>baseRevision</code> binds a command to it. <code>controlEpoch</code> rejects stale holders, <code>resourceVersion</code> guards Kubernetes updates and <code>requestId</code> deduplicates the same intent. Replay retrieves current facts without reclaiming control.</p>
+<p>Dispatched writes can succeed after process exit. An unchanged-looking resource cannot prove a request was never sent. Reobserve read-only work. Follow the original Job and Pods instead of substituting a new template. Verify unresolved operations at startup and periodically while the same evidence still applies.</p>
+<h2 id="delivery-checkpoints" data-alternate="交付检查点">Delivery checkpoints<a class="anchor" aria-label="Section link" href="#delivery-checkpoints">#</a></h2>
+<p>Commit the stable pointer and recovery lock, record possible external effects and freeze the final delivery outcome together. Run, history and receipt projections derive from the same committed state. Projection retries do not republish an event. <code>pending</code> derives from live run, approval and inspection state. <code>actionable</code> additionally filters for the caller. An event acknowledgement never advances a gate.</p>
+<h2 id="scheduling-and-read-consistency" data-alternate="调度与读取一致性">Scheduling and read consistency<a class="anchor" aria-label="Section link" href="#scheduling-and-read-consistency">#</a></h2>
+<p>Commands, operation completions, recovery probes and risk checks wake the target. Multiple wakeups can coalesce. Periodic scans cover active targets and outstanding requests. For idle decision waits the scheduler tracks target identity, resource version and next deadline. Incomplete metadata pages require authoritative reads.</p>
+<p>Application discovery filters authorized declarations before reading the page. Only a complete inventory can prove absence. History validates the chain and reports gaps explicitly. Read traffic shares the Kubernetes request budget with reconciliation. Large polling loads are constrained to preserve background progress.</p>
+<p>A single query can reuse ordered policy data. New commands, preparation and later dispatch recheck grants. Long polls may reuse an immutable run-to-target mapping but refresh the target and authority on wakeup. Receipt cleanup alone cannot advance a run cursor.</p>
+<h2 id="control-and-progress" data-alternate="控制权与任务进度">Control and progress<a class="anchor" aria-label="Section link" href="#control-and-progress">#</a></h2>
+<p>Phase and control mode are independent. <code>WaitingDecision</code> can remain <code>Managed</code>. A paused run can reflect operator intent, an uncertain result, a conflict or external control. The gate deadline remains independent of the delegation lease.</p>
+<div class="code-block">
+    <div class="code-label">text
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>Managed ── takeover ──→ Draining ── settled ───→ Delegated
+Managed ←── verified ── Draining ←── handback ── Delegated
+                            │
+                   failed checks or expiry
+                            ↓
+                        Suspended
+</code></pre>
+  </div><p>While draining, settle old operations and validate authority and dependencies before completing handoff. A manual action can start a new run or join a delegated one. Its identity includes subject and request so different agents can use the same request suffix safely. Direct Kubernetes clients bypass the internal scheduler. Recheck live state at handback and rollback.</p>
+<h2 id="native-writes-and-recovery-evidence" data-alternate="原生变更与恢复证据">Native writes and recovery evidence<a class="anchor" aria-label="Section link" href="#native-writes-and-recovery-evidence">#</a></h2>
+<ul>
+<li>Reserve only the written resource. Referenced read dependencies remain independent. Verify a temporary claim before binding the resulting UID.</li>
+<li>Compare and restore managed fields. Preserve unrelated metadata. Use a fresh resource version and stop on competing managed writes.</li>
+<li>Deleting a created object needs extra permission and the complete creation response's spec digest. A later read cannot reconstruct that proof after a lost response.</li>
+<li>Historical <code>release_rollback</code> creates an independent run preserving the source and plan. Save progress per operation. Resume only unfinished recovery after correcting conflicts.</li>
+<li>A 780 KiB state budget reserves space for in-flight results, inverse operations, remaining rollback work and readiness checks before dispatch. <code>STATE_LIMIT</code> stops an oversized change. Each run retains the latest 128 control events.</li>
+</ul>
+<h2 id="preview-evidence-and-resumption" data-alternate="预览证据与续办">Preview, evidence and resumption<a class="anchor" aria-label="Section link" href="#preview-evidence-and-resumption">#</a></h2>
+<p><code>release_plan</code> models changes to managed fields in execution order. <code>release_submit</code> confirms the selected version and digest. Business references stay opaque. An optional <code>externalTaskId</code> follows the run, subsequent requests, events and history. The authenticated subject and request ID remain the idempotency boundary.</p>
+<p>Committed operation and control changes receive increasing sequence numbers. Waiters subscribe before rereading and recheck authorization on notification, timeout or periodic wakeup. Recover with <a href="../../docs/api/">run context and request history</a>.</p>
+<h2 id="executor-contract" data-alternate="执行器边界">Executor contract<a class="anchor" aria-label="Section link" href="#executor-contract">#</a></h2>
+<p>Kubernetes is the shipped executor. Extensions must preserve the following guarantees.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Method</th>
+<th>Contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Preview</code></td>
+<td>Optional, read-only. Missing support returns <code>PREVIEW_UNSUPPORTED</code>.</td>
+</tr>
+<tr>
+<td><code>Prepare</code></td>
+<td>Identify write scope, snapshot, claims and recoverable identity without mutating the workload.</td>
+</tr>
+<tr>
+<td><code>Execute</code></td>
+<td>Dispatch once or verify an existing action. Recovery observes possible writes. Report identity and cancellation through <code>Checkpoint</code>.</td>
+</tr>
+<tr>
+<td><code>Observe</code></td>
+<td>Return live facts scoped by target and ownership.</td>
+</tr>
+<tr>
+<td><code>VerifyGate</code>, <code>CheckStable</code></td>
+<td>Recheck original readiness and current route before advance, and target state before promotion or restoration.</td>
+</tr>
+<tr>
+<td><code>Stopped</code></td>
+<td>Verify termination of independently running entities before releasing control.</td>
+</tr>
+<tr>
+<td><code>Verify</code></td>
+<td>Check the latest managed values and object identity at handback or explicit resolution.</td>
+</tr>
+</tbody>
+</table></div><p>One leader per cluster serializes short state transitions and delegates effects to workers. Standbys provide redundancy. Cross-cluster scheduling, persistent log storage and database compensation remain external. The installed Gateway controller enforces traffic weights.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/api/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>API reference</strong></a><a href="../../docs/maintenance/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Events and drift checks</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#follow-a-request-through-the-code">Follow a request through the code</a><a class="h2" href="#nine-custom-resources">Nine custom resources</a><a class="h2" href="#events-retention-and-patrol">Events, retention and patrol</a><a class="h2" href="#authority-and-rollback-readiness">Authority and rollback readiness</a><a class="h2" href="#artifact-intake-adoption-and-telemetry">Artifact intake, adoption and telemetry</a><a class="h2" href="#promotion">Promotion</a><a class="h2" href="#leader-and-standby">Leader and standby</a><a class="h2" href="#submission-and-restart">Submission and restart</a><a class="h2" href="#delivery-checkpoints">Delivery checkpoints</a><a class="h2" href="#scheduling-and-read-consistency">Scheduling and read consistency</a><a class="h2" href="#control-and-progress">Control and progress</a><a class="h2" href="#native-writes-and-recovery-evidence">Native writes and recovery evidence</a><a class="h2" href="#preview-evidence-and-resumption">Preview, evidence and resumption</a><a class="h2" href="#executor-contract">Executor contract</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

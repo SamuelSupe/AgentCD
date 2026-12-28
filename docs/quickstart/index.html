@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your first release · AgentCD Docs</title>
+  <meta name="description" content="Try the interactive demo without a cluster, or follow this guide to deploy shop/catalog on a disposable Kind cluster. The service returns simula">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/quickstart/">
+  <link rel="alternate" hreflang="en" href="../../docs/quickstart/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/quickstart/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" aria-current="page">Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Getting started</div>
+        <article><h1>Your first release</h1>
+<p>Try the <a href="https://samuelsupe.github.io/AgentCD/#demo">interactive demo</a> without a cluster, or follow this guide to deploy <code>shop/catalog</code> on a disposable Kind cluster. The service returns simulated orders and configuration data so you can practice a gate decision.</p>
+<h2 id="prepare-the-environment" data-alternate="准备环境">Prepare the environment<a class="anchor" aria-label="Section link" href="#prepare-the-environment">#</a></h2>
+<p>Use Linux with Git, Go 1.27.5 or later, GNU Make, Bash, Docker, Kind, kubectl, OpenSSL, curl, jq and Python 3.9+. On macOS you can enter an OrbStack Ubuntu machine with <code>orb -m ubuntu</code>. Initial setup downloads Go modules, Gateway API manifests and container images. For an existing cluster, see <a href="../../docs/operations/">installation</a>.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>git <span class="hljs-built_in">clone</span> <span class="hljs-attr">--branch</span> v1.0.0 <span class="hljs-attr">--depth</span> 1 https://github.com/SamuelSupe/AgentCD.git
+<span class="hljs-built_in">cd</span> AgentCD
+make demo-agent
+</code></pre>
+  </div><p>In the same Linux shell, run the printed <code>source .../env.sh</code> command and save the cluster-specific cleanup command. The file sets a scoped identity, service URL and private request directory. Source it again to refresh the demo token in a new shell. Keep this identity in the disposable environment.</p>
+<h2 id="discover-and-preview" data-alternate="发现应用并预览">Discover and preview<a class="anchor" aria-label="Section link" href="#discover-and-preview">#</a></h2>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-built_in">umask</span> 077
+work=$(<span class="hljs-built_in">mktemp</span> <span class="hljs-attr">-d</span>)
+app=shop/catalog
+agentctl identity get
+agentctl app list
+agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable">$app</span>&quot;</span>
+agentctl artifact list <span class="hljs-string">&quot;<span class="hljs-variable">$app</span>&quot;</span>
+agentctl release plan <span class="hljs-string">&quot;<span class="hljs-variable">$app</span>&quot;</span> <span class="hljs-attr">--release-version</span> v1 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan.json&quot;</span>
+jq <span class="hljs-string">&#x27;{allowed,findings,impacts,release,previewDigest}&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan.json&quot;</span>
+</code></pre>
+  </div><p><code>shop/catalog</code> uses 25%, 50% and 100% canary stages. <code>shop/shipping</code> uses blue-green delivery. An empty application starts with a single 100% gate. Expect a <code>MUTABLE_IMAGE</code> warning for local demo tags. Pin production images by digest. Check changes, risk, recovery permissions and the stable baseline. The preview leaves the cluster unchanged.</p>
+<h2 id="submit-and-wait" data-alternate="提交与等待">Submit and wait<a class="anchor" aria-label="Section link" href="#submit-and-wait">#</a></h2>
+<p>Only after reviewing the first v1 deployment to an empty target, submit the same preview.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/release.json&quot;</span> &amp;&amp;
+  agentctl release submit <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/release.json&quot;</span> <span class="hljs-attr">--external-task-id</span> demo/catalog/1 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/receipt.json&quot;</span> &amp;&amp;
+  run=$(jq <span class="hljs-attr">-er</span> .runId <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/receipt.json&quot;</span>) &amp;&amp;
+  agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">--until</span> action <span class="hljs-attr">--wait-seconds</span> 30 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/context.json&quot;</span>
+jq <span class="hljs-string">&#x27;{runId,stage,configuredTrafficPercent,stageReadyAt,decisionDeadline,actions}&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/context.json&quot;</span>
+</code></pre>
+  </div><p>Keep <code>requestId</code> and <code>runId</code> from <code>receipt.json</code>. For a missing receipt <a href="../../docs/api/#lost-response-or-missing-local-record">recover the original request</a>. Repeat just the query on a timeout. Wait for <code>stageReadyAt</code>, <code>review100</code> and an available <code>run_decide</code> action before sampling. The example has a 300-second decision deadline. Traffic can already reach the candidate.</p>
+<h2 id="verify-externally-and-decide" data-alternate="从外部核对并决策">Verify externally and decide<a class="anchor" aria-label="Section link" href="#verify-externally-and-decide">#</a></h2>
+<p>Run the following probe from your own shell against the disposable demo only. It checks one simulated response, saves that sample and refers to it by digest. In production, use an independent platform to evaluate volume, errors, latency and business goals and retain the report there.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>curl <span class="hljs-attr">-fsS</span> <span class="hljs-attr">--retry</span> 3 <span class="hljs-attr">-H</span> <span class="hljs-string">&#x27;Host: catalog.test&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">${AGENTCD_DEMO_URL%/orders}</span>/catalog&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/sample.json&quot;</span> &amp;&amp;
+jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;.simulated and .version==&quot;v1&quot; and .config==&quot;catalog-v1&quot;
+       and .orderAcceptance &gt;= 0.99&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/sample.json&quot;</span> &amp;&amp;
+ref=<span class="hljs-string">&quot;demo/sha256/<span class="hljs-subst">$(sha256sum <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/sample.json&quot;</span> | cut -d<span class="hljs-string">&quot; &quot;</span> -f1)</span>&quot;</span> &amp;&amp;
+reason=<span class="hljs-string">&quot;Demo v1 returned catalog-v1 and met the synthetic acceptance target&quot;</span>
+</code></pre>
+  </div><p>Continue only if the check returned <code>true</code> and the evidence is still valid. The example refreshes context and compares the original gate and arguments before submitting. Stop and reassess if they changed. For rejection see the <a href="../../docs/progressive-delivery/#reject-and-roll-back">rollback example</a>.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/current.json&quot;</span> &amp;&amp;
+jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> seen <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/context.json&quot;</span> <span class="hljs-attr">--arg</span> reason <span class="hljs-string">&quot;<span class="hljs-variable">$reason</span>&quot;</span> <span class="hljs-attr">--arg</span> ref <span class="hljs-string">&quot;<span class="hljs-variable">$ref</span>&quot;</span> <span class="hljs-string">&#x27;
+  def gate: {cluster,target,runId,appliedRevision,controlEpoch,stage,stageReadyAt,decisionDeadline};
+  select(.stageReadyAt and (gate == ($seen[0] | gate))) |
+  .actions[] | select(.tool==&quot;run_decide&quot; and (.choices | index(&quot;continue&quot;))) |
+  select(.arguments as $a | any($seen[0].actions[]; .arguments == $a)) |
+  .arguments + {decision:&quot;continue&quot;,businessVerdict:&quot;Passed&quot;,reason:$reason,evidenceRefs:[$ref]}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/current.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/decision.json&quot;</span> &amp;&amp;
+  agentctl run decide <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/decision.json&quot;</span>
+</code></pre>
+  </div><h2 id="confirm-the-outcome" data-alternate="确认结果">Confirm the outcome<a class="anchor" aria-label="Section link" href="#confirm-the-outcome">#</a></h2>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">--until</span> finished <span class="hljs-attr">--wait-seconds</span> 30 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/final.json&quot;</span>
+jq <span class="hljs-string">&#x27;{finished,timedOut,outcome}&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/final.json&quot;</span>
+agentctl release <span class="hljs-built_in">history</span> <span class="hljs-string">&quot;<span class="hljs-variable">$app</span>&quot;</span>
+agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable">$app</span>&quot;</span> <span class="hljs-attr">--view</span> live
+</code></pre>
+  </div><p>If <code>timedOut=true</code>, repeat the wait. Expect <code>finished=true</code>, <code>deliveryOutcome=Promoted</code> and <code>stableVersion=v1</code>. <code>resourceVerification</code> reports the Kubernetes checks. <code>businessVerdict</code> records your external assertion. Continue with <a href="../../docs/applications/">successive releases and rollback</a> or <a href="../../docs/autonomy/">cross-session work</a>.</p>
+<h2 id="connect-an-agent-and-clean-up" data-alternate="连接-agent-并清理">Connect an agent and clean up<a class="anchor" aria-label="Section link" href="#connect-an-agent-and-clean-up">#</a></h2>
+<div class="code-block">
+    <div class="code-label">bash
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl skill list
+agentctl skill get cli
+agentctl skill get mcp
+agentctl schema run_decide
+</code></pre>
+  </div><p>Configure your host to start <code>agentctl mcp</code> over stdio. See <a href="../../docs/api/#mcp-integration">MCP integration</a>. When finished, run the complete <code>kind delete cluster</code> command printed during setup. Verify the name and dedicated kubeconfig. The cluster persists until you remove it. Handle local evidence and demo files under your own retention policy.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Overview</strong></a><a href="../../docs/operations/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Installation and operations</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#prepare-the-environment">Prepare the environment</a><a class="h2" href="#discover-and-preview">Discover and preview</a><a class="h2" href="#submit-and-wait">Submit and wait</a><a class="h2" href="#verify-externally-and-decide">Verify externally and decide</a><a class="h2" href="#confirm-the-outcome">Confirm the outcome</a><a class="h2" href="#connect-an-agent-and-clean-up">Connect an agent and clean up</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

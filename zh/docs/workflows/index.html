@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>发布执行与控制权 · AgentCD 文档</title>
+  <meta name="description" content="release_plan 从已登记的应用、版本、策略和现场生成完整计划。release_submit 确认同一份预览。计划内部保留步骤依赖、独立分支并发、资源互斥、受限重试和门禁。已派发的操作具有稳定的操作 ID。调用方可以查看步骤，不能上">
+  <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/workflows/">
+  <link rel="alternate" hreflang="en" href="../../../docs/workflows/">
+  <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../../assets/base.css">
+  <link rel="stylesheet" href="../../../assets/docs.css">
+  
+  <script src="../../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="主导航">
+        <a data-page="home" href="../../../zh/" >首页</a><a data-page="demo" href="../../../zh/#demo" >发布演示</a><a data-page="docs" href="../../../zh/docs/" aria-current="page">文档</a><a data-page="api" href="../../../zh/docs/api/" >API 参考</a><a data-page="reports" href="../../../zh/docs/verification/" >验收</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="搜索文档" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>搜索文档</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../../docs/workflows/" hreflang="en" lang="en" title="English"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+EN</a>
+        <button class="theme icon-btn" aria-label="切换为深色模式"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="主菜单" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ 文档导航</button>
+      <button aria-controls="toc" aria-expanded="false">本页目录 <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" aria-current="page">独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ 发布指南</div>
+        <article><h1>发布执行与控制权</h1>
+<h2 id="两种操作范围" data-alternate="two-operation-scopes">两种操作范围<a class="anchor" aria-label="本节链接" href="#两种操作范围">#</a></h2>
+<p><code>release_plan</code> 从已登记的应用、版本、策略和现场生成完整计划。<code>release_submit</code> 确认同一份预览。计划内部保留步骤依赖、独立分支并发、资源互斥、受限重试和门禁。已派发的操作具有稳定的操作 ID。调用方可以查看步骤，不能上传通用流程、修改执行中的计划或跳过步骤。若需要改版，先安全结束或恢复现有任务，再获取新预览。</p>
+<p><code>operation_submit</code> 每次只接受一个结构化 <code>action</code>。独立操作有自己的请求 ID 和结果。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>范围</th>
+<th>调用参数</th>
+<th>执行约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>应用空闲</td>
+<td><code>target</code>、<code>action</code></td>
+<td>建立单独任务，目标有在途任务时返回 <code>TARGET_BUSY</code></td>
+</tr>
+<tr>
+<td>已接管的任务</td>
+<td><code>runId</code>、<code>baseRevision</code>、<code>controlEpoch</code>、<code>action</code></td>
+<td>追加一条人工操作记录，要等到 <code>Delegated</code> 且持有有效租约</td>
+</tr>
+<tr>
+<td>托管应用</td>
+<td>同上，按是否接管二选一</td>
+<td>可按授权观察、核验。只有 <code>active</code> 应用可以运行已登记的任务模板。工作负载写入、流量切换走托管发布</td>
+</tr>
+</tbody>
+</table></div><p>完整动作结构见 <code>agentctl schema operation_submit</code>。未托管目标可以按策略执行<a href="../../../files/examples/shop/scale.json">扩缩容示例</a>。已有托管发布的 Agent 可在接管后提交只读检查。用当前 <code>run_context.actions</code> 中的参数替换示例 ID 和代次。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;runId&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;run-example&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;baseRevision&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;controlEpoch&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">2</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;action&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;endpoints&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;catalog&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;minReady&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><h2 id="已登记的任务模板" data-alternate="registered-job-templates">已登记的任务模板<a class="anchor" aria-label="本节链接" href="#已登记的任务模板">#</a></h2>
+<p>模板由管理员写入 <code>ReleasePolicy.spec.rules[].jobs</code>，同一条规则需要限定 <code>subjects</code>、<code>namespaces</code>、<code>apps</code> 并授权 <code>operation</code>、<code>job</code> 等所需动作。以下内容摘自<a href="../../../files/examples/shop/access.yaml">订单策略</a>。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">jobs:</span>
+<span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">smoke-v1</span>
+  <span class="hljs-attr">purpose:</span> <span class="hljs-string">check</span>
+  <span class="hljs-attr">image:</span> <span class="hljs-string">docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662</span>
+  <span class="hljs-attr">serviceAccount:</span> <span class="hljs-string">orders-script</span>
+  <span class="hljs-attr">interpreter:</span> <span class="hljs-string">/bin/sh</span>
+  <span class="hljs-attr">script:</span> <span class="hljs-string">echo</span> <span class="hljs-string">fixed-ok</span>
+</code></pre>
+  </div><p>Agent 只能选择获准模板名。<code>agentctl operation submit -f examples/shop/job-fixed.json</code> 使用的请求如下。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;target&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;namespace&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;shop&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;app&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;orders&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;action&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;job&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;template&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;smoke-v1&quot;</span><span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><ul>
+<li>模板用途为 <code>check</code> 或 <code>migration</code>。镜像固定到 SHA-256 摘要，脚本、解释器、服务账户和结果核实规则由管理员指定。请求不能替换其中任何一项。</li>
+<li>应用暂停或归档后，模板 Job 请求返回 <code>APP_INACTIVE</code>。受理时固定模板摘要，调度前复核当前授权及摘要。变更后的模板不会替换已受理的任务。已发出的任务按原 Job 身份、终态和 Pod 停止情况核实。</li>
+<li>常规 Job 不挂载服务账户令牌。需要直接访问集群时，管理员须配置 <code>direct: true</code>、精确的 <code>boundTarget</code> 和最小 RBAC。示例<a href="../../../files/examples/shop/direct-access.yaml">独立账户</a>只允许读取指定 Deployment。令牌权限由 Kubernetes RBAC 决定。</li>
+<li>迁移、直接访问和配置了 <code>requireEvidence</code> 的任务需要额外结果证据。用操作 ID 核实业务系统中的效果，保留可审计的外部引用。不可仅凭退出码重跑迁移。</li>
+</ul>
+<h3 id="声明外部副作用" data-alternate="declare-external-effects">声明外部副作用<a class="anchor" aria-label="本节链接" href="#声明外部副作用">#</a></h3>
+<p>管理员可给已登记模板添加以下字段。示例表示某次迁移会永久改变订单表结构。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">purpose:</span> <span class="hljs-string">migration</span>
+<span class="hljs-attr">effect:</span>
+  <span class="hljs-attr">type:</span> <span class="hljs-string">database</span>
+  <span class="hljs-attr">reversibility:</span> <span class="hljs-string">irreversible</span>
+  <span class="hljs-attr">verification:</span> <span class="hljs-string">externalReceipt</span>
+  <span class="hljs-attr">instructions:</span> <span class="hljs-string">&quot;Check the migration ledger by AGENTCD_OPERATION_ID and verify the new schema.&quot;</span>
+</code></pre>
+  </div><div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>字段</th>
+<th>可选值和约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td><code>none</code>、<code>database</code>、<code>external</code>、<code>cluster</code>。迁移默认 <code>database</code>，直接访问默认 <code>cluster</code>，普通检查默认 <code>none</code>。迁移与直接访问均不能声明 <code>none</code></td>
+</tr>
+<tr>
+<td><code>reversibility</code></td>
+<td>无副作用时使用 <code>notApplicable</code>。其他情况默认 <code>irreversible</code>，有单独补偿流程时可声明 <code>compensatable</code></td>
+</tr>
+<tr>
+<td><code>verification</code></td>
+<td>普通检查默认 <code>jobExit</code>。非空副作用、迁移、直接访问或指定 <code>requireEvidence</code> 时，强制使用 <code>externalReceipt</code></td>
+</tr>
+<tr>
+<td><code>instructions</code></td>
+<td>可选的核实说明，限单行 256 字节，不要写入凭据</td>
+</tr>
+</tbody>
+</table></div><p><code>app_inspect(view=permissions)</code> 返回模板的有效声明。<code>release_plan.optionalTemplateRisks</code> 是可选模板的风险提示，发布不会自动运行这些模板。模板或既有风险变化后，旧预览不能用于提交。<code>run_context.attempts[].effect</code> 保存派发时的声明。</p>
+<p>Job 停止后，<code>externalReceipt</code> 仍须用 <code>AGENTCD_OPERATION_ID</code> 在业务系统核验。授权方通过 <code>run_control</code> 的 <code>resolve</code> 提交 <code>Succeeded</code> 或 <code>Failed</code> 以及可审计的 <code>evidence</code> 引用。控制器保存引用，外部系统真实性由核验者负责。确认成功后，当前操作清除原有的待核实错误。确认失败时返回 <code>CONFIRMED_FAILED</code>。最初的待核实原因保留在原事件中。日志和退出码不能证明迁移已完成。</p>
+<p>发布上下文通过 <code>release.rollbackLimits</code> 展示回退限制，独立操作上下文与精简回执使用顶层 <code>rollbackLimits</code>。该列表按类型和可逆性保留次数及最近一笔操作、模板、状态、回执标记，最多六组。结果未知或失败也可能有部分外部效果。完整凭据引用按对应运行的保留期保存。<code>rollback_readiness</code> 检查制品等恢复条件。<code>ManagedKubernetesOnly</code> 表示回退仅恢复托管资源，不撤销 SQL、外部 API 调用或模板直接执行的写入。即使 <code>Restored</code>，也需要按 <code>externalReviewRequired</code> 检查旧应用与新数据的兼容性。补偿需要另行授权。</p>
+<h2 id="接管交还和失联" data-alternate="takeover-handback-and-lost-connections">接管、交还和失联<a class="anchor" aria-label="本节链接" href="#接管交还和失联">#</a></h2>
+<p>控制命令通过 <code>run_control</code>、<code>agentctl run control RUN -f command.json</code> 或 <code>POST /v1/runs/{runId}/control</code> 提交。先刷新 <code>run_context</code>，使用其中的 <code>actions[].arguments</code>。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th><code>control</code></th>
+<th>额外参数与行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>takeover</code></td>
+<td>可指定 <code>leaseSeconds</code>，默认 300，上限 86,400。先进入 <code>Draining</code>，确认旧操作终止后变成 <code>Delegated</code> 并增加代次。替代尚未过期的持有者需要 <code>replace</code> 权限</td>
+</tr>
+<tr>
+<td><code>renew</code></td>
+<td>当前持有者显式延长租约。查询任务和保持 MCP 连接都不会续约</td>
+</tr>
+<tr>
+<td><code>handback</code></td>
+<td>指定当前可恢复的 <code>resumeAt</code>。等待已发出的操作终止，复查权限、依赖和现场后交回 <code>Managed</code></td>
+</tr>
+<tr>
+<td><code>pause</code> / <code>resume</code></td>
+<td>暂停后进入 <code>Suspended</code>。恢复只能选择当前提供的 <code>resumeAt</code></td>
+</tr>
+<tr>
+<td><code>cancel</code></td>
+<td>停止继续调度。已经生效的变更不会自动撤销。托管回退期间不能取消</td>
+</tr>
+<tr>
+<td><code>resolve</code></td>
+<td>对 <code>Unknown</code> 提交 <code>operationId</code>、<code>resolution</code> 和 4 至 512 字符的 <code>evidence</code> 引用。结果为 <code>Succeeded</code> 或 <code>Failed</code></td>
+</tr>
+</tbody>
+</table></div><p>默认等待在途操作自然结束。请求 <code>cancelActive=true</code> 需要额外授权。停止 Job 时先收紧活跃期限，仍要核实终态和 Pod 停止。在途原生写入必须核对结果。等待 <code>blockingOperations</code> 清空并确认新的模式和代次后再提交下一条变更。</p>
+<p>托管门禁使用 <code>run_control</code> 接管，原门禁与截止时间保留。交还时只选上下文给出的位置，例如仍待决的 <code>review25</code>。回退中的位置使用 <code>stepId=rollback</code> 和恢复游标加一。所有步骤完成后才可选择 <code>$end</code>。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;baseRevision&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;controlEpoch&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">2</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;control&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;handback&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;resumeAt&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;stepId&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;review25&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;iteration&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>断开连接不会终止托管发布。委托租约过期会停止新的独立操作，等待在途效果核实，之后暂停并清空持有者。授权主体可重新接管。处于 <code>Draining</code> 时检查未决操作，勿把接管请求的成功回执当成已取得控制权。<code>run_coordinate</code> 管理协作认领和转交，与执行租约分开。</p>
+<h3 id="处理未决操作" data-alternate="resolve-outstanding-operations">处理未决操作<a class="anchor" aria-label="本节链接" href="#处理未决操作">#</a></h3>
+<ol>
+<li>查询 <code>run_context</code> 的 <code>blockingOperations</code> 和 <code>control</code>。处于 <code>Ready</code> 且未派发的托管步骤只是预留。按原位置交还时复用操作 ID、版本和原截止时间。委托或已有认领在写入派发记录期间到期，且执行方确认尚未发送时，独立操作会记录 <code>Cancelled / NOT_DISPATCHED</code>。交还前被冻结的未发送独立操作也会记录该结果。若进程在写入派发记录后退出，恢复时须先核实现场。</li>
+<li>有未决操作时，先核对实际对象或外部系统。持有者租约已过期且程序无法核实时，具有 <code>takeover</code> 和 <code>resolve</code> 权限的接替者可以申请接管。待核实期间更换该接替人还需 <code>replace</code>。此时只登记接替人，仍为 <code>Draining</code>，代次不会增加。旧持有者不能提交回执。没有其他未决操作后才会授予租约。</li>
+<li>在有 <code>resolve</code> 权限的前提下，由当前控制方或交接中的获准主体提交证据引用。Kubernetes 写入声明成功必须验证原操作标记、UID 和受管字段。声明已删除必须验证对象确已消失。确认从未发出的删除仅可报告 <code>Failed</code>，且原 UID 仍在、未开始删除。Job 没有可靠终态时不能用声明强行放行。</li>
+<li>查询新的代次、阻塞项与 <code>actions</code>。确认失败后可按原步骤、轮次恢复其失败处理，不能据此重发原写入。重试部分失败的回退需要明确发送新的回退命令。</li>
+</ol>
+<h2 id="回退" data-alternate="rollback">回退<a class="anchor" aria-label="本节链接" href="#回退">#</a></h2>
+<p>所有显式回退统一调用 <code>release_rollback</code>。按<a href="../../../zh/docs/api/#回退">回退参数组合</a>选择当前任务、当前门禁或历史稳定版。回退失败时先处理冲突或缺失依赖，再使用最新的恢复动作继续未完成项。确认此前请求已失败后才为新的处置动作生成 ID。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl release rollback shop/catalog <span class="hljs-attr">--source-run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$stable_run</span>&quot;</span>
+</code></pre>
+  </div><p>回退按每项受管字段的执行前快照恢复，处理顺序为配置依赖、工作负载、就绪核对、HTTPRoute、Service 和 Ingress。同一 UID 上连续修改的 HTTPRoute 合并回退到初始规则。带排空要求的路由恢复后先确认入口和静默期，再继续清理。旧配置引用会恢复，新建的不可变 ConfigMap 保留。回退本次新建的 HTTPRoute、Ingress、Service 和 Deployment 需额外授权 <code>rollbackCreated</code>，按该顺序移除，并检查原 UID、定义摘要和删除前的资源版本。任何无法核实的变更都会保留证据。首次创建对象后被别人改动时不会直接删除。</p>
+<p>恢复范围不包括 Secret 内容、数据库、Job 造成的外部变更或用户自行维护的其他字段。<code>run.rollback</code> 给出来源、顺序、游标和状态，<code>steps[].undoOf</code> 标识对应的受管操作。回退可能部分完成，外部 Agent 应先核对已恢复项和失败项，避免无条件重发整个计划。</p>
+</article>
+        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/progressive-delivery/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ 上一篇</small>
+    <strong>渐进式发布</strong></a><a href="../../../zh/docs/autonomy/">
+    <small>下一篇 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Agent 协作与审批</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#两种操作范围">两种操作范围</a><a class="h2" href="#已登记的任务模板">已登记的任务模板</a><a class="h3" href="#声明外部副作用">声明外部副作用</a><a class="h2" href="#接管交还和失联">接管、交还和失联</a><a class="h3" href="#处理未决操作">处理未决操作</a><a class="h2" href="#回退">回退</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../../zh/docs/quickstart/">快速开始</a>
+        <a href="../../../zh/docs/architecture/">架构</a>
+        <a href="../../../zh/docs/api/">API 参考</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="搜索文档">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="搜索文档、命令或错误码…" aria-label="搜索关键词" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="关闭搜索" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </dialog>
+</body>
+</html>

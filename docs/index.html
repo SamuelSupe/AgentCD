@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentCD documentation</title>
+  <meta name="description" content="AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications. An agent uses MCP, the CLI or HTTP. It can discov">
+  <link rel="alternate" hreflang="zh-CN" href="../zh/docs/">
+  <link rel="alternate" hreflang="en" href="../docs/">
+  <link rel="icon" href="../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../assets/base.css">
+  <link rel="stylesheet" href="../assets/docs.css">
+  
+  <script src="../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../" >Home</a><a data-page="demo" href="../#demo" >Demo</a><a data-page="docs" href="../docs/" aria-current="page">Docs</a><a data-page="api" href="../docs/api/" >API reference</a><a data-page="reports" href="../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../zh/docs/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../docs/" aria-current="page">Overview</a><a href="../docs/quickstart/" >Quickstart</a><a href="../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../docs/onboarding/" >Artifacts and adoption</a><a href="../docs/applications/" >Applications and releases</a><a href="../docs/progressive-delivery/" >Progressive delivery</a><a href="../docs/workflows/" >Operations and control</a><a href="../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../docs/api/" >API reference</a><a href="../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../docs/maintenance/" >Events and drift checks</a><a href="../docs/observability/" >Observability</a><a href="../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Getting started</div>
+        <article><h1>AgentCD documentation</h1>
+<p>AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications. An agent uses MCP, the CLI or HTTP. It can discover an application, plan a change and recover a release across sessions. Start with the <a href="https://samuelsupe.github.io/AgentCD/#demo">interactive demo</a> or the <a href="../docs/quickstart/">first-release walkthrough</a>.</p>
+<h2 id="connect-an-agent" data-alternate="接入-agent">Connect an agent<a class="anchor" aria-label="Section link" href="#connect-an-agent">#</a></h2>
+<ol>
+<li>Use the <a href="../docs/operations/">Linux installation guide</a> for a fresh cluster installation, or start a <a href="../docs/quickstart/">disposable demo</a>.</li>
+<li>Give the agent its own scoped identity and <a href="../files/skills/agentcd-mcp/SKILL.md">MCP skill</a> or <a href="../files/skills/agentcd-cli/SKILL.md">CLI skill</a>. The <a href="../docs/api/">API reference</a> covers the default 15 tools, role extensions, HTTP endpoints and lost responses.</li>
+<li>Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.</li>
+</ol>
+<h2 id="deliver-and-recover" data-alternate="执行发布与恢复">Deliver and recover<a class="anchor" aria-label="Section link" href="#deliver-and-recover">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Goal</th>
+<th>Guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Register a CI artifact, poll OCI tags or preserve a running baseline</td>
+<td><a href="../docs/onboarding/">Artifacts and adoption</a></td>
+</tr>
+<tr>
+<td>Discover targets, promote versions and undo a stable release</td>
+<td><a href="../docs/applications/">Application lifecycle</a></td>
+</tr>
+<tr>
+<td>Judge a canary or blue-green gate and record the evidence</td>
+<td><a href="../docs/progressive-delivery/">Progressive delivery</a></td>
+</tr>
+<tr>
+<td>Take over, run a registered Job, resolve its effects and hand back</td>
+<td><a href="../docs/workflows/">Operations and control</a></td>
+</tr>
+<tr>
+<td>Resume from an inbox, coordinate reviewers or transfer work</td>
+<td><a href="../docs/autonomy/">Agent coordination</a></td>
+</tr>
+</tbody>
+</table></div><h2 id="operate-the-platform" data-alternate="运维平台">Operate the platform<a class="anchor" aria-label="Section link" href="#operate-the-platform">#</a></h2>
+<ul>
+<li><a href="../docs/maintenance/">Retention, events and drift</a> covers per-target cursors, Webhooks, patrol and repair.</li>
+<li><a href="../docs/observability/">Platform observability</a> configures one-way OTLP export for the controller itself.</li>
+<li><a href="../docs/resilience/">High availability and recovery</a> covers failover, certificate changes, cold backups and restoration.</li>
+<li><a href="../docs/architecture/">Architecture</a> explains durable state, dispatch, permission checks and executor boundaries.</li>
+<li><a href="../docs/verification/">Release verification</a> lists reproducible checks and their limits.</li>
+</ul>
+<p>Version 1.0.0 targets fresh installations. Download <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">release assets</a> for Linux AMD64 or ARM64.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><span></span><a href="../docs/quickstart/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Quickstart</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#connect-an-agent">Connect an agent</a><a class="h2" href="#deliver-and-recover">Deliver and recover</a><a class="h2" href="#operate-the-platform">Operate the platform</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../docs/quickstart/">Quickstart</a>
+        <a href="../docs/architecture/">Architecture</a>
+        <a href="../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

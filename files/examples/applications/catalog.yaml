@@ -1,0 +1,108 @@
+# Disposable Kind fixture. All order metrics and error scenarios are simulated.
+apiVersion: agentcd.io/v1alpha1
+kind: DeliveryApplication
+metadata:
+  name: shop.catalog
+  namespace: agentcd
+spec:
+  target: {namespace: shop, app: catalog}
+  strategy: canary
+  slots:
+    - {deployment: catalog-blue, track: blue}
+    - {deployment: catalog-green, track: green}
+  service: catalog
+  previewService: catalog-preview
+  container: app
+  port: 8080
+  minReady: 2
+  drainSeconds: 3
+  route: {name: catalog-entry, gateway: shop-http, host: catalog.test, path: /catalog}
+  percentages: [25, 50, 100]
+  risk:
+    onBreach: rollback
+    decisionTimeoutSeconds: 300
+    maxStepPercent: 50
+    maxReplicas: 4
+    maxScaleDelta: 1
+    maxChangedResources: 5
+  versions:
+    - version: v1
+      image: agentcd-orders:v1
+      replicas: 2
+      configMap: catalog-v1
+      config:
+        APP_CONFIG: catalog-v1
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v2
+      image: agentcd-orders:v2
+      replicas: 2
+      configMap: catalog-v2
+      config:
+        APP_CONFIG: catalog-v2
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v3
+      image: agentcd-orders:v3
+      replicas: 2
+      configMap: catalog-v3
+      config:
+        APP_CONFIG: catalog-v3
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v4
+      image: agentcd-orders:v4
+      replicas: 2
+      configMap: catalog-v4
+      config:
+        APP_CONFIG: catalog-v4
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+    - version: v5
+      image: agentcd-orders:v5
+      replicas: 2
+      configMap: catalog-v5
+      config:
+        APP_CONFIG: catalog-v5
+        SIMULATED_ORDER_ACCEPTANCE: "0.935"
+    - version: v6
+      image: agentcd-orders:v6
+      replicas: 2
+      configMap: catalog-v6
+      config:
+        APP_CONFIG: catalog-v6
+        SIMULATED_ORDER_ACCEPTANCE: "0.999"
+        SIMULATED_ERROR_HOST: catalog.test
+    - version: v7
+      image: agentcd-orders:v7
+      replicas: 2
+      configMap: catalog-v7
+      config:
+        APP_CONFIG: catalog-v7
+        SIMULATED_ORDER_ACCEPTANCE: "0.32"
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: shop-catalog
+  namespace: agentcd
+spec:
+  rules:
+  - subjects: ["system:serviceaccount:shop:orders-agent"]
+    namespaces: [shop]
+    apps: [catalog]
+    actions: [read, subscribe, repair, manage, release, submit, operation, decide, control, pause, resume, takeover, handback, renew, cancel, cancelActive, resolve, rollback, rollbackCreated, deploy, image, scale, ready, observe, endpoints, drain, configure, config, service, decision, traffic, routeReady]
+    resources:
+      Deployment: [catalog-blue, catalog-green]
+      Service: [catalog, catalog-preview]
+      ConfigMap: [catalog-v1, catalog-v2, catalog-v3, catalog-v4, catalog-v5, catalog-v6, catalog-v7]
+      Gateway: [shop-http]
+      HTTPRoute: [catalog-entry]
+    hosts: [catalog.test]
+    trafficLimits:
+      stableService: catalog
+      candidateService: catalog-preview
+      maxPercent: 100
+      gate: {afterPercent: 25}
+    images: [agentcd-orders:v1, agentcd-orders:v2, agentcd-orders:v3, agentcd-orders:v4, agentcd-orders:v5, agentcd-orders:v6, agentcd-orders:v7]
+    maxReplicas: 4
+  - subjects: ["system:serviceaccount:shop:orders-backup"]
+    namespaces: [shop]
+    apps: [catalog]
+    actions: [read]

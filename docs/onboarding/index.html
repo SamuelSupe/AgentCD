@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifact intake and live application adoption · AgentCD Docs</title>
+  <meta name="description" content="Registration makes a version selectable. Adoption records a live baseline. Actual delivery requires a preview, confirmation, external decisions ">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/onboarding/">
+  <link rel="alternate" hreflang="en" href="../../docs/onboarding/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/onboarding/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" aria-current="page">Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Release guides</div>
+        <article><h1>Artifact intake and live application adoption</h1>
+<p>Registration makes a version selectable. Adoption records a live baseline. Actual delivery requires a preview, confirmation, external decisions and resource verification. Use <code>run_control</code> to take over an active <strong>run</strong>.</p>
+<p>With <code>artifactPolicy.mode=enforce</code> check both digest pinning and registry availability. For protected adoption, follow the <a href="../../docs/autonomy/#from-preview-to-execution">approval process</a> with <code>mode=adopt</code>, the live <code>releaseVersion</code> and current preview digest.</p>
+<h2 id="choose-an-entry-point" data-alternate="先选入口">Choose an entry point<a class="anchor" aria-label="Section link" href="#choose-an-entry-point">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Situation</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Administrator declared <code>versions</code></td>
+<td>Inspect <code>agentctl artifact list NAMESPACE/APP</code>.</td>
+</tr>
+<tr>
+<td>Registry receives version tags</td>
+<td>Configure <code>artifactSource</code> and a matching controller source for polling and digest pinning.</td>
+</tr>
+<tr>
+<td>CI knows the exact build digest</td>
+<td>Configure <code>artifactSource</code> and grant the CI identity <code>artifact register</code>. Polling is optional.</td>
+</tr>
+<tr>
+<td>Running Deployment and Service without a stable record</td>
+<td>Inspect the live image. Use <code>app adopt --mode preview</code> then <code>app adopt --mode apply</code>.</td>
+</tr>
+<tr>
+<td>Existing stable record, live release or recovery lock</td>
+<td>Inspect and resume current work.</td>
+</tr>
+</tbody>
+</table></div><h2 id="administrator-setup" data-alternate="管理员配置">Administrator setup<a class="anchor" aria-label="Section link" href="#administrator-setup">#</a></h2>
+<p>Prepare <a href="../../docs/operations/#authorize-one-application">workload access</a> and caller identities. Create a <code>DeliveryApplication</code> and <code>ReleasePolicy</code> in the controller namespace. The <a href="../../files/examples/onboarding/shipping.yaml">adoption example</a> uses existing Deployment <code>shop/shipping</code> and reserves <code>shipping-green</code>. Original names and labels can stay. Container <code>port</code> is 8080 and <code>servicePort</code> is 80. The latter defaults to the former.</p>
+<p>Substitute the actual repository, identities, topology, image and change limits. Use the example separately from the same-named demo application. Make sure the external agent can distinguish stable and candidate traffic in its own platform.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">artifactSource:</span>
+  <span class="hljs-attr">repository:</span> <span class="hljs-string">registry.example.org/shop/shipping</span>
+  <span class="hljs-attr">tagPattern:</span> <span class="hljs-string">&quot;v[0-9]+&quot;</span>
+  <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>
+</code></pre>
+  </div><p><code>repository</code> requires an explicit host, optional port and path. <code>tagPattern</code> is a Go regular expression matched against the full tag. Version names use up to 63 letters, digits, periods, underscores or hyphens and begin with a letter or digit. Static and dynamic versions can coexist. A source can replace <code>versions</code>. For a tagged live image, declare the exact current reference as a static baseline and exclude that old tag from polling. The controller preserves the running reference.</p>
+<p>To create a versioned ConfigMap, add these fields. Use one configuration management mode across versions. Each expanded name must be unique, DNS-label compliant and authorized. Keep credentials in the application's existing Secret.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">configMap:</span> <span class="hljs-string">shipping-{version}</span>
+<span class="hljs-attr">config:</span>
+  <span class="hljs-attr">APP_CONFIG:</span> <span class="hljs-string">shipping-{version}</span>
+<span class="hljs-attr">expectedConfig:</span> <span class="hljs-string">shipping-{version}</span>
+</code></pre>
+  </div><p><code>{version}</code> expands in names, values and the expected configuration ID. Up to 1,024 static declarations are allowed. Dynamic <a href="../../docs/maintenance/#retention-policy">retention</a> defaults to 256 active versions. A filter or template change can produce <code>inactivePins</code> until cleanup. Polling skips archived versions. Before explicit CI reactivation, inspect <code>archive list --category pins</code>. The original digest and expanded fingerprint must match.</p>
+<h3 id="poll-the-registry-from-the-leader" data-alternate="让主副本自动读取镜像仓库">Poll the registry from the leader<a class="anchor" aria-label="Section link" href="#poll-the-registry-from-the-leader">#</a></h3>
+<p>Bind each target and repository in <a href="../../files/examples/onboarding/sources.json">sources.json</a>. Match the application repository exactly. A file allows 1–1,024 unique target/repository pairs. One source may poll per target. Additional repositories can use <code>verifyOnly: true</code> for <a href="../../docs/autonomy/#verify-rollback-readiness">rollback readiness</a>.</p>
+<p>Polling intervals range from 5 to 86,400 seconds. Scans for one target never overlap. The leader runs at most four simultaneous target scans and four total registry requests. A 45-second budget reserves five seconds for registration. Each request is limited to eight seconds.</p>
+<p>AgentCD hashes raw manifest bytes with SHA-256. It accepts OCI images and indexes and Docker v2 manifests and lists. A matching strong ETag enables subsequent <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2">conditional requests</a>. Only a matching 304 reuses a verified digest. A 200 always verifies the body again. Validators live in leader memory. See the <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md">OCI Distribution specification</a>.</p>
+<p>Use HTTPS with either <code>username</code> and <code>password</code> or a <code>bearerToken</code>. For a private CA, set <code>caFile</code> to <code>/registry/ca.crt</code> and include the CA in the same Secret. Only administrators choose URLs. Plain HTTP is restricted to credential-free isolated tests. The client neither follows redirects nor negotiates login tokens. Use CI registration for dynamic credentials.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-comment"># Create the namespace on first installation, or use the existing one.</span>
+kubectl create namespace agentcd <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">-f</span> -
+kubectl <span class="hljs-attr">-n</span> agentcd create secret generic agentcd-registry \
+  <span class="hljs-attr">--from-file</span>=sources.json=examples/onboarding/sources.json \
+  <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">--server-side</span> <span class="hljs-attr">-f</span> -
+<span class="hljs-comment"># Preserve the current image, cluster ID, TLS and other enabled options.</span>
+AGENTCD_REGISTRY=1 bash deploy/install.sh
+kubectl apply <span class="hljs-attr">-f</span> examples/onboarding/shipping.yaml
+</code></pre>
+  </div><p>Keep <code>AGENTCD_REGISTRY=1</code> on reinstall. A standalone server can use <code>-registry-config=/registry/sources.json</code>. Nodes need their own ServiceAccount, imagePullSecrets or node credentials to pull private images.</p>
+<h3 id="register-from-ci" data-alternate="从-ci-登记">Register from CI<a class="anchor" aria-label="Section link" href="#register-from-ci">#</a></h3>
+<p>Grant <code>read</code>, <code>register</code> and the exact image scope to CI. <code>registry.example.org/shop/shipping@sha256:*</code> matches SHA-256 digests in that repository. Keep release, resource, adoption and rollback rights separate. Administrator-configured polling leaves release authorization to the caller's policy.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-comment"># Set IMAGE_DIGEST from the verified build, including the sha256: prefix.</span>
+work=$(<span class="hljs-built_in">mktemp</span> <span class="hljs-attr">-d</span>)
+jq <span class="hljs-attr">-n</span> <span class="hljs-attr">--arg</span> version <span class="hljs-string">&quot;<span class="hljs-variable">$VERSION</span>&quot;</span> <span class="hljs-attr">--arg</span> image <span class="hljs-string">&quot;registry.example.org/shop/shipping@<span class="hljs-variable">$IMAGE_DIGEST</span>&quot;</span> \
+  <span class="hljs-string">&#x27;{target:{namespace:&quot;shop&quot;,app:&quot;shipping&quot;},releaseVersion:$version,image:$image}&#x27;</span> \
+  &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/artifact.json&quot;</span>
+agentctl artifact register <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/artifact.json&quot;</span>
+agentctl artifact list shop/shipping
+</code></pre>
+  </div><p>Alternatively run <code>agentctl artifact register shop/shipping --release-version &quot;$VERSION&quot; --image &quot;registry.example.org/shop/shipping@$IMAGE_DIGEST&quot;</code>. Here <code>VERSION</code> names the application artifact.</p>
+<p>CI registration trusts the authorized builder's digest without downloading the image or validating a signature or provenance. It creates a separate receipt and audit run. Registration during another version's approval preserves its selection, epoch and deadline. Identical content can succeed idempotently. A conflicting version returns <code>ARTIFACT_CONFLICT</code>. Recover lost responses by original ID before retrying the same request.</p>
+<p><code>artifact list</code> sorts by version string. Pass <code>next</code> to <code>--after</code>. Origins are <code>declaration</code>, <code>registry</code> or <code>ci</code>. The latest leader-local <code>sync</code> can be empty after failover. Read <code>matched</code>, <code>scanned</code>, <code>more</code>, <code>added</code>, <code>rejected</code>, <code>checkedAt</code> and <code>error</code>. For <code>SOURCE_UNAVAILABLE</code> check the binding. For <code>LIST_FAILED</code> check the endpoint, credentials and filters. For <code>MANIFEST_REJECTED</code> verify the manifest and digest. For <code>REGISTRATION_REJECTED</code> check retagging, templates, mode and capacity. Valid sibling entries can still register.</p>
+<p>Each round lists at most 50 pages, segments after at least 4,096 matching tags if more pages exist and checks at most 256 manifests. <code>matched</code> counts the segment, <code>scanned</code> counts checked or failed tags and <code>more</code> signals outstanding work. A new leader can restart scanning. Fingerprints and archives prevent duplicate registration events. <code>SYNC_TIMEOUT</code> can include successful additions. Unchecked tags do not count as rejected. The same leader resumes at the interruption. For repeated timeouts check registry latency and narrow <code>tagPattern</code> if appropriate.</p>
+<h2 id="adoption-procedure" data-alternate="接管步骤">Adoption procedure<a class="anchor" aria-label="Section link" href="#adoption-procedure">#</a></h2>
+<ol>
+<li>Declare the existing resource names, slots, primary Service, container, ports and version source. Stop competing writers. The application must be active with no release history, active run or recovery lock.</li>
+<li>Grant <code>read</code>, <code>adopt</code> and the necessary resource, image, config, Gateway and replica scopes. <code>app inspect --view permissions</code> reports <code>canAdoptPlan</code>. Preview checks live state and actual grants again.</li>
+<li>Read <code>adoptionCandidates</code> for declared visible slots, image, UID, replica count, readiness and <code>matchingVersions</code>. Register the exact version if none match.</li>
+</ol>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl app inspect shop/shipping
+agentctl artifact list shop/shipping
+work=$(<span class="hljs-built_in">mktemp</span> <span class="hljs-attr">-d</span>)
+agentctl app adopt shop/shipping <span class="hljs-attr">--mode</span> preview <span class="hljs-attr">--release-version</span> v1 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span>
+jq <span class="hljs-string">&#x27;{allowed,stable,previewDigest}&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span>
+</code></pre>
+  </div><ol start="4">
+<li>Compare the slot, image, config, UIDs and fingerprints. Preview creates no bindings. Omit <code>--release-version</code> only for a unique match. Confirm adoption separately from deployment approvals.</li>
+<li>Apply the reviewed digest. A successful <code>release.result=Adopted</code> records the baseline, preserving Pods, Deployment, Service, HTTPRoute and traffic.</li>
+</ol>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;select(.allowed) | {target,mode:&quot;apply&quot;,releaseVersion:.stable.version,previewDigest,reason:&quot;Verified current shipping baseline&quot;}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt.json&quot;</span> &amp;&amp;
+  agentctl app adopt <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt.json&quot;</span>
+agentctl app inspect shop/shipping <span class="hljs-attr">--view</span> live
+agentctl release <span class="hljs-built_in">history</span> shop/shipping
+</code></pre>
+  </div><p>Alternatively use <code>agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest &quot;$DIGEST&quot; --reason &quot;$REASON&quot;</code>. Targets in flags and files must match.</p>
+<ol start="6">
+<li>Confirm <code>stableVerified=true</code> before planning the next release. AgentCD copies the verified original Pod template, including probes, resources and environment, into the new slot. It removes labels matching the old selectors and rejects remaining overlap. Subsequent rollback can restore original selectors and named ports. Adoption itself has no preceding release to restore.</li>
+</ol>
+<h3 id="scope-and-rejection-conditions" data-alternate="支持范围与拒绝条件">Scope and rejection conditions<a class="anchor" aria-label="Section link" href="#scope-and-rejection-conditions">#</a></h3>
+<ul>
+<li>A fully ready, unpaused stateless Deployment must occupy exactly one declared slot. The other slot and preview Service must be absent. Use <code>matchLabels</code>. Direct PVC and hostPath mounts are unsupported for two-slot cloning.</li>
+<li>Use a selector-based, non-headless ClusterIP Service with one TCP port. Numeric and named target ports are supported. Every selected Pod, including unready Pods, must trace by UID to the original ReplicaSet and Deployment. Ready EndpointSlice backends and ports must agree. Foreign controllers and manual backends can trigger <code>FOREIGN_BACKEND</code>. Resolve shared backends and multiple ports first.</li>
+<li>Versioned ConfigMaps must exist, be immutable and match the declaration. A canary requires a dedicated accepted HTTPRoute pointing only at the primary Service. Shared rules, extra paths and filters need prior adjustment.</li>
+<li>For <code>PREVIEW_STALE</code> refresh state and digest. For <code>ADOPTION_CONFLICT</code>, <code>OWNERSHIP_CONFLICT</code>, <code>FOREIGN_BACKEND</code> or <code>RESOURCE_DRIFT</code> investigate ownership, controllers and topology. Preserve existing objects.</li>
+<li>Before commit, interrupted reservations are cleaned up and checked again. After commit, recovery completes bindings to the original UIDs. Replacement objects never inherit an old identity. Kubernetes offers no transaction lock across these resources. Verify the stable state after adoption.</li>
+</ul>
+<p>See the <a href="../../docs/api/">API reference</a> and <a href="../../docs/observability/">platform observability</a>.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/operations/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Installation and operations</strong></a><a href="../../docs/applications/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Applications and releases</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

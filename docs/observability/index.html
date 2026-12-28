@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentCD platform observability · AgentCD Docs</title>
+  <meta name="description" content="Both controller replicas can export their own metrics, traces and structured logs through the OpenTelemetry Go SDK. Export is disabled by defaul">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/observability/">
+  <link rel="alternate" hreflang="en" href="../../docs/observability/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/observability/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" aria-current="page">Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Operations</div>
+        <article><h1>AgentCD platform observability</h1>
+<p>Both controller replicas can export their own metrics, traces and structured logs through the OpenTelemetry Go SDK. Export is disabled by default. A Collector outage leaves circuit protection, approvals and delivery receipts intact. Your external agent uses its own credentials to read business data. AgentCD never queries that platform or dereferences evidence. See <a href="../../docs/progressive-delivery/">gate decisions</a>.</p>
+<h2 id="configure-a-receiver" data-alternate="配置接收端">Configure a receiver<a class="anchor" aria-label="Section link" href="#configure-a-receiver">#</a></h2>
+<p>The <a href="../../files/examples/observability/collector.yaml">Collector example</a> listens for OTLP/gRPC and OTLP/HTTP. Mount the DNS-matching certificate and private key in <code>/tls</code>. The debug exporter demonstrates connectivity. For production, configure durable destinations in all three pipelines and restrict receiver access. You can use any compatible existing Collector.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>otelcol validate <span class="hljs-attr">--config</span>=examples/observability/collector.yaml
+</code></pre>
+  </div><h2 id="configure-the-controller" data-alternate="配置控制器">Configure the controller<a class="anchor" aria-label="Section link" href="#configure-the-controller">#</a></h2>
+<p>The deployment reads variables from the optional <code>agentcd-otel</code> Secret and mounts <code>agentcd-otel-tls</code> at <code>/otel-tls</code>. Edit the <a href="../../files/examples/observability/agentcd-otel.env">environment file</a>. In an existing management namespace, use the receiver's trust root as <code>ca.crt</code>. For a publicly trusted certificate omit <code>OTEL_EXPORTER_OTLP_CERTIFICATE</code> and the second Secret.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>kubectl <span class="hljs-attr">-n</span> agentcd create secret generic agentcd-otel \
+  <span class="hljs-attr">--from-env-file</span>=examples/observability/agentcd-otel.env \
+  <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">--server-side</span> <span class="hljs-attr">-f</span> -
+kubectl <span class="hljs-attr">-n</span> agentcd create secret generic agentcd-otel-tls \
+  <span class="hljs-attr">--from-file</span>=ca.crt=./ca.crt \
+  <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">--server-side</span> <span class="hljs-attr">-f</span> -
+kubectl <span class="hljs-attr">-n</span> agentcd rollout restart deployment/agentcd
+kubectl <span class="hljs-attr">-n</span> agentcd rollout status deployment/agentcd <span class="hljs-attr">--timeout</span>=180s
+</code></pre>
+  </div><p>If creating Secrets before <a href="../../docs/operations/">installation</a>, start the service normally. Configuration and certificates load on process start. Roll the controller after a change and check leadership. Use a dedicated Secret containing only the required <code>OTEL_*</code> variables. Keep header files private and out of version control.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_ENDPOINT</code></td>
+<td>A common endpoint such as <code>https://otel-collector.observability.svc:4318</code> enables all signals. HTTP appends <code>/v1/traces</code>, <code>/v1/metrics</code> and <code>/v1/logs</code>.</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_PROTOCOL</code></td>
+<td>Default <code>http/protobuf</code>. For <code>grpc</code> use the corresponding HTTPS endpoint on 4317 without a path.</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_METRICS_ENDPOINT</code> and equivalents</td>
+<td><code>METRICS</code>, <code>TRACES</code> and <code>LOGS</code> override shared settings. Signal-specific HTTP URLs require the full path. One endpoint alone enables that signal only.</td>
+</tr>
+<tr>
+<td><code>OTEL_TRACES_EXPORTER</code>, <code>OTEL_METRICS_EXPORTER</code>, <code>OTEL_LOGS_EXPORTER</code></td>
+<td><code>none</code> disables a signal. Explicit <code>otlp</code> without an endpoint uses the SDK's local default.</td>
+</tr>
+<tr>
+<td><code>OTEL_SDK_DISABLED=true</code></td>
+<td>Disable all signals. With no exporter or endpoint configured there are no telemetry connections.</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_HEADERS</code></td>
+<td>SDK key-value headers, e.g. <code>authorization=Bearer%20…</code>. Keep credentials out of URLs and resource attributes.</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_CERTIFICATE</code></td>
+<td>Receiver CA. For mutual TLS configure the client certificate and key as well.</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_TIMEOUT</code>, <code>OTEL_METRIC_EXPORT_INTERVAL</code></td>
+<td>Milliseconds, 5,000 and 10,000 in the example. The timeout applies only to export.</td>
+</tr>
+<tr>
+<td><code>OTEL_TRACES_SAMPLER</code>, <code>OTEL_TRACES_SAMPLER_ARG</code></td>
+<td>For example <code>parentbased_traceidratio</code> and <code>0.1</code>. Sampling affects trace completeness.</td>
+</tr>
+<tr>
+<td><code>OTEL_SERVICE_NAME</code>, <code>OTEL_RESOURCE_ATTRIBUTES</code></td>
+<td>Default service name <code>agentcd</code>. Add non-sensitive environment labels. Keep <code>service.instance.id</code> distinct.</td>
+</tr>
+</tbody>
+</table></div><p>Configure endpoints with <code>http://</code> or <code>https://</code> and no user information, query or fragment. Invalid endpoints, protocols or exporters block startup. See the <a href="https://opentelemetry.io/docs/specs/otel/protocol/exporter/">OTLP specification</a>.</p>
+<h3 id="mutual-tls-and-mixed-protocols" data-alternate="双向-tls-与混合协议">Mutual TLS and mixed protocols<a class="anchor" aria-label="Section link" href="#mutual-tls-and-mixed-protocols">#</a></h3>
+<p>Send metrics and logs over HTTPS and traces over gRPC. The CA verifies the receiver. Mount all three files from <code>agentcd-otel-tls</code>. Keep key material out of the environment. Add <code>client_ca_file: /tls/client-ca.crt</code> to the shared TLS configuration in the <a href="../../files/examples/observability/collector.yaml">Collector example</a> and mount the client issuer CA.</p>
+<div class="code-block">
+    <div class="code-label">dotenv
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.observability.svc:4318
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://otel-collector.observability.svc:4317
+OTEL_EXPORTER_OTLP_CERTIFICATE=/otel-tls/ca.crt
+OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE=/otel-tls/client.crt
+OTEL_EXPORTER_OTLP_CLIENT_KEY=/otel-tls/client.key
+OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+</code></pre>
+  </div><p>Install the client identity before enforcing it on the receiver. Roll the controller after rotation and verify all three signals from both replicas.</p>
+<h2 id="metrics-and-troubleshooting" data-alternate="指标与排查">Metrics and troubleshooting<a class="anchor" aria-label="Section link" href="#metrics-and-troubleshooting">#</a></h2>
+<p>Resources include <code>service.name</code>, <code>service.version</code>, <code>service.instance.id</code>, <code>k8s.cluster.name</code>, <code>k8s.namespace.name</code>, <code>k8s.pod.name</code> and SDK metadata. By default each process start gets a fresh instance ID. Aggregate rates or deltas for counters and the latest fresh point per instance for gauges. Names below omit the <code>agentcd.</code> prefix. Durations are measured in seconds.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Metric</th>
+<th>Interpretation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>controller.leader</code>, <code>controller.ready</code>, <code>leadership.acquisitions</code></td>
+<td>Leader status, engine readiness and elections. A healthy forwarding standby reports zero engine readiness. Check <code>/readyz</code> separately.</td>
+</tr>
+<tr>
+<td><code>controller.recovery.duration</code></td>
+<td>Leader recovery and first retention sweep by <code>success</code>.</td>
+</tr>
+<tr>
+<td><code>controller.queue.depth</code></td>
+<td><code>active_targets</code>, <code>pending_commands</code>, <code>waiting_decisions</code>, <code>running_operations</code>, <code>protection_checks</code> and <code>dirty_targets</code> overlap. Never sum them as releases.</td>
+</tr>
+<tr>
+<td><code>reconcile.duration</code>, <code>reconcile.errors</code></td>
+<td>Full versus triggered passes by <code>full</code>. Failures identify <code>stage</code>.</td>
+</tr>
+<tr>
+<td><code>api.requests</code>, <code>api.request.duration</code></td>
+<td>Leader requests by method, route template and status. Probes and standby forwarding avoid duplicate counts.</td>
+</tr>
+<tr>
+<td><code>client.requests</code>, <code>client.request.duration</code></td>
+<td><code>kubernetes</code>, <code>lease</code> or <code>relay</code> by method and status. Zero means no response. Duration ends at headers or transport failure.</td>
+</tr>
+<tr>
+<td><code>commands</code>, <code>command.duration</code></td>
+<td>Category and accepted, rejected or replayed commands. Accepted work can fail asynchronously.</td>
+</tr>
+<tr>
+<td><code>run.transitions</code>, <code>runs</code>, <code>run.duration</code></td>
+<td>Committed state or control transitions, finished strategies, outcomes and elapsed time. Compare <code>Restored</code> and <code>Promoted</code> separately.</td>
+</tr>
+<tr>
+<td><code>operations</code>, <code>operation.duration</code></td>
+<td>Worker attempts by action, result and recovery. One logical operation can produce multiple observations.</td>
+</tr>
+<tr>
+<td><code>incidents</code>, <code>rollback.duration</code></td>
+<td>Circuit reason and action, rollback duration by state and automatic flag.</td>
+</tr>
+<tr>
+<td><code>notification.pending</code>, <code>notification.attempts</code>, <code>notification.attempt.duration</code></td>
+<td>Pending Kubernetes Warnings and delivery attempts by <code>sink</code> (<code>event</code> or <code>event_webhook</code>) and <code>success</code>.</td>
+</tr>
+<tr>
+<td><code>events.published</code></td>
+<td>Confirmed event writes. Check durable cursors for consumption.</td>
+</tr>
+<tr>
+<td><code>events.webhook.pending</code>, <code>events.webhook.dead</code></td>
+<td>Pending and dead letters across both lanes, excluding pull subscriptions and Kubernetes Warnings.</td>
+</tr>
+<tr>
+<td><code>events.webhook.oldest</code></td>
+<td>Maximum age from event creation, zero when empty.</td>
+</tr>
+<tr>
+<td><code>events.delivery_lag.duration</code></td>
+<td>Time until successful delivery, including replay and migration.</td>
+</tr>
+<tr>
+<td><code>patrol.checks</code></td>
+<td>Checks by mode and status. Investigate <code>Drifted</code>, <code>Unhealthy</code> and <code>Unknown</code>.</td>
+</tr>
+<tr>
+<td><code>retention.removed</code>, <code>retention.sweep.duration</code></td>
+<td>Confirmed deletions by kind and sweep duration by success. Concurrent changes defer cleanup.</td>
+</tr>
+<tr>
+<td><code>registry.syncs</code>, <code>registry.sync.duration</code>, <code>registry.versions</code></td>
+<td>Sync result, latency and added or rejected versions. Timed-out scans can partially succeed. Unchecked tags are excluded.</td>
+</tr>
+<tr>
+<td><code>go.goroutines</code>, <code>go.heap.alloc</code></td>
+<td>Per-process goroutines and allocated Go heap bytes.</td>
+</tr>
+</tbody>
+</table></div><p>Confirm fresh samples from both replicas and one writable leader. A growing command queue with rising Kubernetes latency warrants an API server check. For only <code>waiting_decisions</code>, inspect review deadlines. Compare Warning backlog to <code>IncidentNotification.status.event</code> and Webhook backlog to <code>webhook_status</code> per lane. Missing telemetry warrants a Collector and export path check first.</p>
+<p>Read <code>agentcd.events.webhook.*</code> from the current leader. Alert on dead letters. Investigate a growing queue when oldest age exceeds your target. Successful-delivery latency misses a wholly unavailable receiver. Check <a href="../../docs/autonomy/#webhook-failure-and-recovery">receiver recovery</a>, including the head, isolation reasons and replay progress. Interpret temporary gaps with leader readiness.</p>
+<h2 id="traces-and-logs" data-alternate="链路与日志">Traces and logs<a class="anchor" aria-label="Section link" href="#traces-and-logs">#</a></h2>
+<p>The service accepts W3C <code>traceparent</code>. Metrics-only export can include sampled upstream trace and span IDs in exemplars without adding labels. Traces use route templates, <code>agentcd.command</code> and asynchronous spans such as <code>agentcd.operation deploy</code>. Persisted parent context preserves correlation across restarts. Independent reviews have their own command spans, joined by <code>agentcd.run.id</code>. Search for <code>agentcd.release.incident</code> and inspect the associated run.</p>
+<p>Only predefined structured events are exported. Request bodies, tokens, scripts, reasons, raw errors, evidence references and Pod environments are excluded. Run IDs stay in logs and traces. External baggage and tracestate are never persisted in Kubernetes. Normal process diagnostics still use stderr.</p>
+<p>The SDK batches and retries exports. All signals drain concurrently within four seconds on shutdown. Samples can be lost during an outage. Use management records for durable audit and execution facts. SDK failures produce rate-limited local diagnostics. Check protocol, path, CA, clocks and receiver logs.</p>
+<h2 id="local-verification" data-alternate="本地验收">Local verification<a class="anchor" aria-label="Section link" href="#local-verification">#</a></h2>
+<p>Provide absolute paths to the Collector and Distribution registry binaries. A disposable Kind cluster verifies both TLS protocols, reconnection, log correlation and registry intake with demo data.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>AGENTCD_OTELCOL_BIN=/path/to/otelcol \
+AGENTCD_REGISTRY_BIN=/path/to/registry \
+make e2e-platform
+</code></pre>
+  </div></article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/maintenance/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Events and drift checks</strong></a><a href="../../docs/resilience/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>High availability and recovery</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#configure-a-receiver">Configure a receiver</a><a class="h2" href="#configure-the-controller">Configure the controller</a><a class="h3" href="#mutual-tls-and-mixed-protocols">Mutual TLS and mixed protocols</a><a class="h2" href="#metrics-and-troubleshooting">Metrics and troubleshooting</a><a class="h2" href="#traces-and-logs">Traces and logs</a><a class="h2" href="#local-verification">Local verification</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

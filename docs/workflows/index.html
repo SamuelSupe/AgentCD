@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Release execution and control · AgentCD Docs</title>
+  <meta name="description" content="Managed releases and standalone operations share authorization, durable request records and recovery. Choose the scope before writing.">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/workflows/">
+  <link rel="alternate" hreflang="en" href="../../docs/workflows/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/workflows/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" aria-current="page">Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Release guides</div>
+        <article><h1>Release execution and control</h1>
+<p>Managed releases and standalone operations share authorization, durable request records and recovery. Choose the scope before writing.</p>
+<h2 id="two-operation-scopes" data-alternate="两种操作范围">Two operation scopes<a class="anchor" aria-label="Section link" href="#two-operation-scopes">#</a></h2>
+<p><code>release_plan</code> builds a plan from a registered application, version, policy and live state. <code>release_submit</code> confirms that preview. AgentCD manages dependencies, concurrent independent branches, resource exclusion, bounded retries and gates. Each dispatched operation has a stable ID. The plan is inspectable. To change it, end or recover the current run safely and plan again. Arbitrary workflow uploads, live edits and skipping gates are outside this interface.</p>
+<p><code>operation_submit</code> accepts one structured <code>action</code> per request.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Scope</th>
+<th>Arguments</th>
+<th>Constraints</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Idle target</td>
+<td><code>target</code> and <code>action</code></td>
+<td>Opens a separate run. An occupied target returns <code>TARGET_BUSY</code>.</td>
+</tr>
+<tr>
+<td>Delegated run</td>
+<td><code>runId</code>, <code>baseRevision</code>, <code>controlEpoch</code> and <code>action</code></td>
+<td>Appends a manual operation. Requires <code>Delegated</code> and a valid lease.</td>
+</tr>
+<tr>
+<td>Managed application</td>
+<td>Choose one scope above</td>
+<td>Authorized observations and checks. Only active applications can start registered Jobs. Managed releases own workload writes and traffic changes.</td>
+</tr>
+</tbody>
+</table></div><p>See <code>agentctl schema operation_submit</code>. An unmanaged target may permit a <a href="../../files/examples/shop/scale.json">scale operation</a>. For a read-only check during takeover, substitute the actual ID, revision and epoch from <code>run_context.actions</code>.</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;runId&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;run-example&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;baseRevision&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;controlEpoch&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">2</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;action&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;endpoints&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;catalog&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;minReady&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><h2 id="registered-job-templates" data-alternate="已登记的任务模板">Registered Job templates<a class="anchor" aria-label="Section link" href="#registered-job-templates">#</a></h2>
+<p>An administrator defines <code>ReleasePolicy.spec.rules[].jobs</code>. The same rule must scope <code>subjects</code>, <code>namespaces</code> and <code>apps</code> and grant the required <code>operation</code> and <code>job</code> actions. This fragment comes from the <a href="../../files/examples/shop/access.yaml">orders policy</a>.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">jobs:</span>
+<span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">smoke-v1</span>
+  <span class="hljs-attr">purpose:</span> <span class="hljs-string">check</span>
+  <span class="hljs-attr">image:</span> <span class="hljs-string">docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662</span>
+  <span class="hljs-attr">serviceAccount:</span> <span class="hljs-string">orders-script</span>
+  <span class="hljs-attr">interpreter:</span> <span class="hljs-string">/bin/sh</span>
+  <span class="hljs-attr">script:</span> <span class="hljs-string">echo</span> <span class="hljs-string">fixed-ok</span>
+</code></pre>
+  </div><p>The agent selects an allowed template by name. Run <code>agentctl operation submit -f examples/shop/job-fixed.json</code> with the following request.</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;target&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;namespace&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;shop&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;app&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;orders&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;action&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;job&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;template&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;smoke-v1&quot;</span><span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><ul>
+<li>Purpose is <code>check</code> or <code>migration</code>. Administrators pin a SHA-256 image and define script, interpreter, service account and verification. Callers cannot override them.</li>
+<li>Suspended and archived applications return <code>APP_INACTIVE</code>. Admission pins the template digest. Dispatch rechecks it and authorization. An updated template cannot replace an admitted one. For dispatched work AgentCD verifies the original Job identity, terminal state and stopped Pods.</li>
+<li>Ordinary Jobs omit the service account token. Direct cluster access requires <code>direct: true</code>, an exact <code>boundTarget</code> and minimal RBAC. The <a href="../../files/examples/shop/direct-access.yaml">separate account</a> can read only a specified Deployment. Kubernetes RBAC governs its token.</li>
+<li>Migrations, direct access and <code>requireEvidence</code> require extra evidence. Verify by operation ID in the business system. An exit code alone cannot justify retrying a migration.</li>
+</ul>
+<h3 id="declare-external-effects" data-alternate="声明外部副作用">Declare external effects<a class="anchor" aria-label="Section link" href="#declare-external-effects">#</a></h3>
+<p>The following fields describe a migration that permanently changes an orders table.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">purpose:</span> <span class="hljs-string">migration</span>
+<span class="hljs-attr">effect:</span>
+  <span class="hljs-attr">type:</span> <span class="hljs-string">database</span>
+  <span class="hljs-attr">reversibility:</span> <span class="hljs-string">irreversible</span>
+  <span class="hljs-attr">verification:</span> <span class="hljs-string">externalReceipt</span>
+  <span class="hljs-attr">instructions:</span> <span class="hljs-string">&quot;Check the migration ledger by AGENTCD_OPERATION_ID and verify the new schema.&quot;</span>
+</code></pre>
+  </div><div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Field</th>
+<th>Rules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>type</code></td>
+<td><code>none</code>, <code>database</code>, <code>external</code> or <code>cluster</code>. Defaults are <code>database</code> for migration, <code>cluster</code> for direct access and <code>none</code> for ordinary checks. The first two cannot declare <code>none</code>.</td>
+</tr>
+<tr>
+<td><code>reversibility</code></td>
+<td><code>notApplicable</code> for no effect. Otherwise <code>irreversible</code> by default, or <code>compensatable</code> when a separate compensation process exists.</td>
+</tr>
+<tr>
+<td><code>verification</code></td>
+<td>Ordinary checks default to <code>jobExit</code>. Declared effects, migration, direct access and <code>requireEvidence</code> force <code>externalReceipt</code>.</td>
+</tr>
+<tr>
+<td><code>instructions</code></td>
+<td>Optional single line, up to 256 bytes. Exclude credentials.</td>
+</tr>
+</tbody>
+</table></div><p><code>app_inspect(view=permissions)</code> shows effective declarations. <code>release_plan.optionalTemplateRisks</code> describes optional templates. A release never launches them implicitly. Changes to templates or existing risks invalidate an old preview. <code>run_context.attempts[].effect</code> records the declaration at dispatch.</p>
+<p>After the Job stops, verify <code>externalReceipt</code> by <code>AGENTCD_OPERATION_ID</code> in the business system. With <code>run_control</code> and <code>resolve</code> provide <code>Succeeded</code> or <code>Failed</code> and an auditable <code>evidence</code> reference. The verifier owns the external assertion. Success clears the pending error. Failure records <code>CONFIRMED_FAILED</code>. The original event preserves the reason for uncertainty.</p>
+<p>Review <code>release.rollbackLimits</code> for releases and top-level <code>rollbackLimits</code> for standalone operations and compact receipts. Up to six groups summarize type, reversibility, count, latest operation, template, status and receipt marker. Even a failed or unknown operation may have partial effects. Full references last as long as the run. <code>rollback_readiness</code> checks restoration prerequisites. <code>ManagedKubernetesOnly</code> covers managed Kubernetes resources. SQL, external calls and direct template writes need separate review. Follow <code>externalReviewRequired</code> after <code>Restored</code> and obtain separate authorization for compensation.</p>
+<h2 id="takeover-handback-and-lost-connections" data-alternate="接管交还和失联">Takeover, handback and lost connections<a class="anchor" aria-label="Section link" href="#takeover-handback-and-lost-connections">#</a></h2>
+<p>Use <code>run_control</code>, <code>agentctl run control RUN -f command.json</code> or <code>POST /v1/runs/{runId}/control</code>. Refresh <code>run_context</code> and start with <code>actions[].arguments</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Control</th>
+<th>Required behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>takeover</code></td>
+<td><code>leaseSeconds</code> defaults to 300, maximum 86,400. Wait through <code>Draining</code> until old work stops and <code>Delegated</code> starts with a new epoch. Replacing an unexpired holder requires <code>replace</code>.</td>
+</tr>
+<tr>
+<td><code>renew</code></td>
+<td>The current holder explicitly extends the lease. Reads and open MCP sessions do not renew it.</td>
+</tr>
+<tr>
+<td><code>handback</code></td>
+<td>Choose an offered <code>resumeAt</code>. After settling writes and rechecking permissions, dependencies and live state, control returns to <code>Managed</code>.</td>
+</tr>
+<tr>
+<td><code>pause</code> / <code>resume</code></td>
+<td>Pause into <code>Suspended</code> and resume at an offered location.</td>
+</tr>
+<tr>
+<td><code>cancel</code></td>
+<td>Stop further scheduling. Changes already made remain. Managed rollback cannot be cancelled.</td>
+</tr>
+<tr>
+<td><code>resolve</code></td>
+<td>For <code>Unknown</code> provide <code>operationId</code>, <code>resolution</code> (<code>Succeeded</code> or <code>Failed</code>) and an <code>evidence</code> reference of 4–512 characters.</td>
+</tr>
+</tbody>
+</table></div><p>By default in-flight operations finish naturally. <code>cancelActive=true</code> requires extra permission. Stopping a Job tightens its active deadline and still requires terminal and Pod checks. Verify native writes. Wait for an empty <code>blockingOperations</code> and confirm the new mode and epoch.</p>
+<p>Takeover preserves the open gate and deadline. Hand back at an offered location such as <code>review25</code>. During rollback the location uses <code>stepId=rollback</code> and the recovery cursor plus one. <code>$end</code> requires all steps to be complete.</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;baseRevision&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;controlEpoch&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">2</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;control&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;handback&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;resumeAt&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;stepId&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;review25&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;iteration&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">1</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>A disconnect leaves managed work running. Expired delegation stops new standalone actions, waits for verification, then pauses and clears the holder. An authorized subject can take over. A receipt while <code>Draining</code> does not grant ownership. <code>run_coordinate</code> manages separate collaboration claims and transfers.</p>
+<h3 id="resolve-outstanding-operations" data-alternate="处理未决操作">Resolve outstanding operations<a class="anchor" aria-label="Section link" href="#resolve-outstanding-operations">#</a></h3>
+<ol>
+<li>Read <code>blockingOperations</code> and <code>control</code>. An undispatched managed step in <code>Ready</code> is a reservation. Handback to that location preserves its ID, version and original deadline. A proven unsent manual action frozen by handback or lease expiration records <code>Cancelled / NOT_DISPATCHED</code>. After a crash with dispatch recorded, verify the live effect first.</li>
+<li>When a lease has expired and automatic verification is blocked, a successor with <code>takeover</code> and <code>resolve</code> can request control. Replacing that successor also requires <code>replace</code>. The run stays in <code>Draining</code> with the same epoch. The former holder cannot submit receipts. Granting a lease waits for all blockers.</li>
+<li>A permitted controller or designated successor with <code>resolve</code> submits evidence. Successful Kubernetes writes require the original operation marker, UID and managed fields. Deletion requires confirmed absence. A proven unsent deletion can only be reported as failed, with the original UID still present and deletion unstarted. A Job without reliable terminal state remains blocked.</li>
+<li>Refresh epoch, blockers and actions. A confirmed failure resumes failure handling at the same step and iteration. It cannot authorize a duplicate write. Partial rollback needs a new explicit recovery command.</li>
+</ol>
+<h2 id="rollback" data-alternate="回退">Rollback<a class="anchor" aria-label="Section link" href="#rollback">#</a></h2>
+<p>Use <code>release_rollback</code> with the <a href="../../docs/api/#rollback">appropriate input set</a> for an active run, a gate or a stable release. Resolve conflicts and missing dependencies before resuming the remaining work. Confirm the prior request failed before assigning a new ID.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl release rollback shop/catalog <span class="hljs-attr">--source-run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$stable_run</span>&quot;</span>
+</code></pre>
+  </div><p>Restore the recorded managed fields in dependency order, covering configuration, workloads, readiness, HTTPRoute, Service and Ingress. Multiple writes to one HTTPRoute UID collapse to its initial rules. Recovery verifies traffic entry and any required drain period before cleanup. Previous config references return while newly created immutable ConfigMaps remain. Removing new HTTPRoutes, Ingresses, Services and Deployments requires <code>rollbackCreated</code> and checks the original UID, spec digest and current resource version. Externally modified resources remain for investigation.</p>
+<p>Secret contents, databases, external Job effects and unrelated fields are outside the rollback scope. <code>run.rollback</code> records source, order, cursor and state. <code>steps[].undoOf</code> identifies each reversed operation. Inspect restored and failed items before taking another action.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/progressive-delivery/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Progressive delivery</strong></a><a href="../../docs/autonomy/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Agent coordination and approvals</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#two-operation-scopes">Two operation scopes</a><a class="h2" href="#registered-job-templates">Registered Job templates</a><a class="h3" href="#declare-external-effects">Declare external effects</a><a class="h2" href="#takeover-handback-and-lost-connections">Takeover, handback and lost connections</a><a class="h3" href="#resolve-outstanding-operations">Resolve outstanding operations</a><a class="h2" href="#rollback">Rollback</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

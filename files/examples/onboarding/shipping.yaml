@@ -1,0 +1,58 @@
+# Replace the repository, identities and live topology. Use this declaration
+# instead of the shipping demo. Configure workload RBAC separately.
+apiVersion: agentcd.io/v1alpha1
+kind: DeliveryApplication
+metadata:
+  name: shop.shipping
+  namespace: agentcd
+spec:
+  target: {namespace: shop, app: shipping}
+  strategy: blueGreen
+  slots:
+    - {deployment: shipping, track: blue}
+    - {deployment: shipping-green, track: green}
+  service: shipping
+  previewService: shipping-preview
+  container: app
+  port: 8080
+  servicePort: 80
+  minReady: 2
+  drainSeconds: 10
+  risk:
+    onBreach: rollback
+    decisionTimeoutSeconds: 300
+    maxStepPercent: 100
+    maxReplicas: 4
+    maxScaleDelta: 1
+    maxChangedResources: 5
+  # Match the image string in an existing Deployment exactly. Omit versions
+  # if it runs a digest from CI or the registry. Allow its version in the
+  # tagPattern below in that case.
+  versions:
+    - {version: v1, image: "registry.example.org/shop/shipping:v1", replicas: 2}
+  artifactSource:
+    repository: registry.example.org/shop/shipping
+    tagPattern: "v[2-9]|v[1-9][0-9]+"
+    replicas: 2
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: shop-shipping
+  namespace: agentcd
+spec:
+  rules:
+  - subjects: ["system:serviceaccount:shop:shipping-ci"]
+    namespaces: [shop]
+    apps: [shipping]
+    actions: [read, register]
+    images: ["registry.example.org/shop/shipping@sha256:*"]
+  - subjects: ["system:serviceaccount:shop:shipping-agent"]
+    namespaces: [shop]
+    apps: [shipping]
+    actions: [read, adopt, release, submit, operation, decide, control, pause, resume, takeover, handback, renew, cancel, cancelActive, resolve, rollback, rollbackCreated, deploy, image, scale, ready, observe, endpoints, drain, service, decision]
+    resources:
+      Deployment: [shipping, shipping-green]
+      Service: [shipping, shipping-preview]
+    images: ["registry.example.org/shop/shipping:v1", "registry.example.org/shop/shipping@sha256:*"]
+    maxReplicas: 4

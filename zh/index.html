@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentCD · 面向 AI Agent 的持续交付系统</title>
+  <meta name="description" content="AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上发布无状态应用，支持渐进式发布、自动回退、事件订阅和漂移修复。">
+  <link rel="alternate" hreflang="zh-CN" href="../zh/">
+  <link rel="alternate" hreflang="en" href="../">
+  <link rel="icon" href="../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../assets/base.css">
+  <link rel="stylesheet" href="../assets/home.css">
+  <link rel="stylesheet" href="../assets/demo.css"><link rel="stylesheet" href="../assets/cluster.css"><link rel="stylesheet" href="../assets/handoff.css">
+  <script src="../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../zh/"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="主导航">
+        <a data-page="home" href="../zh/" aria-current="page">首页</a><a data-page="demo" href="../zh/#demo" >发布演示</a><a data-page="docs" href="../zh/docs/" >文档</a><a data-page="api" href="../zh/docs/api/" >API 参考</a><a data-page="reports" href="../zh/docs/verification/" >验收</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="搜索文档" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>搜索文档</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../" hreflang="en" lang="en" title="English"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+EN</a>
+        <button class="theme icon-btn" aria-label="切换为深色模式"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="主菜单" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero shell">
+      <div class="hero-copy">
+        <a class="news" href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0"><span>v1.0.0</span>下载与发行说明 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</a>
+        <h1>面向 AI Agent 的<br>持续交付系统<span class="period"></span></h1>
+        <p>Agent 从外部观测平台获取证据，决定放量或回退。<br class="wide">AgentCD 在 Kubernetes 上执行发布、核验资源并记录结果。</p>
+        <div class="cta"><a class="btn primary" href="../zh/docs/quickstart/">快速开始 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</a>
+        <a class="btn secondary" href="#demo"><svg aria-hidden="true"
+  class="lucide lucide-circle-play"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z" />
+  <circle cx="12" cy="12" r="10" />
+</svg>
+ 发布演示</a></div>
+      </div>
+      <div class="hero-art"><svg viewBox="0 0 720 530" xmlns="http://www.w3.org/2000/svg" class="illustration" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round">
+    <defs>
+      <linearGradient id="face" x2=".9" y2="1"><stop stop-color="#07ca79"/><stop offset="1" stop-color="#009e57"/></linearGradient>
+      <linearGradient id="side" x2=".95" y2=".15"><stop stop-color="#007848"/><stop offset="1" stop-color="#00965a"/></linearGradient>
+      <linearGradient id="cap" x1=".2" y1=".1" x2=".75" y2="1"><stop stop-color="#4cde98"/><stop offset="1" stop-color="#03ba6c"/></linearGradient>
+      <filter id="blur" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="9"/></filter>
+      <marker id="pin" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7">
+        <circle cx="4" cy="4" r="2.7" fill="var(--paper)" stroke="var(--trace)" stroke-width="1.4"/>
+      </marker>
+      <pattern id="mesh" width="84" height="45.36" patternUnits="userSpaceOnUse">
+        <path class="gridline" d="M0 0 84 45.36M84 0 0 45.36"/>
+      </pattern>
+      <radialGradient id="fade"><stop offset=".32" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+      <mask id="grid-mask"><rect width="720" height="530" fill="url(#fade)"/></mask>
+    </defs>
+    <rect width="720" height="530" fill="url(#mesh)" mask="url(#grid-mask)"/>
+    <g class="guide">
+      <path d="M51 184 362 16 676 186M35 331 361 507 689 330M361 37v454M48 240l552 298M679 237 154 521M61 304 577 25M673 310 155 30"/>
+    </g>
+    <path class="cross bright" d="M56 183h8m-4-4v8"/><path class="cross " d="M449 70h8m-4-4v8"/><path class="cross " d="M323 453h8m-4-4v8"/><path class="cross bright" d="M609 67h8m-4-4v8"/><path class="cross " d="M682 326h8m-4-4v8"/><path class="cross " d="M190 71h8m-4-4v8"/><path class="cross bright" d="M76 302h8m-4-4v8"/><path class="cross " d="M488 465h8m-4-4v8"/><path class="cross " d="M363 30h8m-4-4v8"/><path class="cross bright" d="M244 484h8m-4-4v8"/><path class="cross " d="M553 286h8m-4-4v8"/><path class="cross " d="M31 261h8m-4-4v8"/><path class="cross bright" d="M633 228h8m-4-4v8"/>
+    <g fill="none" class="traces" marker-end="url(#pin)">
+    <path d="M125 156l24 13 33-18 88 47v34" class="route"/><path d="M559 151l-32 17-27-14-60 32v41" class="route"/><path d="M104 403l75-41v-29l74-40" class="route"/><path d="M603 387l-58-32v-29l-61-33" class="route"/><path d="M237 316l-21 11v44l-47 25v37l-40 21" class="trace"/><path d="M484 319l27 14v38l50 27v21l34 18" class="trace"/><path d="M286 361l-61 33v52l-46 25" class="trace"/><path d="M441 362l37 20v31l42 23" class="trace"/><path d="M297 365l-52 28v22l74 40v23" class="trace"/><path d="M420 365l36 20v18l-60 33v39" class="trace"/><path d="M144 187l56 30v43l49 26" class="trace"/><path d="M562 182l-52 28v42l-50 27" class="trace"/><path d="M91 186l49 26v51l31 17" class="fine"/><path d="M604 135l65 35v49l-39 21" class="fine"/><path d="M129 354l-85-46v-38l47-25" class="fine"/><path d="M628 340l29-16v-36l-40-22" class="fine"/><path d="M243 201v-50l-32-17V86l47-25" class="fine"/><path d="M470 191v-58l37-20V66l-27-15" class="fine"/>
+    </g>
+    <g fill="none" class="signal"><path d="M125 156l24 13 33-18 88 47v34" style="animation-delay:-0s"/><path d="M559 151l-32 17-27-14-60 32v41" style="animation-delay:-0.8s"/><path d="M104 403l75-41v-29l74-40" style="animation-delay:-1.6s"/><path d="M603 387l-58-32v-29l-61-33" style="animation-delay:-2.4000000000000004s"/></g>
+    <g transform="translate(119 126)">
+    <path class="ground" d="M-65 40 0 4.899999999999999 65 40 0 75.1Z"/>
+    <g transform="translate(0 30)" class="base tile">
+    <path class="left-face" d="M-62 0V2q0 6 6 9.24L0 41.480000000000004l2 -4V0Z"/>
+    <path class="right-face" d="M62 0V2q0 6 -6 9.24L0 41.480000000000004V0Z"/>
+    <path class="edge" d="M-62 0V2q0 6 6 9.24L-6 38.24q6 3.24 12 0L56 11.24q6 -3.24 6 -9.24V0M0 31.860000000000003v8"/>
+    <path class="lid" d="M-59 1.62q-6 -1.62 0 -3.24L-6 -30.240000000000002q6 -3.24 12 0L59 -1.62q6 1.62 0 3.24L6 30.240000000000002q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 6)" class="shell tile">
+    <path class="left-face" d="M-65 0V17q0 6 6 9.24L0 58.1l2 -4V0Z"/>
+    <path class="right-face" d="M65 0V17q0 6 -6 9.24L0 58.1V0Z"/>
+    <path class="edge" d="M-65 0V17q0 6 6 9.24L-6 54.86q6 3.24 12 0L59 26.240000000000002q6 -3.24 6 -9.24V0M0 33.480000000000004v23"/>
+    <path class="lid" d="M-62 1.62q-6 -1.62 0 -3.24L-6 -31.86q6 -3.24 12 0L62 -1.62q6 1.62 0 3.24L6 31.86q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 0)" class="shell tile">
+    <path class="left-face" d="M-65 0V0q0 6 6 9.24L0 41.1l2 -4V0Z"/>
+    <path class="right-face" d="M65 0V0q0 6 -6 9.24L0 41.1V0Z"/>
+    <path class="edge" d="M-65 0V0q0 6 6 9.24L-6 37.86q6 3.24 12 0L59 9.24q6 -3.24 6 -9.24V0M0 33.480000000000004v6"/>
+    <path class="lid" d="M-62 1.62q-6 -1.62 0 -3.24L-6 -31.86q6 -3.24 12 0L62 -1.62q6 1.62 0 3.24L6 31.86q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(-54 18) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <g transform="translate(32 32) skewY(-28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g fill="none" stroke="currentColor" stroke-width="4" transform="scale(0.97) matrix(.94 0.51 -0.94 .51 0 0)"><path d="m-23-15 15 15-15 15M-1 15h21" stroke-width="5.8"/></g>
+    </g>
+    <g transform="translate(597 124)">
+    <path class="ground" d="M-64 40 0 5.439999999999998 64 40 0 74.56Z"/>
+    <g transform="translate(0 30)" class="base tile">
+    <path class="left-face" d="M-61 0V2q0 6 6 9.24L0 40.940000000000005l2 -4V0Z"/>
+    <path class="right-face" d="M61 0V2q0 6 -6 9.24L0 40.940000000000005V0Z"/>
+    <path class="edge" d="M-61 0V2q0 6 6 9.24L-6 37.7q6 3.24 12 0L55 11.24q6 -3.24 6 -9.24V0M0 31.320000000000004v8"/>
+    <path class="lid" d="M-58 1.62q-6 -1.62 0 -3.24L-6 -29.700000000000003q6 -3.24 12 0L58 -1.62q6 1.62 0 3.24L6 29.700000000000003q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 6)" class="shell tile">
+    <path class="left-face" d="M-64 0V17q0 6 6 9.24L0 57.56l2 -4V0Z"/>
+    <path class="right-face" d="M64 0V17q0 6 -6 9.24L0 57.56V0Z"/>
+    <path class="edge" d="M-64 0V17q0 6 6 9.24L-6 54.32q6 3.24 12 0L58 26.240000000000002q6 -3.24 6 -9.24V0M0 32.940000000000005v23"/>
+    <path class="lid" d="M-61 1.62q-6 -1.62 0 -3.24L-6 -31.32q6 -3.24 12 0L61 -1.62q6 1.62 0 3.24L6 31.32q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 0)" class="shell tile">
+    <path class="left-face" d="M-64 0V0q0 6 6 9.24L0 40.56l2 -4V0Z"/>
+    <path class="right-face" d="M64 0V0q0 6 -6 9.24L0 40.56V0Z"/>
+    <path class="edge" d="M-64 0V0q0 6 6 9.24L-6 37.32q6 3.24 12 0L58 9.24q6 -3.24 6 -9.24V0M0 32.940000000000005v6"/>
+    <path class="lid" d="M-61 1.62q-6 -1.62 0 -3.24L-6 -31.32q6 -3.24 12 0L61 -1.62q6 1.62 0 3.24L6 31.32q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(-53 18) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <g transform="translate(31 32) skewY(-28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g fill="none" stroke="currentColor" stroke-width="4" transform="scale(0.96) matrix(.94 0.51 -0.94 .51 0 0)"><path d="M-13-13v27m26-27q0 12-12 14t-14 12" />
+    <g fill="var(--chip)"><circle cx="-13" cy="-18" r="5.8"/><circle cx="-13" cy="18" r="5.8"/><circle cx="13" cy="-18" r="5.8"/></g></g>
+    </g>
+    <g transform="translate(362 0)">
+    <path class="ground" d="M-150 346 0 266 150 346 0 426Z"/>
+    <g transform="translate(0 312)" class="base tile">
+    <path class="left-face" d="M-140 0V22q0 8 8 12.32L0 105.60000000000001l2 -4V0Z"/>
+    <path class="right-face" d="M140 0V22q0 8 -8 12.32L0 105.60000000000001V0Z"/>
+    <path class="edge" d="M-140 0V22q0 8 8 12.32L-8 101.28q8 4.32 16 0L132 34.32q8 -4.32 8 -12.32V0M0 73.44000000000001v30"/>
+    <path class="lid" d="M-136 2.16q-8 -2.16 0 -4.32L-8 -71.28q8 -4.32 16 0L136 -2.16q8 2.16 0 4.32L8 71.28q-8 4.32 -16 0Z"/>
+  </g>
+    <g transform="translate(24 383) skewY(-28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/><rect x="25.799999999999997" width="1.8" height="6" rx=".9"/><rect x="30.099999999999998" width="1.8" height="6" rx=".9"/><rect x="34.4" width="1.8" height="6" rx=".9"/><rect x="38.699999999999996" width="1.8" height="6" rx=".9"/><rect x="43" width="1.8" height="6" rx=".9"/><rect x="47.3" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g transform="translate(-119 335) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/><rect x="16" width="4.4" height="4.4" rx="1.5" fill="currentColor"/><rect x="24" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <g transform="translate(0 300)" class="stripe tile">
+    <path class="left-face" d="M-131 0V8q0 6 6 9.24L0 84.74000000000001l2 -4V0Z"/>
+    <path class="right-face" d="M131 0V8q0 6 -6 9.24L0 84.74000000000001V0Z"/>
+    <path class="edge" d="M-131 0V8q0 6 6 9.24L-6 81.50000000000001q6 3.24 12 0L125 17.240000000000002q6 -3.24 6 -9.24V0M0 69.12v14"/>
+    <path class="lid" d="M-128 1.62q-6 -1.62 0 -3.24L-6 -67.50000000000001q6 -3.24 12 0L128 -1.62q6 1.62 0 3.24L6 67.50000000000001q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 274)" class="shell tile">
+    <path class="left-face" d="M-146 0V17q0 8 8 12.32L0 103.84l2 -4V0Z"/>
+    <path class="right-face" d="M146 0V17q0 8 -8 12.32L0 103.84V0Z"/>
+    <path class="edge" d="M-146 0V17q0 8 8 12.32L-8 99.52000000000001q8 4.32 16 0L138 29.32q8 -4.32 8 -12.32V0M0 76.68v25"/>
+    <path class="lid" d="M-142 2.16q-8 -2.16 0 -4.32L-8 -74.52000000000001q8 -4.32 16 0L142 -2.16q8 2.16 0 4.32L8 74.52000000000001q-8 4.32 -16 0Z"/>
+  </g>
+    <g transform="translate(-67 326) skewY(28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/><rect x="25.799999999999997" width="1.8" height="6" rx=".9"/><rect x="30.099999999999998" width="1.8" height="6" rx=".9"/><rect x="34.4" width="1.8" height="6" rx=".9"/><rect x="38.699999999999996" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g transform="translate(-129 291) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/><rect x="16" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <path d="M64 330l40-21" stroke="currentColor" stroke-width="4"/>
+    <path d="M66 329l14-7.4" stroke="#24e393" stroke-width="2.6"/>
+    <path class="gridline" d="M-127 274 0 205 127 274 0 343Z"/>
+    <g transform="scale(1 1) translate(0 0)"><path d="m89 287 12 6m-19-2 12 6m-19-2 12 6m-19-2 12 6" class="gridline"/></g><g transform="scale(-1 1) translate(0 0)"><path d="m89 287 12 6m-19-2 12 6m-19-2 12 6m-19-2 12 6" class="gridline"/></g><g transform="scale(1 -1) translate(0 -548)"><path d="m89 287 12 6m-19-2 12 6m-19-2 12 6m-19-2 12 6" class="gridline"/></g><g transform="scale(-1 -1) translate(0 -548)"><path d="m89 287 12 6m-19-2 12 6m-19-2 12 6m-19-2 12 6" class="gridline"/></g>
+    <path d="M-103 273 0 218 103 273 0 328Z" fill="#171717" opacity=".14" filter="url(#blur)"/>
+    <g class="core">
+      <g transform="translate(0 141)" class="emerald tile">
+    <path class="left-face" d="M-102 0V107q0 4 4 6.16L0 166.08l2 -4V0Z"/>
+    <path class="right-face" d="M102 0V107q0 4 -4 6.16L0 166.08V0Z"/>
+    <path class="edge" d="M-102 0V107q0 4 4 6.16L-4 163.92000000000002q4 2.16 8 0L98 113.16q4 -2.16 4 -6.16V0M0 54.00000000000001v111"/>
+    <path class="lid" d="M-100 1.08q-4 -1.08 0 -2.16L-4 -52.92q4 -2.16 8 0L100 -1.08q4 1.08 0 2.16L4 52.92q-4 2.16 -8 0Z"/>
+  </g>
+      <path d="M-100 142 0 196 100 142M0 196V305" fill="none" stroke="#66f1b3" stroke-width="1.7"/>
+      <path d="M-90 141 0 92.5 90 141 0 189Z" fill="none" stroke="#8af6c9" stroke-width=".95"/>
+      <g transform="matrix(1 0.54 0 1 -102 141)">
+        <image href="../assets/agentcd.svg" x="15" y="18" width="72" height="72" style="filter:brightness(0) invert(1)"/>
+      </g>
+      <g transform="skewY(-28.37)">
+        <path d="M13 289h76M13 284h39" stroke="#006139" stroke-width="1"/>
+        <rect x="16" y="210" width="7.5" height="4.5" fill="#ecfff6" rx="1.3"/><rect x="28" y="210" width="7.5" height="4.5" fill="#ecfff6" rx="1.3"/><rect x="40" y="210" width="7.5" height="4.5" fill="#ecfff6" rx="1.3"/>
+        <path stroke="#006139" stroke-width="2.5" d="M56 259v15"/><path stroke="#006139" stroke-width="2.5" d="M60 259v15"/><path stroke="#006139" stroke-width="2.5" d="M64 259v15"/><path stroke="#006139" stroke-width="2.5" d="M68 259v15"/><path stroke="#006139" stroke-width="2.5" d="M72 259v15"/><path stroke="#006139" stroke-width="2.5" d="M76 259v15"/><path stroke="#006139" stroke-width="2.5" d="M80 259v15"/><path stroke="#006139" stroke-width="2.5" d="M84 259v15"/><path stroke="#006139" stroke-width="2.5" d="M88 259v15"/>
+      </g>
+    </g>
+  </g>
+    <g transform="translate(110 345)">
+    <path class="ground" d="M-73 40 0 0.5799999999999983 73 40 0 79.42Z"/>
+    <g transform="translate(0 30)" class="base tile">
+    <path class="left-face" d="M-70 0V2q0 6 6 9.24L0 45.800000000000004l2 -4V0Z"/>
+    <path class="right-face" d="M70 0V2q0 6 -6 9.24L0 45.800000000000004V0Z"/>
+    <path class="edge" d="M-70 0V2q0 6 6 9.24L-6 42.56q6 3.24 12 0L64 11.24q6 -3.24 6 -9.24V0M0 36.18000000000001v8"/>
+    <path class="lid" d="M-67 1.62q-6 -1.62 0 -3.24L-6 -34.56q6 -3.24 12 0L67 -1.62q6 1.62 0 3.24L6 34.56q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 6)" class="shell tile">
+    <path class="left-face" d="M-73 0V17q0 6 6 9.24L0 62.42l2 -4V0Z"/>
+    <path class="right-face" d="M73 0V17q0 6 -6 9.24L0 62.42V0Z"/>
+    <path class="edge" d="M-73 0V17q0 6 6 9.24L-6 59.18q6 3.24 12 0L67 26.240000000000002q6 -3.24 6 -9.24V0M0 37.800000000000004v23"/>
+    <path class="lid" d="M-70 1.62q-6 -1.62 0 -3.24L-6 -36.18q6 -3.24 12 0L70 -1.62q6 1.62 0 3.24L6 36.18q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 0)" class="shell tile">
+    <path class="left-face" d="M-73 0V0q0 6 6 9.24L0 45.42l2 -4V0Z"/>
+    <path class="right-face" d="M73 0V0q0 6 -6 9.24L0 45.42V0Z"/>
+    <path class="edge" d="M-73 0V0q0 6 6 9.24L-6 42.18q6 3.24 12 0L67 9.24q6 -3.24 6 -9.24V0M0 37.800000000000004v6"/>
+    <path class="lid" d="M-70 1.62q-6 -1.62 0 -3.24L-6 -36.18q6 -3.24 12 0L70 -1.62q6 1.62 0 3.24L6 36.18q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(-62 18) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <g transform="translate(40 32) skewY(-28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g fill="none" stroke="currentColor" stroke-width="4" transform="scale(1.09) matrix(.94 -0.51 0.94 .51 0 0)"><circle r="22" stroke-width="5"/>
+  <g transform="rotate(0)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(51.42857142857143)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(102.85714285714286)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(154.28571428571428)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(205.71428571428572)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(257.14285714285717)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g><g transform="rotate(308.57142857142856)">
+    <path d="M-2-6 -1.4-25h2.8L2-6Z" fill="currentColor" stroke-width=".8"/>
+    <path d="M0-21v-11" stroke-width="4.2"/>
+  </g>
+  <circle r="6.3" stroke-width="4.7"/></g>
+    </g>
+    <g transform="translate(601 341)">
+    <path class="ground" d="M-67 40 0 3.8200000000000003 67 40 0 76.18Z"/>
+    <g transform="translate(0 30)" class="base tile">
+    <path class="left-face" d="M-64 0V2q0 6 6 9.24L0 42.56l2 -4V0Z"/>
+    <path class="right-face" d="M64 0V2q0 6 -6 9.24L0 42.56V0Z"/>
+    <path class="edge" d="M-64 0V2q0 6 6 9.24L-6 39.32q6 3.24 12 0L58 11.24q6 -3.24 6 -9.24V0M0 32.940000000000005v8"/>
+    <path class="lid" d="M-61 1.62q-6 -1.62 0 -3.24L-6 -31.32q6 -3.24 12 0L61 -1.62q6 1.62 0 3.24L6 31.32q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 6)" class="shell tile">
+    <path class="left-face" d="M-67 0V17q0 6 6 9.24L0 59.18l2 -4V0Z"/>
+    <path class="right-face" d="M67 0V17q0 6 -6 9.24L0 59.18V0Z"/>
+    <path class="edge" d="M-67 0V17q0 6 6 9.24L-6 55.94q6 3.24 12 0L61 26.240000000000002q6 -3.24 6 -9.24V0M0 34.56v23"/>
+    <path class="lid" d="M-64 1.62q-6 -1.62 0 -3.24L-6 -32.94q6 -3.24 12 0L64 -1.62q6 1.62 0 3.24L6 32.94q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(0 0)" class="shell tile">
+    <path class="left-face" d="M-67 0V0q0 6 6 9.24L0 42.18l2 -4V0Z"/>
+    <path class="right-face" d="M67 0V0q0 6 -6 9.24L0 42.18V0Z"/>
+    <path class="edge" d="M-67 0V0q0 6 6 9.24L-6 38.94q6 3.24 12 0L61 9.24q6 -3.24 6 -9.24V0M0 34.56v6"/>
+    <path class="lid" d="M-64 1.62q-6 -1.62 0 -3.24L-6 -32.94q6 -3.24 12 0L64 -1.62q6 1.62 0 3.24L6 32.94q-6 3.24 -12 0Z"/>
+  </g>
+    <g transform="translate(-56 18) skewY(28.37)">
+    <rect x="0" width="4.4" height="4.4" rx="1.5" fill="var(--brand)"/><rect x="8" width="4.4" height="4.4" rx="1.5" fill="currentColor"/>
+  </g>
+    <g transform="translate(34 32) skewY(-28.37)" fill="currentColor">
+    <rect x="0" width="1.8" height="6" rx=".9"/><rect x="4.3" width="1.8" height="6" rx=".9"/><rect x="8.6" width="1.8" height="6" rx=".9"/><rect x="12.899999999999999" width="1.8" height="6" rx=".9"/><rect x="17.2" width="1.8" height="6" rx=".9"/><rect x="21.5" width="1.8" height="6" rx=".9"/>
+    </g>
+    <g fill="none" stroke="currentColor" stroke-width="4" transform="scale(1.00) matrix(.94 -0.51 0.94 .51 0 0)"><path d="M0-25c8 5 13 6 21 8v14C21 11 13 20 0 26-13 20-21 11-21-3v-14c8-2 13-3 21-8Z"/><path d="m-9 0 6 6 13-14" stroke="var(--brand)" stroke-width="5"/></g>
+    </g>
+    <g transform="translate(192 239)" class="emerald tile">
+    <path class="left-face" d="M-10 0V9q0 1 1 1.54L0 15.4l2 -4V0Z"/>
+    <path class="right-face" d="M10 0V9q0 1 -1 1.54L0 15.4V0Z"/>
+    <path class="edge" d="M-10 0V9q0 1 1 1.54L-1 14.86q1 0.54 2 0L9 10.54q1 -0.54 1 -1.54V0M0 5.130000000000001v10"/>
+    <path class="lid" d="M-9.5 0.27q-1 -0.27 0 -0.54L-1 -4.86q1 -0.54 2 0L9.5 -0.27q1 0.27 0 0.54L1 4.86q-1 0.54 -2 0Z"/>
+  </g><g transform="translate(537 247)" class="emerald tile">
+    <path class="left-face" d="M-10 0V9q0 1 1 1.54L0 15.4l2 -4V0Z"/>
+    <path class="right-face" d="M10 0V9q0 1 -1 1.54L0 15.4V0Z"/>
+    <path class="edge" d="M-10 0V9q0 1 1 1.54L-1 14.86q1 0.54 2 0L9 10.54q1 -0.54 1 -1.54V0M0 5.130000000000001v10"/>
+    <path class="lid" d="M-9.5 0.27q-1 -0.27 0 -0.54L-1 -4.86q1 -0.54 2 0L9.5 -0.27q1 0.27 0 0.54L1 4.86q-1 0.54 -2 0Z"/>
+  </g><g transform="translate(243 407)" class="emerald tile">
+    <path class="left-face" d="M-10 0V9q0 1 1 1.54L0 15.4l2 -4V0Z"/>
+    <path class="right-face" d="M10 0V9q0 1 -1 1.54L0 15.4V0Z"/>
+    <path class="edge" d="M-10 0V9q0 1 1 1.54L-1 14.86q1 0.54 2 0L9 10.54q1 -0.54 1 -1.54V0M0 5.130000000000001v10"/>
+    <path class="lid" d="M-9.5 0.27q-1 -0.27 0 -0.54L-1 -4.86q1 -0.54 2 0L9.5 -0.27q1 0.27 0 0.54L1 4.86q-1 0.54 -2 0Z"/>
+  </g><g transform="translate(488 404)" class="emerald tile">
+    <path class="left-face" d="M-10 0V9q0 1 1 1.54L0 15.4l2 -4V0Z"/>
+    <path class="right-face" d="M10 0V9q0 1 -1 1.54L0 15.4V0Z"/>
+    <path class="edge" d="M-10 0V9q0 1 1 1.54L-1 14.86q1 0.54 2 0L9 10.54q1 -0.54 1 -1.54V0M0 5.130000000000001v10"/>
+    <path class="lid" d="M-9.5 0.27q-1 -0.27 0 -0.54L-1 -4.86q1 -0.54 2 0L9.5 -0.27q1 0.27 0 0.54L1 4.86q-1 0.54 -2 0Z"/>
+  </g>
+  </svg></div>
+    </section>
+    <section class="features" aria-label="核心能力">
+      <div class="shell feature-list">
+        <a href="../zh/docs/maintenance/#订阅与确认">
+          <svg class="symbol" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M6 23H4l4-7v-3a10 10 0 0 1 20 0v3l4 7H6Zm7 5a5 5 0 0 0 10 0"/><circle class="accent" cx="28" cy="8" r="5" fill="var(--paper)"/></svg>
+          <h2>应用事件订阅 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</h2>
+          <p>订阅待评审、熔断和漂移事件，断线后从确认的位置接续。</p></a><a href="../zh/docs/progressive-delivery/">
+          <svg class="symbol" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M8 10v16m0-8h10a9 9 0 0 0 9-9m-12 9a12 12 0 0 1 10 6"/><circle cx="8" cy="7" r="3.5"/><circle cx="8" cy="29" r="3.5"/><circle cx="27" cy="7" r="3.5"/><circle class="accent" cx="27" cy="28.5" r="4"/></svg>
+          <h2>渐进式发布 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</h2>
+          <p>蓝绿一次切换，灰度逐档放量。Agent 核对每档指标后再做决定。</p></a><a href="../zh/docs/maintenance/#保留策略">
+          <svg class="symbol" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><rect x="3" y="5" width="30" height="7" rx="2"/><path d="M6 12v16q0 3 3 3h18q3 0 3-3V12"/><path class="accent" d="M14 19h8"/></svg>
+          <h2>制品与历史归档 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</h2>
+          <p>按策略归档旧版本和任务，保留稳定版与回退所需的制品。</p></a><a href="../zh/docs/maintenance/#巡检和修复">
+          <svg class="symbol" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M18 2.8C14 6 9 7 5.5 7.5V17C5.5 25 11 30 18 33c7-3 12.5-8 12.5-16V7.5C26 7 22 6 18 2.8Z"/><path class="accent" d="m12.8 17.8 3.5 3.5 7.3-7.5"/></svg>
+          <h2>稳定版巡检 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</h2>
+          <p>对照稳定版检查集群资源。默认只通知，获授权后可审批修复。</p></a>
+      </div>
+    </section>
+    <section id="demo" class="shell walkthrough" aria-labelledby="walk-title">
+    <div class="demo-intro">
+      <div>
+        <a id="reproduce" href="../zh/docs/quickstart/">在本地复现 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</a>
+        <a id="repair-guide" hidden href="../zh/docs/maintenance/#巡检和修复">修复指南 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</a>
+        <a id="handoff-guide" hidden href="../zh/docs/autonomy/#认领与交接">交接指南 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</a>
+        <h2 id="walk-title">Agent 驱动的灰度发布</h2>
+      </div>
+      <div class="scenarios" role="group" aria-label="选择演示场景">
+        <button data-scenario="normal" aria-pressed="true">正常发布</button><button data-scenario="business" aria-pressed="false">业务未达标</button><button data-scenario="timeout" aria-pressed="false">决策超时</button><button data-scenario="drift" aria-pressed="false">漂移修复</button><button data-scenario="handoff" aria-pressed="false">多 Agent 协作</button>
+      </div>
+    </div>
+    <div class="demo">
+      <div class="mission">
+        <svg aria-hidden="true"
+  class="lucide lucide-user-round"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="8" r="5" />
+  <path d="M20 21a8 8 0 0 0-16 0" />
+</svg>
+<b>shop/catalog</b><span id="versions">v1 → v2</span>
+        <span class="run-id">run-7c2a…</span>
+        <div id="handoff-steps" role="group" aria-label="跳转到协作阶段">
+          <button data-milestone="claim"><i aria-hidden="true">1</i>认领</button><button data-milestone="offer"><i aria-hidden="true">2</i>邀请</button><button data-milestone="accept"><i aria-hidden="true">3</i>接手</button><button data-milestone="resume"><i aria-hidden="true">4</i>放量</button><button data-milestone="verify"><i aria-hidden="true">5</i>核验</button>
+        </div>
+        <span class="goal">订单接受率至少 98%，每档评审后再放量。</span>
+        <small>模拟数据</small>
+      </div>
+      <div class="actors">
+        <div class="actor" data-actor="metrics">
+    <svg viewBox="0 0 112 105" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m56 52 51 23-51 25L5 75Z" stroke="none" fill="var(--rule)" opacity=".55"/>
+      <path d="M7 66v8q0 3 4 5l40 18q5 2 10 0l40-18q4-2 4-5v-8Z" fill="var(--metal)" stroke-width="1.6"/>
+      <path d="m51 43-41 19q-7 4 0 8l41 19q5 2 10 0l41-19q7-4 0-8L61 43q-5-2-10 0Z" fill="var(--paper)" stroke-width="1.6"/>
+      <path d="m19 77 8 3.6" stroke="var(--brand)" stroke-width="3"/>
+      <path d="m83 84 9-4m-9 4v-3" stroke-width="1.2"/>
+      <g class="actor-symbol"><path d="M49 54h14v12l7 4H42l7-4Z" fill="var(--metal)"/>
+    <rect x="22" y="17" width="68" height="45" rx="6" fill="var(--paper)"/>
+    <path d="M22 54h68M29 25h2m4 0h2"/>
+    <path d="M30 44h9l6-9 7 12 8-18 7 12 5-5h10" stroke="var(--brand)" stroke-width="3.5"/></g>
+    </svg>
+    <strong>观测平台</strong><small>提供分版本指标</small>
+  </div>
+        <div class="connection" aria-hidden="true">
+    <div data-route="metrics-agent"><span>返回样本</span><i></i></div>
+    <div data-route="agent-metrics"><i></i><span>外部查询</span></div>
+  </div>
+        <div class="actor" data-actor="agent">
+    <svg viewBox="0 0 112 105" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m56 52 51 23-51 25L5 75Z" stroke="none" fill="var(--rule)" opacity=".55"/>
+      <path d="M7 66v8q0 3 4 5l40 18q5 2 10 0l40-18q4-2 4-5v-8Z" fill="var(--metal)" stroke-width="1.6"/>
+      <path d="m51 43-41 19q-7 4 0 8l41 19q5 2 10 0l41-19q7-4 0-8L61 43q-5-2-10 0Z" fill="var(--paper)" stroke-width="1.6"/>
+      <path d="m19 77 8 3.6" stroke="var(--brand)" stroke-width="3"/>
+      <path d="m83 84 9-4m-9 4v-3" stroke-width="1.2"/>
+      <g class="actor-symbol"><path d="M56 30V16"/><circle cx="56" cy="13" r="4" fill="var(--brand)"/>
+    <rect x="20" y="40" width="72" height="16" rx="5" fill="var(--metal)"/>
+    <rect x="26" y="25" width="60" height="44" rx="15" fill="var(--paper)"/>
+    <rect x="33" y="34" width="46" height="26" rx="10" fill="var(--ink)"/>
+    <path d="M46 44v6m20-6v6" stroke="var(--brand)" stroke-width="5"/></g>
+    </svg>
+    <strong>AI Agent</strong><small>评审与决策</small>
+  </div>
+        <div class="connection" aria-hidden="true">
+    <div data-route="agent-cd"><span>MCP 请求</span><i></i></div>
+    <div data-route="cd-agent"><i></i><span>执行状态</span></div>
+  </div>
+        <div class="team">
+    <div class="actor" data-actor="agentA">
+    <svg viewBox="0 0 112 105" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m56 52 51 23-51 25L5 75Z" stroke="none" fill="var(--rule)" opacity=".55"/>
+      <path d="M7 66v8q0 3 4 5l40 18q5 2 10 0l40-18q4-2 4-5v-8Z" fill="var(--metal)" stroke-width="1.6"/>
+      <path d="m51 43-41 19q-7 4 0 8l41 19q5 2 10 0l41-19q7-4 0-8L61 43q-5-2-10 0Z" fill="var(--paper)" stroke-width="1.6"/>
+      <path d="m19 77 8 3.6" stroke="var(--brand)" stroke-width="3"/>
+      <path d="m83 84 9-4m-9 4v-3" stroke-width="1.2"/>
+      <g class="actor-symbol"><path d="M56 30V16"/><circle cx="56" cy="13" r="4" fill="var(--brand)"/>
+    <rect x="20" y="40" width="72" height="16" rx="5" fill="var(--metal)"/>
+    <rect x="26" y="25" width="60" height="44" rx="15" fill="var(--paper)"/>
+    <rect x="33" y="34" width="46" height="26" rx="10" fill="var(--ink)"/>
+    <path d="M46 44v6m20-6v6" stroke="var(--brand)" stroke-width="5"/></g>
+    </svg>
+    <strong>Agent A</strong><small>待认领</small>
+  </div>
+    <div class="actor" data-actor="agentB">
+    <svg viewBox="0 0 112 105" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m56 52 51 23-51 25L5 75Z" stroke="none" fill="var(--rule)" opacity=".55"/>
+      <path d="M7 66v8q0 3 4 5l40 18q5 2 10 0l40-18q4-2 4-5v-8Z" fill="var(--metal)" stroke-width="1.6"/>
+      <path d="m51 43-41 19q-7 4 0 8l41 19q5 2 10 0l41-19q7-4 0-8L61 43q-5-2-10 0Z" fill="var(--paper)" stroke-width="1.6"/>
+      <path d="m19 77 8 3.6" stroke="var(--brand)" stroke-width="3"/>
+      <path d="m83 84 9-4m-9 4v-3" stroke-width="1.2"/>
+      <g class="actor-symbol"><path d="m42 30-7-13m35 13 7-13"/><circle cx="35" cy="16" r="3.5" fill="var(--brand)"/><circle cx="77" cy="16" r="3.5" fill="var(--brand)"/>
+    <rect x="20" y="40" width="72" height="16" rx="5" fill="var(--metal)"/>
+    <rect x="26" y="25" width="60" height="44" rx="18" fill="var(--brand-bg)"/>
+    <rect x="33" y="34" width="46" height="26" rx="11" fill="var(--ink)"/>
+    <path d="M42 48q4-7 8 0m12 0q4-7 8 0" stroke="var(--brand)" stroke-width="4"/></g>
+    </svg>
+    <strong>Agent B</strong><small>待命</small>
+  </div>
+  </div>
+  <div class="team-routes" aria-hidden="true">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" fill="none">
+      <defs><marker id="team-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+        <path d="M0 0L8 4 0 8Z" fill="var(--brand)"/>
+      </marker></defs>
+      <path d="M0 25H31C58 25 46 50 75 50H100 M0 75H31C58 75 46 50 75 50H100"/>
+      <path data-route="agentA-cd" d="M0 25H31C58 25 46 50 75 50H100"/>
+    <path data-route="cd-agentA" d="M100 50H75C46 50 58 25 31 25H0"/>
+      <path data-route="agentB-cd" d="M0 75H31C58 75 46 50 75 50H100"/>
+    <path data-route="cd-agentB" d="M100 50H75C46 50 58 75 31 75H0"/>
+    </svg>
+    <span>MCP</span>
+  </div>
+        <div class="controller">
+          <div class="actor" data-actor="cd">
+    <svg viewBox="0 0 112 105" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m56 52 51 23-51 25L5 75Z" stroke="none" fill="var(--rule)" opacity=".55"/>
+      <path d="M7 66v8q0 3 4 5l40 18q5 2 10 0l40-18q4-2 4-5v-8Z" fill="var(--metal)" stroke-width="1.6"/>
+      <path d="m51 43-41 19q-7 4 0 8l41 19q5 2 10 0l41-19q7-4 0-8L61 43q-5-2-10 0Z" fill="var(--paper)" stroke-width="1.6"/>
+      <path d="m19 77 8 3.6" stroke="var(--brand)" stroke-width="3"/>
+      <path d="m83 84 9-4m-9 4v-3" stroke-width="1.2"/>
+      <g class="actor-symbol"><path d="M56 11 84 26V57L56 73 28 57V26Z" fill="#00af66" stroke="#047649"/>
+    <path d="M28 26 56 11 84 26 56 41Z" fill="#42df99" stroke="none"/>
+    <path d="M84 26V57L56 73V41Z" fill="#00824e" stroke="none"/>
+    <path d="M29 26.5 56 41 83 26.5M56 41v31" stroke="#9df7cb" stroke-width="1.5"/>
+    <image href="../assets/agentcd.svg" width="23" height="23" transform="matrix(1 .54 0 1 30.5 31.5)" style="filter:brightness(0) invert(1)"/>
+    <path d="m63 46 4-2m4-2 4-2" stroke="white" stroke-width="2.5"/></g>
+    </svg>
+    <strong>AgentCD</strong><small>执行与资源核验</small>
+  </div>
+          <div class="cluster-pipe" aria-hidden="true"><i data-route="cd-cluster"></i><i data-route="cluster-cd"></i></div>
+        </div>
+      </div>
+      <section class="cluster" data-actor="cluster" aria-labelledby="cluster-name">
+    <div class="cluster-key">
+      <h3 id="cluster-name"><svg aria-hidden="true"
+  class="lucide lucide-boxes"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3z" />
+  <path d="m7 16.5-4.74-2.85" />
+  <path d="m7 16.5 5-3" />
+  <path d="M7 16.5v5.17" />
+  <path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5z" />
+  <path d="m17 16.5-5-3" />
+  <path d="m17 16.5 4.74-2.85" />
+  <path d="M17 16.5v5.17" />
+  <path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0z" />
+  <path d="M12 8 7.26 5.15" />
+  <path d="m12 8 4.74-2.85" />
+  <path d="M12 13.5V8" />
+</svg>
+<strong>目标 K8s 集群</strong></h3>
+      <span><span>Namespace </span><code>shop</code></span>
+      <button id="inspect" aria-haspopup="dialog">资源详情 <svg aria-hidden="true"
+  class="lucide lucide-maximize-2"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M15 3h6v6" />
+  <path d="m21 3-7 7" />
+  <path d="m3 21 7-7" />
+  <path d="M9 21H3v-6" />
+</svg>
+</button>
+    </div>
+    <div class="topology">
+      <span class="col-head route-head"><span>HTTP</span>Route</span>
+      <span class="col-head service-head">Service</span>
+      <span class="col-head deployment-head">Deployment</span>
+      <span class="col-head ready-head">就绪 Pod</span>
+      <div class="ingress"><svg aria-hidden="true"
+  class="lucide lucide-route"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M9 5h8.5a1 1 0 0 1 0 7h-11a1 1 0 0 0 0 7H15" />
+  <circle cx="18" cy="19" r="3" />
+  <circle cx="6" cy="5" r="3" />
+</svg>
+<code>catalog-entry</code></div>
+      <div class="split" aria-hidden="true">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+          <path id="live-branch" d="M0 50H14Q22 50 22 41V31Q22 23 30 23H100"/>
+          <path id="preview-branch" d="M0 50H14Q22 50 22 59V69Q22 77 30 77H100"/>
+        </svg>
+      </div>
+      <span class="weight live" id="live-weight">100%</span>
+      <span class="weight preview" id="preview-weight">0%</span>
+      <div id="svc-live" class="service live"><code>catalog</code></div>
+      <div id="svc-preview" class="service preview"><code>catalog-preview</code></div>
+      <svg class="selectors" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <path id="preview-link" d="M0 77H100"/>
+        <path id="live-link" d="M0 23H100"/>
+      </svg>
+      <div class="workload blue" id="slot-blue" data-state="ready">
+    <code>catalog-blue</code><b>v1</b>
+    <span class="pod-pair"><svg class="pod" viewBox="0 0 24 26" aria-hidden="true" stroke-linejoin="round">
+  <path d="m12 1 10 5.5v12L12 25 2 18.5v-12Z" fill="currentColor"/>
+  <path d="m2 6.5 10 5.8 10-5.8L12 1Z" fill="white" opacity=".34"/>
+  <path d="M12 12.3 22 6.5v12L12 25Z" fill="#001a12" opacity=".2"/>
+  <path d="m2 6.5 10 5.8 10-5.8M12 12.3V25" stroke="var(--paper)" fill="none" opacity=".7"/>
+</svg><svg class="pod" viewBox="0 0 24 26" aria-hidden="true" stroke-linejoin="round">
+  <path d="m12 1 10 5.5v12L12 25 2 18.5v-12Z" fill="currentColor"/>
+  <path d="m2 6.5 10 5.8 10-5.8L12 1Z" fill="white" opacity=".34"/>
+  <path d="M12 12.3 22 6.5v12L12 25Z" fill="#001a12" opacity=".2"/>
+  <path d="m2 6.5 10 5.8 10-5.8M12 12.3V25" stroke="var(--paper)" fill="none" opacity=".7"/>
+</svg></span><span class="replicas">2/2</span>
+  </div>
+      <div class="workload green" id="slot-green" data-state="absent">
+    <code>catalog-green</code><b>—</b>
+    <span class="pod-pair"><svg class="pod" viewBox="0 0 24 26" aria-hidden="true" stroke-linejoin="round">
+  <path d="m12 1 10 5.5v12L12 25 2 18.5v-12Z" fill="currentColor"/>
+  <path d="m2 6.5 10 5.8 10-5.8L12 1Z" fill="white" opacity=".34"/>
+  <path d="M12 12.3 22 6.5v12L12 25Z" fill="#001a12" opacity=".2"/>
+  <path d="m2 6.5 10 5.8 10-5.8M12 12.3V25" stroke="var(--paper)" fill="none" opacity=".7"/>
+</svg><svg class="pod" viewBox="0 0 24 26" aria-hidden="true" stroke-linejoin="round">
+  <path d="m12 1 10 5.5v12L12 25 2 18.5v-12Z" fill="currentColor"/>
+  <path d="m2 6.5 10 5.8 10-5.8L12 1Z" fill="white" opacity=".34"/>
+  <path d="M12 12.3 22 6.5v12L12 25Z" fill="#001a12" opacity=".2"/>
+  <path d="m2 6.5 10 5.8 10-5.8M12 12.3V25" stroke="var(--paper)" fill="none" opacity=".7"/>
+</svg></span><span class="replicas">—</span>
+  </div>
+    </div>
+  </section><dialog id="resources" aria-labelledby="resource-title">
+    <div class="resource-content">
+      <div class="resource-heading">
+        <svg aria-hidden="true"
+  class="lucide lucide-boxes"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3z" />
+  <path d="m7 16.5-4.74-2.85" />
+  <path d="m7 16.5 5-3" />
+  <path d="M7 16.5v5.17" />
+  <path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5z" />
+  <path d="m17 16.5-5-3" />
+  <path d="m17 16.5 4.74-2.85" />
+  <path d="M17 16.5v5.17" />
+  <path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0z" />
+  <path d="M12 8 7.26 5.15" />
+  <path d="m12 8 4.74-2.85" />
+  <path d="M12 13.5V8" />
+</svg>
+<h3 id="resource-title">Kubernetes 资源详情</h3>
+        <button id="close-resources" class="icon-btn" aria-label="关闭资源详情" autofocus><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+      <div class="resource-path">Namespace <code>shop</code><span>Gateway <code>shop-http</code></span> <span>模拟数据</span></div>
+      <div class="resource-change" role="status" aria-atomic="true">
+        <strong id="change-title"></strong>
+        <p id="change-message"></p>
+      </div>
+      <dl class="resource-list">
+        <div><dt>HTTPRoute<code>catalog-entry</code></dt><dd><code>catalog.test/catalog</code><span id="backends"></span></dd></div>
+        <div><dt>Service<code>catalog</code></dt><dd id="live-selector"></dd></div>
+        <div><dt>Service<code>catalog-preview</code></dt><dd id="preview-selector"></dd></div>
+        <div>
+          <dt>Deployment<code>catalog-blue</code></dt>
+          <dd id="deployment-blue"></dd>
+        </div><div>
+          <dt>Deployment<code>catalog-green</code></dt>
+          <dd id="deployment-green"></dd>
+        </div>
+        <div><dt>ConfigMap<code id="candidate-config"></code></dt><dd id="config-state"></dd></div>
+      </dl>
+      <div class="change-controls">
+        <button id="before-change"><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ 上一处变更</button>
+        <span id="change-count"></span>
+        <button id="after-change">下一处变更 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</button>
+      </div>
+    </div>
+  </dialog>
+      <div class="playback">
+        <button id="play" class="btn primary"><svg aria-hidden="true"
+  class="lucide lucide-play"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-pause"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect x="14" y="3" width="5" height="18" rx="1" />
+  <rect x="5" y="3" width="5" height="18" rx="1" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-rotate-ccw"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+  <path d="M3 3v5h5" />
+</svg>
+<span>播放演示</span></button>
+        <button class="icon-btn" id="previous" aria-label="上一步" title="上一步"><svg aria-hidden="true"
+  class="lucide lucide-step-back"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M13.971 4.285A2 2 0 0 1 17 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z" />
+  <path d="M21 20V4" />
+</svg>
+</button>
+        <button class="icon-btn" id="next" aria-label="下一步" title="下一步"><svg aria-hidden="true"
+  class="lucide lucide-step-forward"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M10.029 4.285A2 2 0 0 0 7 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z" />
+  <path d="M3 4v16" />
+</svg>
+</button>
+        <input id="seek" type="range" min="0" max="33" value="0" aria-label="演示进度">
+        <span id="position">01 / 34</span>
+        <button id="speed" title="切换播放速度">1×</button>
+        <button class="icon-btn" id="restart" aria-label="重置演示" title="重置演示"><svg aria-hidden="true"
+  class="lucide lucide-rotate-ccw"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+  <path d="M3 3v5h5" />
+</svg>
+</button>
+      </div>
+      <div class="demo-body">
+        <div class="exchange">
+          <div role="status" aria-atomic="true">
+            <div class="participants"><strong id="sender">AI Agent</strong><svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+<strong id="recipient">AgentCD</strong><span id="phase">预览计划</span></div>
+            <p id="message">核对集群和应用后，我要预览 v2 的变更、灰度步骤和回退范围。</p>
+          </div>
+          <div class="details">
+            <a id="operation" data-evidence-href="../zh/docs/progressive-delivery/#独立观测演练" href="../zh/docs/api/#release_plan"><code>release_plan</code> <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</a>
+            <button id="incident" hidden><svg aria-hidden="true"
+  class="lucide lucide-zap"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z" />
+</svg>
+ 注入错误</button>
+          </div>
+        </div>
+        <div class="evidence">
+          <div class="weights"><span id="stable">v1 · 100%</span><small>配置权重</small><span id="candidate">v2 · 0%</span></div>
+          <div class="traffic"><i></i></div>
+          <table class="metrics" id="measurements">
+            <thead><tr><th id="sampling">候选指标</th><th>观测值</th><th>Agent 目标</th></tr></thead>
+            <tbody>
+              <tr><td>订单接受率</td><td id="acceptance">—</td><td>≥ 98%</td></tr>
+              <tr><td>错误率</td><td id="rate">—</td><td>≤ 2%</td></tr>
+              <tr><td>P95 延迟</td><td id="latency">—</td><td>≤ 1,000 ms</td></tr>
+            </tbody>
+          </table>
+          <table class="metrics" id="drift-state" hidden>
+            <thead><tr><th>稳定版巡检</th><th>当前值</th><th>v2 基线</th></tr></thead>
+            <tbody>
+              <tr><td>绿槽副本数</td><td id="desired-count"></td><td>2</td></tr>
+              <tr><td>就绪 Pod</td><td id="ready-count"></td><td>2</td></tr>
+              <tr><td>正式 Service</td><td id="live-track"></td><td>green</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+  </main><script src="../assets/demo.js" type="module"></script>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../zh/"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../zh/docs/verification/">验收 · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../zh/docs/quickstart/">快速开始</a>
+        <a href="../zh/docs/architecture/">架构</a>
+        <a href="../zh/docs/api/">API 参考</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="搜索文档">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="搜索文档、命令或错误码…" aria-label="搜索关键词" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="关闭搜索" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </dialog>
+</body>
+</html>

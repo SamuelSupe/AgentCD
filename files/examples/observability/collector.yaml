@@ -1,0 +1,32 @@
+# Mount a receiver certificate and private key at /tls. Use a certificate
+# covering the DNS name in agentcd-otel.env. Debug output is for bring-up.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls: &tls
+          cert_file: /tls/tls.crt
+          key_file: /tls/tls.key
+      http:
+        endpoint: 0.0.0.0:4318
+        tls: *tls
+processors:
+  batch: {}
+exporters:
+  debug:
+    verbosity: basic
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]

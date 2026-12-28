@@ -1,0 +1,1154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent 接入契约 · AgentCD 文档</title>
+  <meta name="description" content="agentctl schema 输出默认的 15 个工具，agentctl schema --all 另含 22 个角色扩展。agentctl schema run_decide 可单独查询输入约束和输出结构。agentctl openapi 列出 36 个 HTTP 操作。reques">
+  <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/api/">
+  <link rel="alternate" hreflang="en" href="../../../docs/api/">
+  <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../../assets/base.css">
+  <link rel="stylesheet" href="../../../assets/docs.css">
+  
+  <script src="../../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="主导航">
+        <a data-page="home" href="../../../zh/" >首页</a><a data-page="demo" href="../../../zh/#demo" >发布演示</a><a data-page="docs" href="../../../zh/docs/" >文档</a><a data-page="api" href="../../../zh/docs/api/" aria-current="page">API 参考</a><a data-page="reports" href="../../../zh/docs/verification/" >验收</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="搜索文档" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>搜索文档</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../../docs/api/" hreflang="en" lang="en" title="English"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+EN</a>
+        <button class="theme icon-btn" aria-label="切换为深色模式"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="主菜单" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ 文档导航</button>
+      <button aria-controls="toc" aria-expanded="false">本页目录 <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" aria-current="page">API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ 参考</div>
+        <article><h1>Agent 接入契约</h1>
+<nav class="api-shortcuts" aria-label="接入方式">
+    <a href="../../../zh/docs/api/#接口速查"><svg aria-hidden="true"
+  class="lucide lucide-list-filter"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M2 5h20" />
+  <path d="M6 12h12" />
+  <path d="M9 19h6" />
+</svg>
+接口速查</a>
+    <a href="../../../zh/docs/api/#连接身份和请求记录">CLI 配置</a>
+    <a href="../../../zh/docs/api/#mcp-接入">MCP 接入</a>
+    <a href="../../../zh/docs/api/#http-调用">HTTP 调用</a>
+    <a href="../../../files/tools.json">默认工具</a>
+    <a href="../../../files/tools-all.json">全部工具</a>
+    <a href="../../../files/openapi.json">OpenAPI <svg aria-hidden="true"
+  class="lucide lucide-arrow-up-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 7h10v10" />
+  <path d="M7 17 17 7" />
+</svg>
+</a>
+  </nav><p><code>agentctl schema</code> 输出默认的 15 个工具，<code>agentctl schema --all</code> 另含 22 个角色扩展。<code>agentctl schema run_decide</code> 可单独查询输入约束和输出结构。<code>agentctl openapi</code> 列出 36 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
+<h2 id="接口速查" data-alternate="operation-lookup">接口速查<a class="anchor" aria-label="本节链接" href="#接口速查">#</a></h2>
+<p>表中列出无条件必填项。互斥的参数组合、条件必填字段、枚举、长度和分页上限见对应工具的 JSON Schema。CLI 用 <code>namespace/app</code> 表示应用，复杂输入可传 <code>-f</code>。HTTP 将路径参数放在 URL 中，其余查询字段放在查询字符串中，变更字段放在 JSON 正文中。</p>
+<div class="reference">
+    <div class="filter">
+      <label><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<input type="search" aria-label="筛选接口" placeholder="筛选工具、角色、路径或命令" autocomplete="off" spellcheck="false"></label>
+      <select aria-label="请求方法">
+        <option value="">全部方法</option>
+        <option value="GET">GET</option><option value="LOCAL">本地</option><option value="POST">POST</option>
+      </select>
+      <output aria-live="polite">37 项</output>
+    </div>
+    <table aria-label="MCP 工具、HTTP 接口和 CLI 命令对照">
+      <thead><tr><th>MCP 工具</th><th>HTTP 接口</th><th>CLI 命令</th></tr></thead>
+      <tbody>
+    <tr id="identity_get" data-method="GET">
+      <th scope="row"><a href="#identity_get">identity_get</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/whoami</code></td>
+      <td><code>agentctl identity get</code></td>
+    </tr>
+    <tr id="app_list" data-method="GET">
+      <th scope="row"><a href="#app_list">app_list</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps</code></td>
+      <td><code>agentctl app list</code></td>
+    </tr>
+    <tr id="app_inspect" data-method="GET">
+      <th scope="row"><a href="#app_inspect">app_inspect</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}</code></td>
+      <td><code>agentctl app inspect</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="artifact_list" data-method="GET">
+      <th scope="row"><a href="#artifact_list">artifact_list</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/artifacts</code></td>
+      <td><code>agentctl artifact list</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="release_plan" data-method="GET">
+      <th scope="row"><a href="#release_plan">release_plan</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/plan</code></td>
+      <td><code>agentctl release plan</code><small>必填 · namespace, app, releaseVersion</small></td>
+    </tr>
+    <tr id="release_submit" data-method="POST">
+      <th scope="row"><a href="#release_submit">release_submit</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/releases</code></td>
+      <td><code>agentctl release submit</code><small>必填 · target, releaseVersion, previewDigest</small></td>
+    </tr>
+    <tr id="release_rollback" data-method="POST">
+      <th scope="row"><a href="#release_rollback">release_rollback</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/releases<wbr>/rollback</code></td>
+      <td><code>agentctl release rollback</code></td>
+    </tr>
+    <tr id="release_history" data-method="GET">
+      <th scope="row"><a href="#release_history">release_history</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/releases</code></td>
+      <td><code>agentctl release history</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="run_context" data-method="GET">
+      <th scope="row"><a href="#run_context">run_context</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/context</code></td>
+      <td><code>agentctl run context</code><small>必填 · runId</small></td>
+    </tr>
+    <tr id="run_decide" data-method="POST">
+      <th scope="row"><a href="#run_decide">run_decide</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/decisions</code></td>
+      <td><code>agentctl run decide</code><small>必填 · runId, baseRevision, controlEpoch, stepId, iteration, decision</small></td>
+    </tr>
+    <tr id="run_control" data-method="POST">
+      <th scope="row"><a href="#run_control">run_control</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/control</code></td>
+      <td><code>agentctl run control</code><small>必填 · runId, baseRevision, controlEpoch, control</small></td>
+    </tr>
+    <tr id="operation_submit" data-method="POST">
+      <th scope="row"><a href="#operation_submit">operation_submit</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/operations</code></td>
+      <td><code>agentctl operation submit</code><small>必填 · action</small></td>
+    </tr>
+    <tr id="agent_inbox" data-method="GET">
+      <th scope="row"><a href="#agent_inbox">agent_inbox</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/inbox</code></td>
+      <td><code>agentctl agent inbox</code></td>
+    </tr>
+    <tr id="inbox_ack" data-method="POST">
+      <th scope="row"><a href="#inbox_ack">inbox_ack</a> <small>core</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/inbox<wbr>/ack</code></td>
+      <td><code>agentctl inbox ack</code><small>必填 · target, cursor</small></td>
+    </tr>
+    <tr id="request_get" data-method="GET">
+      <th scope="row"><a href="#request_get">request_get</a> <small>core</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/requests<wbr>/{requestId}</code></td>
+      <td><code>agentctl request get</code></td>
+    </tr>
+    <tr id="app_adopt" data-method="POST">
+      <th scope="row"><a href="#app_adopt">app_adopt</a> <small>onboarding</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/adopt</code></td>
+      <td><code>agentctl app adopt</code><small>必填 · target, mode</small></td>
+    </tr>
+    <tr id="app_control" data-method="POST">
+      <th scope="row"><a href="#app_control">app_control</a> <small>management</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/control</code></td>
+      <td><code>agentctl app control</code><small>必填 · target, mode, appDigest, reason</small></td>
+    </tr>
+    <tr id="artifact_register" data-method="POST">
+      <th scope="row"><a href="#artifact_register">artifact_register</a> <small>artifacts</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/artifacts</code></td>
+      <td><code>agentctl artifact register</code><small>必填 · target, releaseVersion, image</small></td>
+    </tr>
+    <tr id="app_repair" data-method="POST">
+      <th scope="row"><a href="#app_repair">app_repair</a> <small>governance</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/repair</code></td>
+      <td><code>agentctl app repair</code><small>必填 · target, mode</small></td>
+    </tr>
+    <tr id="approval_get" data-method="GET">
+      <th scope="row"><a href="#approval_get">approval_get</a> <small>approval</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/approval</code></td>
+      <td><code>agentctl approval get</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="approval_request" data-method="POST">
+      <th scope="row"><a href="#approval_request">approval_request</a> <small>approval</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/approvals</code></td>
+      <td><code>agentctl approval request</code><small>必填 · target, mode, previewDigest, reason, evidenceRefs</small></td>
+    </tr>
+    <tr id="approval_review" data-method="POST">
+      <th scope="row"><a href="#approval_review">approval_review</a> <small>approval</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/approvals<wbr>/reviews</code></td>
+      <td><code>agentctl approval review</code><small>必填 · target, mode, approvalDigest, reason</small></td>
+    </tr>
+    <tr id="run_review" data-method="POST">
+      <th scope="row"><a href="#run_review">run_review</a> <small>approval</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/reviews</code></td>
+      <td><code>agentctl run review</code><small>必填 · runId, baseRevision, controlEpoch, stepId, iteration, approvalDigest, mode, reason, evidenceRefs</small></td>
+    </tr>
+    <tr id="run_coordinate" data-method="POST">
+      <th scope="row"><a href="#run_coordinate">run_coordinate</a> <small>collaboration</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/coordination</code></td>
+      <td><code>agentctl run coordinate</code><small>必填 · runId, baseRevision, controlEpoch, mode, reason</small></td>
+    </tr>
+    <tr id="webhook_status" data-method="GET">
+      <th scope="row"><a href="#webhook_status">webhook_status</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/webhook</code></td>
+      <td><code>agentctl webhook status</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="webhook_control" data-method="POST">
+      <th scope="row"><a href="#webhook_control">webhook_control</a> <small>operations</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/webhooks<wbr>/control</code></td>
+      <td><code>agentctl webhook control</code><small>必填 · target, mode, reason</small></td>
+    </tr>
+    <tr id="event_subscribe" data-method="POST">
+      <th scope="row"><a href="#event_subscribe">event_subscribe</a> <small>operations</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/events<wbr>/subscribe</code></td>
+      <td><code>agentctl event subscribe</code><small>必填 · target, subscription</small></td>
+    </tr>
+    <tr id="event_unsubscribe" data-method="POST">
+      <th scope="row"><a href="#event_unsubscribe">event_unsubscribe</a> <small>operations</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/events<wbr>/unsubscribe</code></td>
+      <td><code>agentctl event unsubscribe</code><small>必填 · target, subscription</small></td>
+    </tr>
+    <tr id="retention_status" data-method="GET">
+      <th scope="row"><a href="#retention_status">retention_status</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/retention</code></td>
+      <td><code>agentctl retention status</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="archive_list" data-method="GET">
+      <th scope="row"><a href="#archive_list">archive_list</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/archives</code></td>
+      <td><code>agentctl archive list</code><small>必填 · namespace, app, category</small></td>
+    </tr>
+    <tr id="rollback_readiness" data-method="GET">
+      <th scope="row"><a href="#rollback_readiness">rollback_readiness</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/apps<wbr>/{namespace}<wbr>/{app}<wbr>/rollback-readiness</code></td>
+      <td><code>agentctl rollback readiness</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="run_watch" data-method="GET">
+      <th scope="row"><a href="#run_watch">run_watch</a> <small>diagnostics</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/watch</code></td>
+      <td><code>agentctl run watch</code><small>必填 · runId</small></td>
+    </tr>
+    <tr id="run_revision" data-method="GET">
+      <th scope="row"><a href="#run_revision">run_revision</a> <small>diagnostics</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/revisions<wbr>/{revision}</code></td>
+      <td><code>agentctl run revision</code><small>必填 · runId, revision</small></td>
+    </tr>
+    <tr id="target_get" data-method="GET">
+      <th scope="row"><a href="#target_get">target_get</a> <small>diagnostics</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/targets<wbr>/{namespace}<wbr>/{app}</code></td>
+      <td><code>agentctl target get</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="run_list" data-method="GET">
+      <th scope="row"><a href="#run_list">run_list</a> <small>diagnostics</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/runs</code></td>
+      <td><code>agentctl run list</code></td>
+    </tr>
+    <tr id="request_list" data-method="GET">
+      <th scope="row"><a href="#request_list">request_list</a> <small>diagnostics</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/requests</code></td>
+      <td><code>agentctl request list</code></td>
+    </tr>
+    <tr id="request_local" data-method="LOCAL">
+      <th scope="row"><a href="#request_local">request_local</a> <small>diagnostics</small></th>
+      <td><span class="method">本地</span> <code></code></td>
+      <td><code>agentctl request local</code></td>
+    </tr></tbody>
+    </table>
+    <div class="no-operations" hidden>没有匹配的操作。<button>清除筛选</button>
+    </div>
+  </div><p><code>core</code> 是默认工具集。<code>request_get</code> 可以凭 <code>requestId</code> 查一条请求，或用 <code>view=unresolved</code>、<code>view=recent</code> 通过 <code>GET /v1/requests</code> 检索。<code>release_rollback</code> 需要下文所述的三组参数之一。</p>
+<h2 id="从发现到确认" data-alternate="from-discovery-to-confirmation">从发现到确认<a class="anchor" aria-label="本节链接" href="#从发现到确认">#</a></h2>
+<ol>
+<li>先读 <code>identity_get</code> 和 <code>agent_inbox(view=actionable)</code>。通过 <code>app_list</code> 翻页发现应用。<code>app_inspect</code> 可用 <code>summary</code>、<code>permissions</code>、<code>live</code> 或 <code>diagnosis</code> 缩小响应。详见<a href="../../../zh/docs/applications/">应用登记和发现</a>。</li>
+<li>通过 <code>artifact_list</code> 选择注册的不可变制品。<code>release_plan</code> 的 <code>namespace</code>、<code>app</code>、<code>releaseVersion</code> 是顶层参数。核对 <code>allowed</code>、<code>findings</code>、<code>impacts</code>、变更窗口、模板限制和回退权限。按需取得针对同一预览的审批。</li>
+<li><code>release_submit</code> 提交 <code>target</code>、<code>releaseVersion</code> 和原 <code>previewDigest</code>。命令回执的 <code>Applied</code> 表示已应用该命令，发布结果要看运行终态。保存 <code>requestId</code>、<code>runId</code> 和 <code>cursor</code>。响应不明时先恢复原请求。</li>
+<li>用 <code>run_context</code> 读取或等到下一个门禁，使用独立观测平台核实候选和基线。在提交前再次核对 <code>runId</code>、步骤、版本、代次、目标和截止时间。只使用返回的 <code>actions</code>，补齐 <code>required</code> 和所选 <code>choiceInputs</code> 的参数。MCP 的 <code>available</code> 表示当前会话能否使用该工具，<code>requiresRole</code> 指明扩展角色。</li>
+<li>每个门禁分别授权。需要延后时在外部等待。接管、暂停或交还不改原截止时间。最终检查 <code>finished</code>、<code>outcome</code>、<code>release_history</code> 和 <code>app_inspect(view=live)</code>。资源复原后仍须在外部验证业务。</li>
+</ol>
+<h3 id="关联等待与交付结论" data-alternate="correlation-waits-and-outcomes">关联、等待与交付结论<a class="anchor" aria-label="本节链接" href="#关联等待与交付结论">#</a></h3>
+<p>新发布、新的独立操作以及按 <code>sourceRunId</code> 发起的历史回退可带 <code>externalTaskId</code>。使用 1 至 128 个字符，以字母或数字开头，其余可用英文字母、数字、<code>_</code>、<code>.</code>、<code>:</code>、<code>/</code> 和 <code>-</code>。后续命令沿用运行上的关联标识。请求查询、上下文、事件和发布历史可关联同一外部任务。它允许重复，幂等仍由主体和 <code>requestId</code> 保证。新会话可用 <code>request_get(view=recent,externalTaskId=...)</code> 查找。</p>
+<p><code>run_context</code> 默认立即返回摘要。传 <code>waitSeconds</code> 1 至 30 和 <code>until</code> 等待。<code>change</code> 是默认条件，沿用上次的 <code>cursor</code>，无游标时从当前版本开始等待。<code>action</code> 等待决策或干预，也可指定 <code>decision</code>、<code>intervention</code> 或 <code>finished</code>。终态会唤醒所有等待。<code>reason</code> 给出唤醒原因，<code>changed</code> 表示游标是否变化。已在门禁时可有 <code>changed=false</code>。<code>timedOut=true</code> 仅表示本次等待超时，仍需保存新游标。<code>view=full</code> 返回计划、步骤、历史和 <code>assessmentHistory</code>。诊断角色的 <code>run_watch</code> 用于增量排查。</p>
+<p><code>cluster</code>、<code>target</code>、<code>release.stable</code> 和 <code>release.candidate</code> 定位应用、版本、制品摘要、Deployment 和槽位。开放的托管门禁提供 <code>stage</code>、<code>configuredTrafficPercent</code>、<code>stageReadyAt</code> 和 <code>decisionDeadline</code>。<code>routeAcceptedAt</code> 只在 HTTPRoute 就绪后返回，权重指配置值。关联实际流量、选择时间窗口和评估样本均在外部完成。</p>
+<p>托管放行保留 <code>actions[].arguments</code>，加入 <code>decision=&quot;continue&quot;</code>、非空 <code>reason</code> 和 1 至 8 条 <code>evidenceRefs</code>。理由最多 512 字节，每条引用最多 256 字节、单行，数组 JSON 最多 1024 字节。只传外部持久标识，避免凭据和原始数据。AgentCD 仅限制格式和长度，不访问或解释引用。业务通过时可显式声明 <code>businessVerdict=&quot;Passed&quot;</code>。回退或停止可声明 <code>Failed</code> 或 <code>Inconclusive</code>。没有声明的最终业务结果保持 <code>NotEvaluated</code>，独立评审票不会自动填入业务结论。</p>
+<ul>
+<li><code>outcome.deliveryOutcome</code> 区分 <code>InProgress</code>、<code>Promoted</code>、<code>Restored</code>、<code>RecoveryRequired</code> 等状态。<code>previousVersion</code>、<code>requestedVersion</code>、<code>stableVersion</code> 和 <code>durationSeconds</code> 描述本次运行。</li>
+<li><code>resourceVerification</code> 给出资源核验结果。<code>businessVerdict</code> 和 <code>verdictSource=ExternalAgent</code> 只记录外部声明。中间阶段的通过不会变成最终通过。拒绝后即使回退成功也保留原拒绝结论。</li>
+<li><code>recovery</code>、<code>requiresAction</code>、<code>circuit</code> 和 <code>rollbackScope</code> 描述恢复与待办。<code>rollbackLimits</code> 和 <code>externalReviewRequired</code> 提醒核实数据库等外部副作用。</li>
+</ul>
+<h3 id="回退" data-alternate="rollback">回退<a class="anchor" aria-label="本节链接" href="#回退">#</a></h3>
+<p><code>release_rollback</code> 只选择下表中的一种形式。三种形式保留各自的授权检查和目标约束。响应丢失后，按最初的业务请求 ID 查询。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>场景</th>
+<th>输入</th>
+<th>约束</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>稳定版转正后的历史回退</td>
+<td><code>target</code>、<code>sourceRunId</code></td>
+<td>来源必须是当前可逆的稳定发布。不能跳过更新版本或覆盖活动任务</td>
+</tr>
+<tr>
+<td>活动发布或失败恢复</td>
+<td><code>runId</code>、<code>baseRevision</code>、<code>controlEpoch</code></td>
+<td>当前控制权及恢复权限仍有效，具备已记录的可逆写入或失败的恢复进度</td>
+</tr>
+<tr>
+<td>在决策门禁回退</td>
+<td>上一行加 <code>stepId</code>、<code>iteration</code></td>
+<td>决策与回退授权，门禁仍等待且未超时。不能复用旧门禁</td>
+</tr>
+</tbody>
+</table></div><h3 id="持续治理" data-alternate="ongoing-work">持续治理<a class="anchor" aria-label="本节链接" href="#持续治理">#</a></h3>
+<p><code>agent_inbox</code> 支持三种视图。传 <code>namespace</code> 和 <code>app</code> 限定单个应用。全局查询用返回的 <code>next</code> 作为下页 <code>after</code>。轮巡结束从头开始，新事项的优先级可能改变。可传 <code>waitSeconds</code> 至多 30 秒。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>视图</th>
+<th>用途</th>
+<th>处理方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>actionable</code></td>
+<td>按当前主体、权限、控制权、交接邀请和投票进度筛选</td>
+<td>优先处理恢复和结果不明的操作，其次为干预和交接，再按截止时间处理发布、审批，最后处理可修复的漂移。按 <code>pending[].tool</code> 和 <code>action</code> 接续</td>
+</tr>
+<tr>
+<td><code>pending</code></td>
+<td>读取实时未决事项，包括需要其他主体处理的工作</td>
+<td>与 <code>actionable</code> 一样无需确认，事实改变后重新读取</td>
+</tr>
+<tr>
+<td><code>events</code>（默认）</td>
+<td>持久事件与历史重放</td>
+<td>对每个目标按顺序处理，在持久化后调用 <code>inbox_ack</code>，带上该项的 <code>target</code>、<code>cursor</code>、可选订阅和 <code>reconcileDigest</code></td>
+</tr>
+</tbody>
+</table></div><p>单目标事件读取时省略 <code>after</code> 才会从持久确认点开始。<code>after=start</code> 或指定旧事件 ID 是历史重放，可跨越多页正常消费范围。不要用历史页末尾代替待确认页的游标。空过滤页仍可能有需确认的游标。按集群、目标、事件 ID 去重。遇到缺口先核对 <code>reconciliation</code>，见<a href="../../../zh/docs/autonomy/">跨会话处理</a>。</p>
+<h2 id="按角色扩展" data-alternate="role-extensions">按角色扩展<a class="anchor" aria-label="本节链接" href="#按角色扩展">#</a></h2>
+<p><code>agentctl mcp --roles approval,collaboration</code> 或 <code>AGENTCD_MCP_ROLES</code> 选择角色。<code>all</code> 选择全部角色。<code>identity_get(view=permissions)</code> 查看身份可用的扩展。授权变化后重新请求 <code>tools/list</code>。客户端按当前授权过滤扩展，并在调用时复核。服务端继续对每个目标、动作和资源授权。默认工具的可见性也不代表拥有对应权限。</p>
+<ul>
+<li><code>onboarding</code>、<code>management</code>、<code>artifacts</code>、<code>governance</code> 分别用于接管已有应用、管理生命周期、登记制品和修复漂移。</li>
+<li><code>approval</code> 负责变更审批与独立门禁评审，<code>collaboration</code> 用于认领、转交和续租。参见<a href="../../../zh/docs/autonomy/">协作与审批</a>。</li>
+<li><code>operations</code> 负责订阅、投递、归档、容量与回退检查。<code>diagnostics</code> 可读取现场、运行增量、计划版本及请求记录。</li>
+</ul>
+<p>管理员通过 Kubernetes RBAC、ReleasePolicy、DeliveryApplication 和服务端命令配置平台。CLI 可调用全部管理子命令，实际权限仍由服务端判断。</p>
+<h2 id="连接身份和请求记录" data-alternate="connection-identity-and-request-records">连接、身份和请求记录<a class="anchor" aria-label="本节链接" href="#连接身份和请求记录">#</a></h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>环境变量</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>AGENTCD_SERVER</code></td>
+<td>带协议的服务地址。推荐使用 HTTPS，显式本地开发可用环回 IP 上的 HTTP</td>
+</tr>
+<tr>
+<td><code>AGENTCD_CA</code></td>
+<td>可选的 PEM 格式 CA 或演示用自签名证书。省略时使用系统信任链</td>
+</tr>
+<tr>
+<td><code>AGENTCD_TOKEN_FILE</code></td>
+<td>令牌文件路径。每次调用重新读取，服务端通过 Kubernetes TokenReview 核验受众，默认 <code>agentcd</code></td>
+</tr>
+<tr>
+<td><code>AGENTCD_STATE_DIR</code></td>
+<td>可选的本地请求目录，默认 <code>~/.agentcd/requests</code>。CLI 和 MCP 必须指向同一目录才能共享本地记录</td>
+</tr>
+</tbody>
+</table></div><p>CLI 使用 <code>-f 文件</code> 或 <code>-f -</code> 接收 JSON，正常输出写入 stdout。命令错误写入 stderr 并非零退出。普通 API 命令可以在子命令及位置参数后传 <code>--server</code>、<code>--ca</code>、<code>--token-file</code>、<code>--state-dir</code>、<code>--timeout</code>。默认单次 HTTP 等待 45 秒。</p>
+<p>新变更先用同一令牌核实身份，原子写入本地记录并同步文件和目录，然后发送业务请求。记录仅含地址、集群、主体指纹、请求 ID、操作名、摘要和时间，不存储令牌或命令正文。目录和文件权限分别为 0700 和 0600。写入失败时不发送变更。CLI 用 <code>--request-id</code> 指定已有 ID，MCP 在参数中传 <code>requestId</code>。HTTP 直接调用方自行保存 ID 并提交单一 <code>Idempotency-Key</code> 请求头。</p>
+<p>同一集群、主体和 ID 下，参数相同就返回原任务的当前状态，参数变化会冲突。输入摘要覆盖动作、参数、模板名、版本、代次与恢复位置。JSON 键顺序不影响摘要。MCP 的 JSON-RPC 消息编号不参与去重。更换入口时必须传递原业务 ID。调用方不得根据镜像名猜测哪次请求应重放。</p>
+<p>CLI 和 MCP 发送变更时保留幂等键。复用连接时若服务端已收到正文、返回响应头前断开，客户端返回带原请求 ID 的 <code>TRANSPORT_ERROR</code>，不会在传输层自动重发变更。先查询原请求，再决定是否以相同 ID 和内容显式重试。安全的 GET 查询仍可在超时预算内自动重试。</p>
+<p>ID 格式是 UTC 时间 <code>YYYYMMDDThhmmssZ</code>、连字符、1 至 96 个 ASCII 字符构成的唯一后缀。后缀以数字或字母开头，可包含 <code>.</code>、<code>_</code> 和 <code>-</code>。服务容许最多 5 分钟未来偏差。默认保留期为从生成时间起算的 30 天。已有记录优先于过期判断。过期记录清理后，服务会拒绝该 ID，即使后来延长了保留窗口。</p>
+<h3 id="响应丢失或本机记录缺失" data-alternate="lost-response-or-missing-local-record">响应丢失或本机记录缺失<a class="anchor" aria-label="本节链接" href="#响应丢失或本机记录缺失">#</a></h3>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl request get <span class="hljs-attr">--view</span> unresolved <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--app</span> catalog
+agentctl request get <span class="hljs-attr">--view</span> recent <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--app</span> catalog <span class="hljs-attr">--limit</span> 20
+agentctl request get <span class="hljs-string">&quot;<span class="hljs-variable">$id</span>&quot;</span>
+agentctl request <span class="hljs-built_in">local</span> <span class="hljs-attr">--limit</span> 20
+</code></pre>
+  </div><p>MCP 使用同一个 <code>request_get</code>，例如 <code>{&quot;view&quot;:&quot;recent&quot;,&quot;namespace&quot;:&quot;shop&quot;,&quot;app&quot;:&quot;catalog&quot;,&quot;limit&quot;:20}</code>。HTTP 对应 <code>GET /v1/requests?view=recent&amp;namespace=shop&amp;app=catalog&amp;limit=20</code>。服务端按当前主体与可读目标过滤，从最新请求向前分页。跨应用查询按页读取目标快照，指定应用时只读取该目标。<code>unresolved</code> 包含待处理请求，以及仍关联活动任务或待恢复任务的已生效请求。修复失败且漂移仍在时，原修复请求可在待办与未决请求中找到。后续巡检确认健康后，这项待办消失，失败记录仍可通过历史查询。<code>recent</code> 包含在保留期内的终态与拒绝记录。先匹配类型、目标、时间和摘要，再按单个 ID 核对回执。多条记录无法区分时先检查相应运行，避免重复执行。</p>
+<p>本地日志按服务、集群和主体隔离，默认每页 30 条，最大 100 条。沿用 <code>next</code> 作为 <code>after</code>，不要推断文件名或按顺序判断时间。损坏项计入 <code>skipped</code>，其他记录仍可见。写入时检查清理进度，每个目录每天最多清理一次。仅当文件修改时间和记录创建时间都已超过 30 天，且能核对身份与摘要时，才移除对应文件。服务端保留策略独立生效。</p>
+<h3 id="返回值校验" data-alternate="response-validation">返回值校验<a class="anchor" aria-label="本节链接" href="#返回值校验">#</a></h3>
+<p>每个 MCP 工具的 <code>outputSchema</code> 分为成功和结构化错误两支，错误包含 <code>code</code>、<code>message</code>、<code>status</code> 和 <code>retryable</code>。HTTP 以状态码分支，<code>agentctl openapi</code> 提供成功文档和错误类型。CLI 与 MCP 校验成功响应，拒绝空对象、缺字段的回执以及与请求不符的标识。出现 <code>INVALID_RESPONSE</code> 时按原请求 ID 查询，避免创建第二次变更。</p>
+<h2 id="http-调用" data-alternate="http-calls">HTTP 调用<a class="anchor" aria-label="本节链接" href="#http-调用">#</a></h2>
+<p>下例在已配置的 Linux 环境中用 curl、jq 和 OpenSSL 提交一次检查。先读取<a href="../../../zh/docs/resilience/#恢复后的请求">恢复后的请求标记</a>，只为全新操作生成 ID。令牌通过 curl 的配置输入传递。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>(
+<span class="hljs-built_in">set</span> <span class="hljs-attr">-euo</span> pipefail
+<span class="hljs-function"><span class="hljs-title">agentcd_http</span></span>() {
+  <span class="hljs-built_in">printf</span> <span class="hljs-string">&#x27;header = &quot;Authorization: Bearer %s&quot;\n&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-subst">$(cat <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_TOKEN_FILE</span>&quot;</span>)</span>&quot;</span> |
+    curl <span class="hljs-attr">--silent</span> <span class="hljs-attr">--show-error</span> <span class="hljs-attr">--cacert</span> <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_CA</span>&quot;</span> <span class="hljs-attr">--config</span> - <span class="hljs-string">&quot;<span class="hljs-variable">$@</span>&quot;</span>
+}
+tag=$(agentcd_http <span class="hljs-attr">--fail</span> <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_SERVER</span>/v1/whoami&quot;</span> | jq <span class="hljs-attr">-er</span> <span class="hljs-string">&#x27;.requestIdTag // &quot;&quot;&#x27;</span>)
+suffix=$(openssl rand <span class="hljs-attr">-hex</span> 12)
+<span class="hljs-built_in">id</span>=<span class="hljs-string">&quot;<span class="hljs-subst">$(date -u +%Y%m%dT%H%M%SZ)</span>-<span class="hljs-variable">${tag}</span><span class="hljs-variable">$suffix</span>&quot;</span>
+<span class="hljs-built_in">mkdir</span> <span class="hljs-attr">-p</span> .agentcd
+<span class="hljs-built_in">printf</span> <span class="hljs-string">&#x27;%s\n&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$id</span>&quot;</span> &gt; .agentcd/request-id
+agentcd_http <span class="hljs-attr">-H</span> <span class="hljs-string">&quot;Idempotency-Key: <span class="hljs-variable">$id</span>&quot;</span> <span class="hljs-attr">-H</span> <span class="hljs-string">&#x27;Content-Type: application/json&#x27;</span> \
+  <span class="hljs-attr">--data-binary</span> @examples/shop/job-fixed.json <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_SERVER</span>/v1/operations&quot;</span>
+agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTCD_SERVER</span>/v1/requests/<span class="hljs-variable">$id</span>&quot;</span>
+)
+</code></pre>
+  </div><p>首次受理返回 HTTP 202 和 <code>Location</code>，重复提交同一请求返回 200。网络中断或 503 时先按原编号查询，缺少记录时只能用原 ID 和原内容重试。若原请求已明确被拒绝，沿用同 ID 不会绕过拒绝。只有决定发起一个新的发布意图后才签发新 ID。</p>
+<h2 id="mcp-接入" data-alternate="mcp-integration">MCP 接入<a class="anchor" aria-label="本节链接" href="#mcp-接入">#</a></h2>
+<p>启动命令为 <code>agentctl mcp</code>，协议采用本地 stdio。使用实际绝对路径替换示例中的文件名。令牌由客户端读取文件，避免将令牌明文写入宿主配置。Linux 进程只接受它可见的路径。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;mcpServers&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;agentcd&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+      <span class="hljs-attr">&quot;command&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;/opt/agentcd/bin/agentctl&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;args&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">&quot;mcp&quot;</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;env&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+        <span class="hljs-attr">&quot;AGENTCD_SERVER&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;https://agentcd.example.internal&quot;</span><span class="hljs-punctuation">,</span>
+        <span class="hljs-attr">&quot;AGENTCD_CA&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;/etc/agentcd/ca.crt&quot;</span><span class="hljs-punctuation">,</span>
+        <span class="hljs-attr">&quot;AGENTCD_TOKEN_FILE&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;/run/agentcd/token&quot;</span><span class="hljs-punctuation">,</span>
+        <span class="hljs-attr">&quot;AGENTCD_STATE_DIR&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;/home/agent/.agentcd/requests&quot;</span>
+      <span class="hljs-punctuation">}</span>
+    <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>macOS 上的 MCP 宿主可以使用 <code>orb</code> 启动 Ubuntu 内的客户端。先在 Ubuntu 中加载演示环境一次，随后传入该环境的配置。若采用 <code>env.sh</code>，它每次启动都会刷新令牌，适合本地演示。将 <code>/path/to/env.sh</code> 替换成 <code>make demo-agent</code> 输出的实际路径。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;mcpServers&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;agentcd-demo&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+      <span class="hljs-attr">&quot;command&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;orb&quot;</span><span class="hljs-punctuation">,</span>
+      <span class="hljs-attr">&quot;args&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">&quot;-m&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-string">&quot;ubuntu&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-string">&quot;bash&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-string">&quot;-lc&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-string">&quot;source /path/to/env.sh &amp;&amp; exec agentctl mcp&quot;</span><span class="hljs-punctuation">]</span>
+    <span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>示例工具调用参数如下。写操作省略 <code>requestId</code> 时由客户端在发送前生成。<code>tools/call</code> 返回的 <code>structuredContent</code> 是机器可读结果，<code>content</code> 内也包含等价的 JSON 文本。支持结构化结果的宿主只需把一份结果传给模型。精简回执时保留 <code>requestId</code>、运行标识和错误信息，后续通过 <code>run_context</code> 读取当前状态。业务错误用 <code>isError=true</code> 和 <code>error.code</code> 表达。</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;release_plan&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;arguments&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;namespace&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;shop&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;app&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;catalog&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;releaseVersion&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;v2&quot;</span><span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>可通过 <code>resources/list</code> 和 <code>resources/read</code> 离线读取 <code>agentcd://skills/cli</code>、<code>agentcd://skills/mcp</code>。CLI 对应 <code>agentctl skill list</code>、<code>agentctl skill get cli</code> 和 <code>agentctl skill get mcp</code>。</p>
+<h2 id="错误处理" data-alternate="error-handling">错误处理<a class="anchor" aria-label="本节链接" href="#错误处理">#</a></h2>
+<p>错误体以 <code>error</code> 包裹，字段有 <code>code</code>、<code>status</code>、<code>message</code>、<code>retryable</code>，以及可用的请求 ID、版本和代次。HTTP 命令错误与异步步骤结果分开。查询到任务失败或未决仍是成功查询，HTTP 返回 200，CLI 正常退出，MCP 不设置执行错误。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>HTTP</th>
+<th>常用错误码</th>
+<th>调用方处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>404</td>
+<td><code>SUBSCRIPTION_NOT_FOUND</code></td>
+<td>核对集群、身份、目标和订阅名</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>SUBSCRIPTION_EXISTS</code>、<code>SUBSCRIPTION_LIMIT</code></td>
+<td>复用已有订阅，或明确停用不再消费的订阅</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>POLICY_READ_ONLY</code>、<code>MANUAL_INTERVENTION</code>、<code>RISK_LIMIT</code></td>
+<td>只读诊断，核实对象归属、现场和策略</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>ROLLBACK_EXPIRED</code></td>
+<td>超出可回退范围，重新评估受管发布方案</td>
+</tr>
+<tr>
+<td>410</td>
+<td><code>EVENT_CURSOR_EXPIRED</code></td>
+<td>使用同一命名订阅查 <code>agent_inbox</code>，核对缺口后通过 <code>inbox_ack</code> 确认</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>RECONCILIATION_REQUIRED</code>、<code>INBOX_CHANGED</code></td>
+<td>重读对应目标和摘要，仅确认已处理的连续区间</td>
+</tr>
+<tr>
+<td>409 / 503</td>
+<td><code>INBOX_INCOMPLETE</code>、<code>DEAD_LOG_INCOMPLETE</code></td>
+<td>核实归档及备份，保留该应用的进度</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>DELIVERY_CHANGED</code>、<code>ROUTE_CHANGED</code>、<code>REDRIVE_BUSY</code>、<code>MIGRATION_BUSY</code></td>
+<td>重读 <code>webhook_status</code>，核实路由和上次处置结果</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>APPROVAL_PENDING</code>、<code>APPROVAL_REQUIRED</code>、<code>APPROVAL_STALE</code>、<code>ALREADY_REVIEWED</code></td>
+<td>刷新提案或门禁，核对预览、身份、票据期限与当前证据</td>
+</tr>
+<tr>
+<td>403</td>
+<td><code>SELF_APPROVAL</code>、<code>ASSIGNEE_INELIGIBLE</code></td>
+<td>由独立身份评审，交接给有权处理剩余计划的主体</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>WINDOW_CLOSED</code>、<code>ASSIGNMENT_CHANGED</code></td>
+<td>检查 UTC 时段、当前持有者、邀请和租期，保留原决策期限</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>IMAGE_NOT_PINNED</code>、<code>REGISTRY_NOT_CONFIGURED</code>、<code>MANIFEST_UNAVAILABLE</code>、<code>BLOB_UNAVAILABLE</code></td>
+<td>检查镜像摘要、仓库授权、清单和层的可读性</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>ROLLBACK_NOT_READY</code>、<code>ARTIFACT_CHECK_STALE</code>、<code>CONFIG_CONFLICT</code></td>
+<td>重新核实当前版本、历史快照与版本化配置，再生成计划</td>
+</tr>
+<tr>
+<td>410</td>
+<td><code>RUN_ARCHIVED</code></td>
+<td>通过 <code>archive_list</code> 查摘要，原始步骤不在归档中</td>
+</tr>
+<tr>
+<td>404</td>
+<td><code>APP_NOT_FOUND</code>、<code>VERSION_NOT_FOUND</code></td>
+<td>重新读取可见应用与版本目录</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>APP_STALE</code>、<code>PREVIEW_STALE</code>、<code>STALE_RELEASE</code></td>
+<td>使用新的应用快照和计划，核对稳定版来源</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>APP_INACTIVE</code>、<code>RECOVERY_REQUIRED</code>、<code>CIRCUIT_OPEN</code></td>
+<td>查询生命周期和恢复任务，先恢复现场</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>MANAGED_APPLICATION</code>、<code>GATE_REQUIRED</code></td>
+<td>按托管发布入口操作，保留门禁和证据</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>DECISION_STALE</code>、<code>TARGET_BUSY</code></td>
+<td>刷新运行、步骤和控制权，确认是否已过期或正在恢复</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>RESOURCE_DRIFT</code>、<code>NOT_READY</code></td>
+<td>核对现场、受管字段、就绪代次与路由，不能凭旧现场继续放量</td>
+</tr>
+<tr>
+<td>400</td>
+<td><code>REQUEST_ID_REQUIRED</code>、<code>REQUEST_ID_INVALID</code>、<code>INVALID_JSON</code>、<code>RUN_MISMATCH</code></td>
+<td>校对 ID、时间、字段和路径。JSON 未知字段与重复字段会被拒绝</td>
+</tr>
+<tr>
+<td>400</td>
+<td><code>INVALID_PAGE</code>、<code>INVALID_REVISION</code>、<code>INVALID_ARGUMENT</code></td>
+<td>核对参数范围与分页游标所属的应用，删除重复参数</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>HISTORY_INCOMPLETE</code></td>
+<td>当前页遇到缺失、归档未完成、身份不匹配或重复的历史记录。请管理员核对发布链，勿把截断的结果当成完整历史</td>
+</tr>
+<tr>
+<td>401 / 403</td>
+<td><code>UNAUTHENTICATED</code>、<code>FORBIDDEN</code></td>
+<td>核对令牌受众和应用授权。读取和操作权限分别检查</td>
+</tr>
+<tr>
+<td>404</td>
+<td><code>NOT_FOUND</code></td>
+<td>核对集群和编号。丢响应后找不到记录时仍需使用原 ID</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>REQUEST_ID_CONFLICT</code>、<code>REVISION_CONFLICT</code>、<code>CONTROL_CHANGED</code></td>
+<td><code>REVISION_CONFLICT</code> 附带冲突时的 <code>error.currentPlan</code>、版本与代次。重试同一个被拒请求会返回原错误，需要最新事实时重新读取任务</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>CONTROL_REQUIRED</code>、<code>RUN_INACTIVE</code>、<code>RUN_FINISHED</code></td>
+<td>不能绕过目标当前控制方。历史回退使用 <code>release_rollback</code> 的 <code>target</code> 和 <code>sourceRunId</code></td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>NO_ROLLBACK</code>、<code>ROLLBACK_ACTIVE</code>、<code>STILL_RUNNING</code>、<code>NOT_RESOLVABLE</code>、<code>UNVERIFIED_RESULT</code></td>
+<td>核对回退来源、旧操作终止证据或处置权限</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>EVIDENCE_REQUIRED</code></td>
+<td>在外部核对判断依据，按动作要求补齐原因和引用。证据不足时保留原门禁或回退</td>
+</tr>
+<tr>
+<td>410</td>
+<td><code>CURSOR_EXPIRED</code></td>
+<td>读取 <code>run_context</code>，需要完整操作时加 <code>view=full</code></td>
+</tr>
+<tr>
+<td>410</td>
+<td><code>REQUEST_ID_EXPIRED</code></td>
+<td>停止重放，查询任务与目标，避免自动换 ID</td>
+</tr>
+<tr>
+<td>413 / 422</td>
+<td><code>COMMAND_TOO_LARGE</code>、<code>INVALID_PLAN</code>、<code>STATE_LIMIT</code></td>
+<td>核实输入、应用策略或容量，重新获取计划</td>
+</tr>
+<tr>
+<td>503</td>
+<td><code>RECOVERING</code>、<code>CONCURRENT_UPDATE</code>、<code>AUTH_UNAVAILABLE</code>、<code>UNAVAILABLE</code></td>
+<td>退避后按原 ID 查询。不要把超时视为发布失败</td>
+</tr>
+</tbody>
+</table></div><p>步骤错误还包括 <code>RESOURCE_DRIFT</code>、<code>UID_CHANGED</code>、<code>OWNERSHIP_CONFLICT</code>、<code>JOB_FAILED</code>、<code>TIMEOUT</code>、<code>RESULT_UNKNOWN</code>、<code>EVIDENCE_REQUIRED</code> 等。优先按 <a href="../../../zh/docs/workflows/">执行与控制权</a> 核对现场。</p>
+</article>
+        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/autonomy/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ 上一篇</small>
+    <strong>Agent 协作与审批</strong></a><a href="../../../zh/docs/architecture/">
+    <small>下一篇 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>架构与执行边界</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#接口速查">接口速查</a><a class="h2" href="#从发现到确认">从发现到确认</a><a class="h3" href="#关联等待与交付结论">关联、等待与交付结论</a><a class="h3" href="#回退">回退</a><a class="h3" href="#持续治理">持续治理</a><a class="h2" href="#按角色扩展">按角色扩展</a><a class="h2" href="#连接身份和请求记录">连接、身份和请求记录</a><a class="h3" href="#响应丢失或本机记录缺失">响应丢失或本机记录缺失</a><a class="h3" href="#返回值校验">返回值校验</a><a class="h2" href="#http-调用">HTTP 调用</a><a class="h2" href="#mcp-接入">MCP 接入</a><a class="h2" href="#错误处理">错误处理</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../../zh/docs/quickstart/">快速开始</a>
+        <a href="../../../zh/docs/architecture/">架构</a>
+        <a href="../../../zh/docs/api/">API 参考</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="搜索文档">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="搜索文档、命令或错误码…" aria-label="搜索关键词" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="关闭搜索" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </dialog>
+</body>
+</html>

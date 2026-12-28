@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentCD 平台可观测性 · AgentCD 文档</title>
+  <meta name="description" content="agentcd 控制器通过 OpenTelemetry Go SDK 向 Collector 单向发送平台自身的指标、链路和结构化日志。两个副本各自上报，默认关闭。Collector 停机不改变熔断、审批或投递回执。业务观测由外部 Agent 用自己的凭据查询。控制器不读回遥测，不访问外">
+  <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/observability/">
+  <link rel="alternate" hreflang="en" href="../../../docs/observability/">
+  <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../../assets/base.css">
+  <link rel="stylesheet" href="../../../assets/docs.css">
+  
+  <script src="../../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="主导航">
+        <a data-page="home" href="../../../zh/" >首页</a><a data-page="demo" href="../../../zh/#demo" >发布演示</a><a data-page="docs" href="../../../zh/docs/" aria-current="page">文档</a><a data-page="api" href="../../../zh/docs/api/" >API 参考</a><a data-page="reports" href="../../../zh/docs/verification/" >验收</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="搜索文档" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>搜索文档</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../../docs/observability/" hreflang="en" lang="en" title="English"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+EN</a>
+        <button class="theme icon-btn" aria-label="切换为深色模式"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="主菜单" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ 文档导航</button>
+      <button aria-controls="toc" aria-expanded="false">本页目录 <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" aria-current="page">平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ 运维</div>
+        <article><h1>AgentCD 平台可观测性</h1>
+<p><code>agentcd</code> 控制器通过 OpenTelemetry Go SDK 向 Collector 单向发送平台自身的指标、链路和结构化日志。两个副本各自上报，默认关闭。Collector 停机不改变熔断、审批或投递回执。业务观测由外部 Agent 用自己的凭据查询。控制器不读回遥测，不访问外部证据引用。见<a href="../../../zh/docs/progressive-delivery/">外部决策流程</a>。</p>
+<h2 id="配置接收端" data-alternate="configure-a-receiver">配置接收端<a class="anchor" aria-label="本节链接" href="#配置接收端">#</a></h2>
+<p><a href="../../../files/examples/observability/collector.yaml">Collector 示例</a>同时监听 OTLP/gRPC 和 OTLP/HTTP。接收端需要在 <code>/tls</code> 挂载匹配服务 DNS 名的证书和私钥。示例用 <code>debug</code> 导出器验证连通性，生产环境请在三条 pipeline 中配置自己的存储端，并限制接收端访问范围。使用兼容的现有 Collector 时，可直接配置控制器。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>otelcol validate <span class="hljs-attr">--config</span>=examples/observability/collector.yaml
+</code></pre>
+  </div><h2 id="配置控制器" data-alternate="configure-the-controller">配置控制器<a class="anchor" aria-label="本节链接" href="#配置控制器">#</a></h2>
+<p>部署清单从可选 Secret <code>agentcd-otel</code> 读取环境变量，将 <code>agentcd-otel-tls</code> 挂载到 <code>/otel-tls</code>。先按现场修改<a href="../../../files/examples/observability/agentcd-otel.env">环境文件</a>。以下命令适用于已创建 <code>agentcd</code> 命名空间的集群。<code>ca.crt</code> 是接收端的信任根。使用受信任的公共证书时，可去掉 <code>OTEL_EXPORTER_OTLP_CERTIFICATE</code> 和第二个 Secret。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>kubectl <span class="hljs-attr">-n</span> agentcd create secret generic agentcd-otel \
+  <span class="hljs-attr">--from-env-file</span>=examples/observability/agentcd-otel.env \
+  <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">--server-side</span> <span class="hljs-attr">-f</span> -
+kubectl <span class="hljs-attr">-n</span> agentcd create secret generic agentcd-otel-tls \
+  <span class="hljs-attr">--from-file</span>=ca.crt=./ca.crt \
+  <span class="hljs-attr">--dry-run</span>=client <span class="hljs-attr">-o</span> yaml | kubectl apply <span class="hljs-attr">--server-side</span> <span class="hljs-attr">-f</span> -
+kubectl <span class="hljs-attr">-n</span> agentcd rollout restart deployment/agentcd
+kubectl <span class="hljs-attr">-n</span> agentcd rollout status deployment/agentcd <span class="hljs-attr">--timeout</span>=180s
+</code></pre>
+  </div><p>如在首次安装前创建 Secret，按<a href="../../../zh/docs/operations/">安装手册</a>启动服务即可。配置和证书在启动时读取。Secret 变更后滚动重启，并留意主备切换。使用专用 Secret，只放所需的 <code>OTEL_*</code> 键。通过环境文件传入请求头时，应限制该文件的读取权限，不要提交到仓库。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>设定</th>
+<th>行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.observability.svc:4318</code></td>
+<td>为三个信号启用通用端点。HTTP 下在基础路径后添加 <code>/v1/traces</code>、<code>/v1/metrics</code>、<code>/v1/logs</code></td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf</code></td>
+<td>默认二进制 Protobuf。使用 gRPC 时改为 <code>grpc</code> 和对应的 <code>https://…:4317</code>，无需路径</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_METRICS_ENDPOINT</code> 等</td>
+<td><code>METRICS</code>、<code>TRACES</code>、<code>LOGS</code> 单独设置时优先于通用值。独立 HTTP 地址要写完整路径。只提供一个信号的端点就只启用该信号</td>
+</tr>
+<tr>
+<td><code>OTEL_TRACES_EXPORTER</code>、<code>OTEL_METRICS_EXPORTER</code>、<code>OTEL_LOGS_EXPORTER</code></td>
+<td>可分别设 <code>none</code> 停用、<code>otlp</code> 启用。明确启用且未指定端点时使用 SDK 的本地默认地址</td>
+</tr>
+<tr>
+<td><code>OTEL_SDK_DISABLED=true</code></td>
+<td>全部关闭。未配置端点或显式导出器时默认不创建出站连接</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_HEADERS</code></td>
+<td>SDK 的键值头配置，可使用 <code>authorization=Bearer%20…</code>。不要把口令放进 URL 或资源属性</td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_CERTIFICATE</code></td>
+<td>接收端 CA 文件。双向 TLS 另设 <code>OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE</code> 和 <code>OTEL_EXPORTER_OTLP_CLIENT_KEY</code></td>
+</tr>
+<tr>
+<td><code>OTEL_EXPORTER_OTLP_TIMEOUT</code>、<code>OTEL_METRIC_EXPORT_INTERVAL</code></td>
+<td>毫秒。示例为 5000 和 10000。超时只作用于遥测导出</td>
+</tr>
+<tr>
+<td><code>OTEL_TRACES_SAMPLER</code>、<code>OTEL_TRACES_SAMPLER_ARG</code></td>
+<td>例如 <code>parentbased_traceidratio</code> 与 <code>0.1</code>。采样会影响能否找到完整链路</td>
+</tr>
+<tr>
+<td><code>OTEL_SERVICE_NAME</code>、<code>OTEL_RESOURCE_ATTRIBUTES</code></td>
+<td>服务名默认 <code>agentcd</code>。可补充非敏感的环境标识。勿在所有副本上固定同一 <code>service.instance.id</code></td>
+</tr>
+</tbody>
+</table></div><p>可为多种信号分别指定协议和接收端。AgentCD 要求配置的地址带 <code>http://</code> 或 <code>https://</code>，不接收 URL 用户信息、查询或片段。未支持的导出器、协议或无效地址会阻止新进程启动。HTTP 路径和环境变量约定见 <a href="https://opentelemetry.io/docs/specs/otel/protocol/exporter/">OpenTelemetry OTLP 规范</a>。</p>
+<h3 id="双向-tls-与混合协议" data-alternate="mutual-tls-and-mixed-protocols">双向 TLS 与混合协议<a class="anchor" aria-label="本节链接" href="#双向-tls-与混合协议">#</a></h3>
+<p>下面的示例让指标和日志走 HTTPS，链路走 gRPC。将这些行合并到控制器的 <code>agentcd-otel</code> 环境文件。<code>OTEL_EXPORTER_OTLP_CERTIFICATE</code> 用于验证接收端，另两个文件为控制器的客户端身份。三个文件均从 <code>agentcd-otel-tls</code> 挂载，私钥不要放入环境文件。在 <a href="../../../files/examples/observability/collector.yaml">Collector 示例</a>共用的 <code>tls</code> 配置下增加 <code>client_ca_file: /tls/client-ca.crt</code>，并挂载签发客户端证书的 CA。</p>
+<div class="code-block">
+    <div class="code-label">dotenv
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.observability.svc:4318
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://otel-collector.observability.svc:4317
+OTEL_EXPORTER_OTLP_CERTIFICATE=/otel-tls/ca.crt
+OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE=/otel-tls/client.crt
+OTEL_EXPORTER_OTLP_CLIENT_KEY=/otel-tls/client.key
+OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+</code></pre>
+  </div><p>接收端要求客户端证书时，先给控制器配置证书与私钥，再启用接收端验证。更换证书后滚动重启控制器，核对两个副本的三类信号是否都到达。</p>
+<h2 id="指标与排查" data-alternate="metrics-and-troubleshooting">指标与排查<a class="anchor" aria-label="本节链接" href="#指标与排查">#</a></h2>
+<p>每个资源包含 <code>service.name</code>、<code>service.version</code>、<code>service.instance.id</code>、<code>k8s.cluster.name</code>、<code>k8s.namespace.name</code>、<code>k8s.pod.name</code> 和 SDK 信息。实例标识默认每次进程启动重新生成。以集群维度聚合时，对计数器使用增量或速率，对 Gauge 使用各实例最新且未过期的点。下表省略统一前缀 <code>agentcd.</code>，耗时直方图单位均为秒。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>指标</th>
+<th>解释与维度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>controller.leader</code>、<code>controller.ready</code>、<code>leadership.acquisitions</code></td>
+<td>是否持有主角色、主引擎能否执行、选主次数。备用副本可正常转发时 <code>controller.ready</code> 仍为 0。<code>/readyz</code> 独立反映服务入口是否可用</td>
+</tr>
+<tr>
+<td><code>controller.recovery.duration</code></td>
+<td>主引擎恢复和首次留存清理耗时，按 <code>success</code> 区分</td>
+</tr>
+<tr>
+<td><code>controller.queue.depth</code></td>
+<td><code>queue</code> 取 <code>active_targets</code>、<code>pending_commands</code>、<code>waiting_decisions</code>、<code>running_operations</code>、<code>protection_checks</code>、<code>dirty_targets</code>。各项可能重叠，不要相加当作发布数</td>
+</tr>
+<tr>
+<td><code>reconcile.duration</code>、<code>reconcile.errors</code></td>
+<td>按 <code>full</code> 区分周期和唤醒协调。错误按 <code>stage</code> 区分命令与目标</td>
+</tr>
+<tr>
+<td><code>api.requests</code>、<code>api.request.duration</code></td>
+<td>主副本匹配到的 API 路由，按 <code>http.request.method</code>、<code>http.route</code> 和 <code>http.response.status_code</code>。取首个正式响应码，直接写响应体默认 200。探针和备用转发不会重复计入</td>
+</tr>
+<tr>
+<td><code>client.requests</code>、<code>client.request.duration</code></td>
+<td>按 <code>component</code> 区分 <code>kubernetes</code>、<code>lease</code>、<code>relay</code>。含请求方法和状态码。没有 HTTP 响应时为 0，耗时截至收到响应头或传输失败</td>
+</tr>
+<tr>
+<td><code>commands</code>、<code>command.duration</code></td>
+<td>命令类别与 <code>accepted</code>、<code>rejected</code>、<code>replayed</code>。命令被接受后仍可能在后台失败</td>
+</tr>
+<tr>
+<td><code>run.transitions</code>、<code>runs</code>、<code>run.duration</code></td>
+<td>已提交的任务状态或控制模式转换，以及完成的策略、结果和从创建到结束的耗时。<code>Restored</code> 与 <code>Promoted</code> 分开统计</td>
+</tr>
+<tr>
+<td><code>operations</code>、<code>operation.duration</code></td>
+<td>单次工作线程执行，包含动作、结果和 <code>recovering</code>。恢复重试可能导致同一逻辑操作有多次观察</td>
+</tr>
+<tr>
+<td><code>incidents</code>、<code>rollback.duration</code></td>
+<td>熔断原因和动作。回退耗时从开始执行回退到结束，按状态和 <code>automatic</code> 区分</td>
+</tr>
+<tr>
+<td><code>notification.pending</code>、<code>notification.attempts</code>、<code>notification.attempt.duration</code></td>
+<td>待发送、在途或等待重试的 Kubernetes Warning 数。尝试次数和耗时按 <code>sink=event</code>（Warning）或 <code>sink=event_webhook</code>（统一事件投递）以及 <code>success</code> 分组</td>
+</tr>
+<tr>
+<td><code>events.published</code></td>
+<td>控制器确认写入的应用事件数。消费进度以持久化游标为准</td>
+</tr>
+<tr>
+<td><code>events.webhook.pending</code>、<code>events.webhook.dead</code></td>
+<td>所有应用两条通道的待投递与死信事件总数，包含熔断和恢复失败事件，不含拉取订阅或 Kubernetes Warning</td>
+</tr>
+<tr>
+<td><code>events.webhook.oldest</code></td>
+<td>所有待投递事件中的最大等待秒数，从事件生成时计，无积压为 0</td>
+</tr>
+<tr>
+<td><code>events.delivery_lag.duration</code></td>
+<td>事件生成至一次成功 Webhook 投递的延迟直方图，单位秒，包含重放和迁移</td>
+</tr>
+<tr>
+<td><code>patrol.checks</code></td>
+<td>后台巡检次数，按 <code>mode</code> 与 <code>status</code> 分组。关注 <code>Drifted</code>、<code>Unhealthy</code>、<code>Unknown</code></td>
+</tr>
+<tr>
+<td><code>retention.removed</code></td>
+<td>确认已删除的管理资源数，按 <code>kind</code> 分组。业务配置与其管理绑定分开处理</td>
+</tr>
+<tr>
+<td><code>retention.sweep.duration</code></td>
+<td>保留策略清理一轮的秒数，按 <code>success</code> 分组。目标发生并发变化会留待下轮复核</td>
+</tr>
+<tr>
+<td><code>registry.syncs</code>、<code>registry.sync.duration</code>、<code>registry.versions</code></td>
+<td>轮询结果、耗时和新增或拒绝的版本数量。超时轮次可能已有部分登记成功，未核验的标签不计为拒绝。同一冲突可能在多次扫描中被拒绝</td>
+</tr>
+<tr>
+<td><code>go.goroutines</code>、<code>go.heap.alloc</code></td>
+<td>各进程的 goroutine 数和 Go 堆对象字节数</td>
+</tr>
+</tbody>
+</table></div><p>先确认两个副本持续输出数据，再查看是否有一个可写主副本。若 <code>pending_commands</code> 持续增长，同时 Kubernetes 请求耗时上升，优先检查 API Server。若只有 <code>waiting_decisions</code> 增长，结合 <code>run context</code> 检查评审期限。Warning 积压应对照 <code>IncidentNotification.status.event</code>，Webhook 积压应分别查看 <code>webhook_status</code> 的 <code>standard</code> 和 <code>incident</code> 通道。没有新遥测样本时应先检查 Collector 与导出路径。</p>
+<p>从当前主副本读取 <code>agentcd.events.webhook.*</code>。建议死信非零就通知，最久等待超过接收端约定时限且队列持续增长时排查。单独观察成功延迟可能漏掉全部失败的接收端。用 <code>webhook_status</code> 查看每个目标的积压、首条事件、隔离原因和恢复进度。切主后的短暂空值应结合主副本就绪情况判断。详见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">处置流程</a>。</p>
+<h2 id="链路与日志" data-alternate="traces-and-logs">链路与日志<a class="anchor" aria-label="本节链接" href="#链路与日志">#</a></h2>
+<p>入口接受 W3C <code>traceparent</code>。只导出指标时，已采样的上游 Trace ID 和 Span ID 仍可随指标样本（exemplar）导出，不会增加指标标签。启用链路时，服务端 Span 使用路由模板命名。发布请求下有 <code>agentcd.command</code> 和异步的 <code>agentcd.operation deploy</code> 等操作。控制器在请求与目标记录里持久化父上下文，重启后继续关联。独立评审请求有自己的命令 Span，使用 <code>agentcd.run.id</code> 关联同一发布。确认提交、回退、熔断、选主、恢复、登记同步和通知都有结构化事件。可在日志中按 <code>agentcd.release.incident</code> 定位原因，再用任务 ID 查询现场。</p>
+<p>仅导出预定义的结构化事件。请求体、Token、任务模板内容、人工理由、原始错误正文、外部证据引用和 Pod 环境不写入遥测。任务 ID 只用于日志和链路。不会把外部 baggage 或 tracestate 持久化到集群。常规进程日志仍保留在标准错误流。</p>
+<p>批处理、周期导出及重试由 SDK 执行。进程退出时三种信号并发排空，使用 4 秒超时预算。接收端故障时可能丢失样本，无法保证每条事件都送达。持久化执行事实和审计仍查管理资源。SDK 异常只在本地输出限频后的通用提示。若配置错误，先核对协议、路径、CA 和时钟，再查看接收端日志。</p>
+<h2 id="本地验收" data-alternate="local-verification">本地验收<a class="anchor" aria-label="本节链接" href="#本地验收">#</a></h2>
+<p>在 Linux 环境准备官方 <code>otelcol</code> 和 OCI Distribution <code>registry</code> 可执行文件，使用绝对路径。<code>make e2e-platform</code> 创建一次性 Kind 集群，在专用网络上启动接收端，分别验证 TLS HTTP/protobuf 和 TLS gRPC、断连恢复、日志关联与制品接入。验收数据来自测试应用，业务指标为模拟值。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>AGENTCD_OTELCOL_BIN=/path/to/otelcol \
+AGENTCD_REGISTRY_BIN=/path/to/registry \
+make e2e-platform
+</code></pre>
+  </div></article>
+        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/maintenance/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ 上一篇</small>
+    <strong>应用事件与巡检</strong></a><a href="../../../zh/docs/resilience/">
+    <small>下一篇 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>高可用与恢复</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#配置接收端">配置接收端</a><a class="h2" href="#配置控制器">配置控制器</a><a class="h3" href="#双向-tls-与混合协议">双向 TLS 与混合协议</a><a class="h2" href="#指标与排查">指标与排查</a><a class="h2" href="#链路与日志">链路与日志</a><a class="h2" href="#本地验收">本地验收</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <div class="foot-links">
+        <a href="../../../zh/docs/quickstart/">快速开始</a>
+        <a href="../../../zh/docs/architecture/">架构</a>
+        <a href="../../../zh/docs/api/">API 参考</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="搜索文档">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="搜索文档、命令或错误码…" aria-label="搜索关键词" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="关闭搜索" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# Optional identity for a separately pinned kubectl script. No top-level create.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders-checker
+  namespace: shop
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orders-checker
+  namespace: shop
+rules:
+- apiGroups: [apps]
+  resources: [deployments]
+  resourceNames: [orders]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orders-checker
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: orders-checker
+subjects:
+- kind: ServiceAccount
+  name: orders-checker
+  namespace: shop

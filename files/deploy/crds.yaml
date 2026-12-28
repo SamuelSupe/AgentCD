@@ -1,0 +1,606 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: releasetargets.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: ReleaseTarget
+    plural: releasetargets
+    singular: releasetarget
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: App
+      type: string
+      jsonPath: .spec.app
+    - name: Run
+      type: string
+      jsonPath: .status.run.runId
+    - name: Mode
+      type: string
+      jsonPath: .status.run.control.mode
+    - name: Epoch
+      type: integer
+      jsonPath: .status.run.control.epoch
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [namespace, app]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              namespace:
+                type: string
+                minLength: 1
+              app:
+                type: string
+                minLength: 1
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: resourcebindings.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: ResourceBinding
+    plural: resourcebindings
+    singular: resourcebinding
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: App
+      type: string
+      jsonPath: .spec.target.app
+    - name: Kind
+      type: string
+      jsonPath: .spec.resource.kind
+    - name: Object
+      type: string
+      jsonPath: .spec.resource.name
+    - name: UID
+      type: string
+      jsonPath: .status.uid
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [target, resource]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              target:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              resource:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workflowruns.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: WorkflowRun
+    plural: workflowruns
+    singular: workflowrun
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: App
+      type: string
+      jsonPath: .spec.target.app
+    - name: State
+      type: string
+      jsonPath: .status.runState
+    - name: Revision
+      type: integer
+      jsonPath: .status.appliedRevision
+    - name: Control
+      type: string
+      jsonPath: .status.control.mode
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [runId, target, subject]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              runId:
+                type: string
+                minLength: 1
+              target:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              subject:
+                type: string
+                minLength: 1
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workflowrevisions.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: WorkflowRevision
+    plural: workflowrevisions
+    singular: workflowrevision
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Run
+      type: string
+      jsonPath: .spec.runId
+    - name: Revision
+      type: integer
+      jsonPath: .spec.revision
+    - name: Author
+      type: string
+      jsonPath: .spec.author
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [runId, revision, author, plan]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              runId:
+                type: string
+                minLength: 1
+              revision:
+                type: integer
+              author:
+                type: string
+                minLength: 1
+              plan:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: changerequests.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: ChangeRequest
+    plural: changerequests
+    singular: changerequest
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Request
+      type: string
+      jsonPath: .spec.requestId
+    - name: Run
+      type: string
+      jsonPath: .spec.runId
+    - name: State
+      type: string
+      jsonPath: .status.commandState
+    - name: Expiry
+      type: string
+      jsonPath: .spec.expiresAt
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [requestId, runId, target, subject, command, digest, receivedAt, expiresAt]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              templateDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+              artifactProof:
+                type: object
+                required: [key, checkedAt]
+                properties:
+                  key: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  checkedAt: {type: string, format: date-time}
+              traceParent:
+                type: string
+                pattern: '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+              externalTaskId:
+                type: string
+                pattern: '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$'
+              requestId:
+                type: string
+                minLength: 1
+              runId:
+                type: string
+                minLength: 1
+              target:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              subject:
+                type: string
+                minLength: 1
+              command:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              digest:
+                type: string
+                minLength: 1
+              receivedAt:
+                type: string
+                minLength: 1
+              expiresAt:
+                type: string
+                minLength: 1
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: releasepolicies.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: ReleasePolicy
+    plural: releasepolicies
+    singular: releasepolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [rules]
+            properties:
+              rules:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  required: [subjects, namespaces, apps, actions]
+                  x-kubernetes-preserve-unknown-fields: true
+                  properties:
+                    subjects:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: string
+                    namespaces:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: string
+                    apps:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: string
+                    actions:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: string
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: deliveryapplications.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: DeliveryApplication
+    plural: deliveryapplications
+    singular: deliveryapplication
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: "self.metadata.name.split('.') == [self.spec.target.namespace, self.spec.target.app]"
+          message: name must be namespace.app
+        properties:
+          spec:
+            type: object
+            required: [target, strategy, service, previewService, slots, container, port, minReady, drainSeconds, risk]
+            x-kubernetes-validations:
+            - rule: "has(self.artifactSource) || (has(self.versions) && size(self.versions) > 0)"
+              message: provide static versions or an artifact source
+            properties:
+              target:
+                type: object
+                required: [namespace, app]
+                properties:
+                  namespace: {type: string, maxLength: 63}
+                  app: {type: string, maxLength: 63}
+              retention:
+                type: object
+                properties:
+                  keepVersions: {type: integer, minimum: 1, maximum: 1024}
+                  versionDays: {type: integer, minimum: 0, maximum: 3650}
+                  warnPercent: {type: integer, minimum: 1, maximum: 100}
+                  keepRuns: {type: integer, minimum: 1, maximum: 10000}
+                  historyDays: {type: integer, minimum: 1, maximum: 3650}
+                  archiveDays: {type: integer, minimum: 1, maximum: 3650}
+                  cleanConfigs: {type: boolean}
+                x-kubernetes-validations:
+                - rule: "!has(self.archiveDays) || self.archiveDays >= (has(self.historyDays) ? self.historyDays : 30)"
+                  message: archiveDays must cover historyDays
+              approval:
+                type: object
+                required: [mode]
+                properties:
+                  mode: {type: string, enum: [autonomous, evidence, independent, dual]}
+                  ttlSeconds: {type: integer, minimum: 30, maximum: 86400}
+                  startUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                  endUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                x-kubernetes-validations:
+                - rule: "has(self.startUTC) == has(self.endUTC) && (!has(self.startUTC) || self.startUTC != self.endUTC)"
+                  message: Set both UTC window bounds and use distinct times
+                - rule: "self.mode != 'dual' || has(self.startUTC)"
+                  message: Dual review requires a change window
+              artifactPolicy:
+                type: object
+                required: [mode]
+                properties:
+                  mode: {type: string, enum: [monitor, enforce]}
+                  intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
+              patrol:
+                type: object
+                properties:
+                  mode: {type: string, enum: ["ignore", "notify", "approval", "auto"]}
+                  intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
+                  graceSeconds: {type: integer, minimum: 5, maximum: 86400}
+              strategy:
+                type: string
+                enum: [canary, blueGreen]
+              port: {type: integer, minimum: 1, maximum: 65535}
+              servicePort: {type: integer, minimum: 1, maximum: 65535}
+              service: {type: string}
+              previewService: {type: string}
+              container: {type: string}
+              secret: {type: string}
+              minReady: {type: integer, minimum: 1, maximum: 10000}
+              drainSeconds: {type: integer, minimum: 1, maximum: 240}
+              percentages:
+                type: array
+                items: {type: integer, minimum: 1, maximum: 100}
+              route:
+                type: object
+                required: [name, gateway, host, path]
+                properties:
+                  name: {type: string}
+                  gateway: {type: string}
+                  host: {type: string}
+                  path: {type: string}
+              slots:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items:
+                  type: object
+                  required: [deployment, track]
+                  properties:
+                    deployment: {type: string}
+                    track: {type: string}
+              artifactSource:
+                type: object
+                required: [repository, tagPattern, replicas]
+                properties:
+                  repository: {type: string, minLength: 3, maxLength: 255}
+                  tagPattern: {type: string, minLength: 1, maxLength: 256}
+                  replicas: {type: integer, minimum: 1, maximum: 10000}
+                  configMap: {type: string, maxLength: 96}
+                  config:
+                    type: object
+                    additionalProperties: {type: string}
+              versions:
+                type: array
+                maxItems: 1024
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [version]
+                items:
+                  type: object
+                  required: [version, image, replicas]
+                  x-kubernetes-validations:
+                  - rule: self == oldSelf
+                    message: register a new version for any changed artifact
+                  properties:
+                    version: {type: string}
+                    image: {type: string}
+                    replicas: {type: integer, minimum: 1, maximum: 10000}
+                    configMap: {type: string}
+                    config:
+                      type: object
+                      additionalProperties: {type: string}
+              risk:
+                type: object
+                required: [onBreach, maxStepPercent, maxReplicas, maxScaleDelta, maxChangedResources]
+                properties:
+                  onBreach:
+                    type: string
+                    enum: [rollback, pause]
+                  decisionTimeoutSeconds: {type: integer, minimum: 1, maximum: 86400, default: 300}
+                  onDecisionTimeout: {type: string, enum: [rollback, pause]}
+                  maxStepPercent: {type: integer, minimum: 1, maximum: 100}
+                  maxReplicas: {type: integer, minimum: 1, maximum: 10000}
+                  maxScaleDelta: {type: integer, minimum: 0, maximum: 10000}
+                  maxChangedResources: {type: integer, minimum: 1, maximum: 32}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: incidentnotifications.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: IncidentNotification
+    plural: incidentnotifications
+    singular: incidentnotification
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Code
+      type: string
+      jsonPath: .spec.code
+    - name: Phase
+      type: string
+      jsonPath: .status.phase
+    - name: EventAttempts
+      type: integer
+      jsonPath: .status.event.attempts
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [id, cluster, runId, target, stepId, code, action, at]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: Incident identity and destination are immutable
+            properties:
+              id:
+                type: string
+                minLength: 1
+              cluster:
+                type: string
+              runId:
+                type: string
+              target:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              stepId:
+                type: string
+              code:
+                type: string
+              action:
+                type: string
+              at:
+                type: string
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: deliveryarchives.agentcd.io
+spec:
+  group: agentcd.io
+  scope: Namespaced
+  names:
+    kind: DeliveryArchive
+    plural: deliveryarchives
+    singular: deliveryarchive
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            required: [kind, target]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: Archive contents are immutable
+            properties:
+              kind: {type: string, enum: [pins, events, run, dead]}
+              target:
+                type: object
+                required: [namespace, app]
+                properties:
+                  namespace: {type: string, maxLength: 63}
+                  app: {type: string, maxLength: 63}
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
