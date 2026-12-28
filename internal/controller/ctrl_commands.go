@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/bits"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,65 +25,9 @@ const envelope = 2048
 var (
 	externalTaskPattern = regexp.MustCompile(contract.ExternalTaskPattern)
 	previewPattern      = regexp.MustCompile("^[0-9a-f]{64}$")
-	cFieldNames         = strings.Fields("externalTaskId lane approvalDigest assignee reconcileDigest eventId fromRoute toRoute subscription eventTypes cursor image releaseVersion mode appDigest businessVerdict previewDigest reason evidenceRefs target action runId baseRevision controlEpoch stepId iteration decision control leaseSeconds resumeAt cancelActive operationId resolution evidence timeoutSeconds")
-	cAllowedMask        = func() map[string]uint64 {
-		out := map[string]uint64{}
-		for _, op := range contract.Operations {
-			for _, f := range contract.CommandFields(op.Kind) {
-				if i := slices.Index(cFieldNames, f); i >= 0 && op.Kind != "" {
-					out[op.Kind] |= 1 << uint(i)
-				}
-			}
-		}
-		return out
-	}()
 )
 
-func validateCommand(c v.Command) (err error) {
-	defer cCatch(&err)
-	allowed, in := cAllowedMask[c.Kind], c.Input
-	cInv(allowed == 0, "unknown command")
-	var present uint64
-	for i, ok := range [35]bool{in.ExternalTaskID != "", in.Lane != "", in.ApprovalDigest != "", in.Assignee != "", in.ReconcileDigest != "", in.EventID != "", in.FromRoute != "", in.ToRoute != "", in.Subscription != "", len(in.EventTypes) > 0, in.Cursor != "", in.Image != "", in.ReleaseVersion != "", in.Mode != "", in.AppDigest != "", in.BusinessVerdict != "", in.PreviewDigest != "", in.Reason != "", len(in.EvidenceRefs) > 0, in.Target != nil, in.Action != nil, in.RunID != "", in.BaseRevision != 0, in.Epoch != 0, in.StepID != "", in.Iteration != 0, in.Decision != "", in.Control != "", in.LeaseSeconds != 0, in.ResumeAt != nil, in.CancelActive, in.OperationID != "", in.Resolution != "", in.Evidence != "", in.Timeout != 0} {
-		if ok {
-			present |= 1 << uint(i)
-		}
-	}
-	if extra := present &^ allowed; extra != 0 {
-		return workflow.Invalid("unexpected field %s for %s", cFieldNames[bits.TrailingZeros64(extra)], c.Kind)
-	}
-	cInv(in.ExternalTaskID != "" && (!externalTaskPattern.MatchString(in.ExternalTaskID) || in.RunID != "" || !cIn(c.Kind, "release", "operation")) || len(in.Reason) > 512 || len(in.EvidenceRefs) > 8 || v.Size(in.EvidenceRefs) > 1024 || slices.ContainsFunc(in.EvidenceRefs, func(ref string) bool { return len(ref) > 256 || cBlank(ref) || strings.ContainsAny(ref, "\r\n\x00") }), "invalid externalTaskId, reason or evidenceRefs")
-	cInv(in.ApprovalDigest != "" && !cHex(in.ApprovalDigest) || cIn(c.Kind, "repair", "adopt", "release") && !cHex(in.PreviewDigest) || cIn(c.Kind, "adopt", "register", "release") && !workflow.Version(in.ReleaseVersion) || cIn(c.Kind, "repair", "adopt", "manage", "propose", "review", "vote", "coordinate") && cBlank(in.Reason), "invalid digest, releaseVersion or missing reason")
-	switch c.Kind {
-	case "propose", "review", "vote":
-		cInv(c.Kind == "propose" && (!cIn(in.Mode, "release", "repair", "adopt") || !cHex(in.PreviewDigest) || len(in.EvidenceRefs) == 0 || (in.Mode == "repair") != (in.ReleaseVersion == "") || in.Mode != "repair" && !workflow.Version(in.ReleaseVersion)) || c.Kind != "propose" && (!cHex(in.ApprovalDigest) || !cIn(in.Mode, "approve", "reject") && !(c.Kind == "review" && in.Mode == "withdraw")) || c.Kind == "vote" && (in.BaseRevision < 1 || in.Epoch < 1 || in.RunID == "" || in.StepID == "" || in.Iteration < 1 || len(in.EvidenceRefs) == 0), "invalid review input")
-		return nil
-	case "coordinate":
-		cInv(in.RunID == "" || in.BaseRevision < 1 || in.Epoch < 1 || !cIn(in.Mode, "claim", "renew", "offer", "accept", "withdraw", "release") || in.Mode == "offer" && (len(in.Assignee) > 253 || cBlank(in.Assignee) || strings.ContainsAny(in.Assignee, " \r\n\t\x00")) || in.Mode != "offer" && in.Assignee != "" || in.LeaseSeconds != 0 && (in.LeaseSeconds < 5 || in.LeaseSeconds > 3600 || !cIn(in.Mode, "claim", "renew", "accept")), "invalid coordination request")
-		return nil
-	case "delivery":
-		return validateDelivery(in)
-	case "subscribe", "unsubscribe":
-		cInv(!(c.Kind == "unsubscribe" && in.Subscription == inboxName) && !workflow.Name(in.Subscription) || len(in.Cursor) > 80 || slices.ContainsFunc(in.EventTypes, func(k string) bool { return !slices.Contains(v.EventTypes, k) }), "invalid subscription or eventTypes")
-		for i, k := range in.EventTypes {
-			cInv(slices.Contains(in.EventTypes[:i], k), "repeated event type")
-		}
-	case "inboxAck":
-		cInv(in.Cursor == "" || len(in.Cursor) > 80 || in.Subscription != "" && !workflow.Name(in.Subscription) || in.ReconcileDigest != "" && !cHex(in.ReconcileDigest), "invalid inboxAck")
-	case "register":
-		cInv(len(in.Image) > 326 || !policy.PinnedImage(in.Image), "registration requires a SHA-256 pinned image")
-	case "manage":
-		cInv(!cIn(in.Mode, "active", "suspended", "archived") || !cHex(in.AppDigest), "manage requires mode and appDigest")
-	case "operation":
-		cInv(in.Action == nil || in.Timeout < 0 || in.Timeout > 86400 || in.RunID == "" && (in.Epoch != 0 || in.BaseRevision != 0) || in.Action.Type == "rollback" && ((in.RunID == "") == (in.Action.SourceRunID == "") || in.Action.SourceRunID != "" && !workflow.Name(in.Action.SourceRunID)) || in.RunID != "" && cIn(in.Action.Type, "decision", "wait"), "invalid operation input")
-	case "control":
-		cInv(!cIn(in.Control, "pause", "resume", "takeover", "renew", "handback", "cancel", "rollback", "resolve") || in.ResumeAt != nil && !cIn(in.Control, "handback", "resume") || in.CancelActive && !cIn(in.Control, "takeover", "pause", "cancel", "handback", "rollback") || (in.OperationID != "" || in.Resolution != "" || in.Evidence != "") && in.Control != "resolve", "invalid control input")
-	case "decide":
-		cInv(in.StepID == "" || in.Iteration < 1 || !cIn(in.Decision, "continue", "takeover", "rollback", "stop"), "invalid decision input")
-	}
-	cInv(in.BusinessVerdict != "" && (!cIn(in.BusinessVerdict, "Passed", "Failed", "Inconclusive") || cBlank(in.Reason) || len(in.EvidenceRefs) == 0 || in.Decision == "" || (in.Decision == "continue") != (in.BusinessVerdict == "Passed") || in.Decision == "takeover") || in.LeaseSeconds < 0 || in.LeaseSeconds > 86400 || in.LeaseSeconds != 0 && !cIn(in.Control, "renew", "takeover") && in.Decision != "takeover", "invalid verdict or leaseSeconds")
-	return nil
-}
+func validateCommand(c v.Command) error { return contract.ValidateCommand(c) }
 
 // Command submission, replay, admission, and durable application.
 
@@ -404,7 +347,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, req v.Req
 				cConf(true, r, "RELEASE_PROMOTED", "use release_rollback with target and sourceRunId="+r.ID)
 			}
 			cConf(r.Restore != nil && r.Restore.State != v.Failed, r, "ROLLBACK_ACTIVE", "a rollback is already active or complete")
-			cConf(r.Restore == nil && len(workflow.RestoreOrder(r)) == 0, r, "NO_ROLLBACK", "there are no recorded application changes to restore")
+			cConf(r.Restore == nil && !workflow.HasRestorableWrite(r), r, "NO_ROLLBACK", "there are no recorded application changes to restore")
 			r.EndedAt, r.State = nil, v.Running
 			beginHandoff(r, req, "rollback", "requested rollback")
 		case c.Kind == "operation":

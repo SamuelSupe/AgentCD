@@ -194,7 +194,7 @@ func commitRelease(before *v.Run, state *v.TargetState) (err error) {
 		r.Event(*r.EndedAt, r.Restore.Actor, "restored", "", restored)
 	default:
 		rel.Result = "NotPromoted"
-		if r.Restore != nil || len(workflow.RestoreOrder(r)) > 0 {
+		if r.Restore != nil || workflow.HasRestorableWrite(r) {
 			app.RecoveryRun, rel.Result = r.ID, "RecoveryRequired"
 		}
 	}
@@ -536,7 +536,7 @@ func (e *Engine) trip(r *v.Run, now time.Time, step, code, reason string) bool {
 	if !protecting(r) {
 		return false
 	}
-	action := cTern(len(workflow.RestoreOrder(r)) == 0, "pause", cTern(code == "DECISION_TIMEOUT", r.Release.Risk.OnDecisionTimeout, r.Release.Risk.OnBreach))
+	action := cTern(!workflow.HasRestorableWrite(r), "pause", cTern(code == "DECISION_TIMEOUT", r.Release.Risk.OnDecisionTimeout, r.Release.Risk.OnBreach))
 	r.Release.Incident, r.Release.Result = &v.Incident{Action: action, StepID: step, At: now, Code: code, Reason: reason}, "Blocked"
 	r.Event(now, "agentcd", "circuitOpened", "", code+" on "+step)
 	r.History[len(r.History)-1].Reason = reason
@@ -574,7 +574,7 @@ func (e *Engine) trafficGate(ctx context.Context, t *executor.Task, g *v.Traffic
 		if !approved || r.Release == nil {
 			break
 		}
-		cConf(t.Op.Change != nil && (a.Change.UID != t.Op.Change.UID || v.Digest(a.Change.After) != v.Digest(t.Op.Change.Before)), r, "RESOURCE_DRIFT", "route no longer matches the approved stage")
+		cConf(t.Op.Change != nil && (a.Change.UID != t.Op.Change.UID || !v.JSONEqual(a.Change.After, t.Op.Change.Before)), r, "RESOURCE_DRIFT", "route no longer matches the approved stage")
 		return nil
 	}
 	return conflict(r, "GATE_REQUIRED", "the preceding HTTPRoute stage needs an external decision")

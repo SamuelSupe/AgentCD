@@ -215,7 +215,7 @@ func (e *Engine) cApplyDecision(ctx context.Context, r *v.Run, req v.Request, no
 	in, a := req.Command.Input, workflow.Latest(r, req.Command.Input.StepID)
 	cConf(r.Control.Mode != v.Managed, r, "CONTROL_CHANGED", "decision requires managed control")
 	cConf(a == nil || a.State != v.Waiting || a.Type != "decision" || a.Iteration != in.Iteration || a.Deadline != nil && !now.Before(*a.Deadline), r, "DECISION_STALE", "the specified decision is not waiting or deadline elapsed")
-	cConf(in.Decision == "rollback" && len(workflow.RestoreOrder(r)) == 0, r, "NO_ROLLBACK", "there are no recorded application changes to restore")
+	cConf(in.Decision == "rollback" && !workflow.HasRestorableWrite(r), r, "NO_ROLLBACK", "there are no recorded application changes to restore")
 	step := cTry(e.step(ctx, r, a))
 	if in.Decision == "continue" && r.Release != nil {
 		p := r.Release.ApprovalPolicy

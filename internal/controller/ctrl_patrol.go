@@ -86,9 +86,7 @@ func (e *Engine) Patrol(ctx context.Context, t v.Target) (err error) {
 		return true
 	})
 	if auto {
-		ts := view.CheckedAt.Truncate(time.Second)
-		tag := cTern(e.RestoreFloor.IsZero() || ts.After(e.RestoreFloor.Add(maxIDSkew)), "", "dr"+v.Hash(e.RestoreFloor.UTC().Format(time.RFC3339Nano))[:24]+"-")
-		id := fmt.Sprintf("%s-%srepair-%s", view.CheckedAt.Format(v.TimeLayout), tag, v.Hash(view.PreviewDigest + view.Since.String())[:32])
+		id := fmt.Sprintf("%s-%srepair-%s", view.CheckedAt.Format(v.TimeLayout), e.tagAt(view.CheckedAt.Truncate(time.Second)), v.Hash(view.PreviewDigest + view.Since.String())[:32])
 		_, err = e.Submit(ctx, repairActor, id, v.Command{Kind: "repair", Input: v.Input{Target: &t, PreviewDigest: view.PreviewDigest, Reason: "Persistent drift from the confirmed stable release"}})
 		return err
 	}
@@ -453,7 +451,7 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 			past, perr := e.archivedRun(ctx, t, ref.RunID)
 			artifacts := check("rollback", ref, nil)
 			badPast := perr != nil || past.Release == nil || v.Digest(past.Release.Candidate) != v.Digest(ref)
-			badSnap := !source.Finished() || source.Restore != nil || source.Release.PromotedAt == nil || len(workflow.RestoreOrder(source)) == 0 || len(source.Blockers()) > 0
+			badSnap := !source.Finished() || source.Restore != nil || source.Release.PromotedAt == nil || !workflow.HasRestorableWrite(source) || len(source.Blockers()) > 0
 			report.RollbackReason = cFirst(cRule{badPast, "ROLLBACK_EXPIRED"}, cRule{badSnap, "NO_EXECUTABLE_SNAPSHOT"}, cRule{!artifacts, "ROLLBACK_ARTIFACT_UNAVAILABLE"})
 			report.Ready, report.RollbackReady = report.Ready && !badPast && !badSnap, report.RollbackReason == ""
 		}

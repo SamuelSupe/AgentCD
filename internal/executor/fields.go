@@ -418,7 +418,7 @@ func (k *Kubernetes) checkBaseline(ctx context.Context, t *Task) error {
 func drift(r v.Resource, why string) error { return v.Err(409, "RESOURCE_DRIFT", "%s: %s", r, why) }
 func differentFields(expected, got v.Patch) (changed []string) {
 	for key, want := range expected {
-		if !jsonEqual(want, got[key]) {
+		if !v.JSONEqual(want, got[key]) {
 			changed = append(changed, key)
 		}
 	}
@@ -504,7 +504,7 @@ func CheckPreimage(r *v.Run, c *v.Change) error {
 				if cmp.Or(seenUID, ch.UID) != c.UID {
 					return drift(c.Resource, "UID changed between steps")
 				}
-				if !jsonEqual(prev, current) {
+				if !v.JSONEqual(prev, current) {
 					return drift(c.Resource, "changed between steps: "+name)
 				}
 				break

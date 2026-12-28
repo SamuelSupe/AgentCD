@@ -183,7 +183,7 @@ func same(a, b json.RawMessage) bool {
 	da, db := json.NewDecoder(bytes.NewReader(a)), json.NewDecoder(bytes.NewReader(b))
 	da.UseNumber()
 	db.UseNumber()
-	return da.Decode(&x) == nil && db.Decode(&y) == nil && v.Digest(x) == v.Digest(y)
+	return da.Decode(&x) == nil && db.Decode(&y) == nil && v.JSONEqual(x, y)
 }
 func (s *Snapshot) compare(ctx context.Context, db store.Store, resume bool) (plan []repair, err error) {
 	defer catch(&err)

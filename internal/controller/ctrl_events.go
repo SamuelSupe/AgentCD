@@ -337,8 +337,7 @@ func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane
 		}
 		vDo(ctx.Err())
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lockTarget(t)()
 	vDo(e.stillLeader(ctx))
 	row, state := vOK2(e.target(ctx, t, false))
 	f, w := &state.Feed, lane.state(&state.Feed)
@@ -501,18 +500,6 @@ func (e *Engine) WebhookStatus(ctx context.Context, who string, t v.Target, afte
 		return true
 	}))
 	return vPageOut(out, items, next), nil
-}
-func validateDelivery(in v.Input) error {
-	if in.Lane != "" && in.Lane != "standard" && in.Lane != "incident" {
-		return workflow.Invalid("lane must be standard or incident")
-	}
-	if strings.TrimSpace(in.Reason) == "" || len(in.EventID) > 80 {
-		return workflow.Invalid("a delivery change requires a reason and a valid event ID if supplied")
-	}
-	if in.Mode == "isolate" && in.EventID != "" && in.FromRoute == "" && in.ToRoute == "" || (in.Mode == "replay" || in.Mode == "migrate") && previewPattern.MatchString(in.FromRoute) && previewPattern.MatchString(in.ToRoute) && (in.Mode == "replay" && in.FromRoute == in.ToRoute || in.Mode == "migrate" && in.FromRoute != in.ToRoute && in.EventID == "") {
-		return nil
-	}
-	return workflow.Invalid("use isolate with the current eventId, replay with matching route fingerprints, or migrate with distinct old and new fingerprints")
 }
 func (e *Engine) controlDelivery(ctx context.Context, req v.Request, s *v.TargetState) (audit *v.Run, err error) {
 	defer vCatch(&err)

@@ -145,7 +145,7 @@ func Ensure(ctx context.Context, s Store, kind, name string, spec any) (r Record
 	var existing, expected any
 	must(0, kjson.UnmarshalCaseSensitivePreserveInts(r.Spec, &existing))
 	must(0, kjson.UnmarshalCaseSensitivePreserveInts(must(json.Marshal(spec)), &expected))
-	ensure(v.Digest(existing) == v.Digest(expected), v.Err(409, "OWNERSHIP_CONFLICT", "%s %s already has a different owner or definition", strings.TrimSuffix(kind, "s"), name))
+	ensure(v.JSONEqual(existing, expected), v.Err(409, "OWNERSHIP_CONFLICT", "%s %s already has a different owner or definition", strings.TrimSuffix(kind, "s"), name))
 	return r, nil
 }
 func Polling(ctx context.Context) context.Context { return context.WithValue(ctx, pollKey{}, true) }

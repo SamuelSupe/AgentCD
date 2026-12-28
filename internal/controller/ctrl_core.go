@@ -227,15 +227,16 @@ func (e *Engine) cTargetMu(id string) *sync.Mutex {
 	m, _ := e.tmu.LoadOrStore(id, &sync.Mutex{})
 	return m.(*sync.Mutex)
 }
-func (e *Engine) lockTarget(t v.Target) func() {
+func (e *Engine) lockTargetID(id string) func() {
 	e.globalMu.RLock()
-	mu := e.cTargetMu(t.ID())
+	mu := e.cTargetMu(id)
 	mu.Lock()
 	return func() {
 		mu.Unlock()
 		e.globalMu.RUnlock()
 	}
 }
+func (e *Engine) lockTarget(t v.Target) func() { return e.lockTargetID(t.ID()) }
 func (e *Engine) queueTarget(id string) {
 	e.cMu(func() {
 		if _, ok := e.active[id]; ok {

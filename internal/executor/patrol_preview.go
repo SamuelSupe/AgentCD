@@ -487,14 +487,14 @@ func (x *projection) route(ctx context.Context, a v.Action, im *v.Impact, o *obj
 	return nil
 }
 func sameBaseline(got, want v.Patch) bool {
-	if jsonEqual(got, want) {
+	if v.JSONEqual(got, want) {
 		return true
 	}
 	m := canonical(got).(M)
 	if rule, err := one(m, "rules"); err == nil {
 		if ref, err := one(rule, "backendRefs"); err == nil && valueInt(ref["weight"]) >= 1 {
 			ref["weight"] = int64(100)
-			return jsonEqual(m, want)
+			return v.JSONEqual(m, want)
 		}
 	}
 	return false

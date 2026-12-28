@@ -187,8 +187,7 @@ func (e *Engine) SyncArtifacts(ctx context.Context, t v.Target, src v.ArtifactSo
 		return 0, 0, serr
 	}
 	defer vCatch(&err)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.lockTarget(t)()
 	vDo(ctx.Err())
 	app, appDigest := vOK2(e.appSpec(ctx, t))
 	vNeed(app.ArtifactSource != nil && vSameSource(*app.ArtifactSource, src), v.Err(409, "SOURCE_CHANGED", "registry configuration changed"))
@@ -461,7 +460,9 @@ func (e *Engine) vCatalogChanges(ctx context.Context, app v.Application, digest 
 		vDo(e.emit(ctx, app.Target, &s.Feed, v.DeliveryEvent{Type: "artifact.registered", At: x.At, RunID: x.RunID, Version: x.Version, Digest: x.Digest, Status: x.Origin}))
 	})
 	protected := e.vRefs(ctx, app.Target, s)
-	for name := range e.pending {
+	var pending []string
+	e.cMu(func() { pending = slices.Collect(maps.Keys(e.pending)) })
+	for _, name := range pending {
 		if row, gerr := e.DB.Get(ctx, store.Requests, name); vNoNF(gerr) {
 			if req := vDecSpec[v.Request](row); req.Target == app.Target {
 				protected.runs[req.RunID] = true
@@ -713,16 +714,18 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 	for id, rows := range revisions {
 		if !owners[id] {
 			err := vTry(func() {
-				e.vLocked(func() {
-					if len(e.pending) == 0 {
-						vDo(e.stillLeader(ctx))
-						if _, gerr := e.DB.Get(ctx, store.Runs, id); errors.Is(gerr, store.NotFound) {
-							vEach(rows, func(row store.Record) { e.vRm(ctx, store.Revisions, row) })
-						} else {
-							vDo(gerr)
-						}
+				e.globalMu.Lock()
+				defer e.globalMu.Unlock()
+				var hasPending bool
+				e.cMu(func() { hasPending = len(e.pending) > 0 })
+				if !hasPending {
+					vDo(e.stillLeader(ctx))
+					if _, gerr := e.DB.Get(ctx, store.Runs, id); errors.Is(gerr, store.NotFound) {
+						vEach(rows, func(row store.Record) { e.vRm(ctx, store.Revisions, row) })
+					} else {
+						vDo(gerr)
 					}
-				})
+				}
 			})
 			first = vIf(first == nil, err, first)
 		}
@@ -759,17 +762,18 @@ func (e *Engine) vCompactTarget(ctx context.Context, t v.Target, x *targetInvent
 	ix := vOK(e.pinIndex(ctx, t, state.PinHistory))
 	ix.vValidate(app)
 	mutate := func(fn func()) {
-		e.vLocked(func() {
-			vDo(e.stillLeader(ctx))
-			vNeed(sameRecord(vOK(e.DB.Get(ctx, store.Targets, snapshot.Name)), snapshot), errRescan)
-			_, dig := vOK2(e.maintenanceApp(ctx, app.Target))
-			vNeed(dig == digest, errRescan)
-			for name := range e.pending {
-				row, gerr := e.DB.Get(ctx, store.Requests, name)
-				vNeed(gerr == nil && vDecSpecOK[v.Request](row, errRescan).Target != app.Target, errRescan)
-			}
-			fn()
-		})
+		defer e.lockTarget(t)()
+		vDo(e.stillLeader(ctx))
+		vNeed(sameRecord(vOK(e.DB.Get(ctx, store.Targets, snapshot.Name)), snapshot), errRescan)
+		_, dig := vOK2(e.maintenanceApp(ctx, app.Target))
+		vNeed(dig == digest, errRescan)
+		var pending []string
+		e.cMu(func() { pending = slices.Collect(maps.Keys(e.pending)) })
+		for _, name := range pending {
+			row, gerr := e.DB.Get(ctx, store.Requests, name)
+			vNeed(gerr == nil && vDecSpecOK[v.Request](row, errRescan).Target != app.Target, errRescan)
+		}
+		fn()
 	}
 	rm := func(kind string, row store.Record) { mutate(func() { e.vRm(ctx, kind, row) }) }
 	now, expire := e.now(), map[string]bool{}
@@ -1042,8 +1046,10 @@ func (e *Engine) validNewID(ctx context.Context, id string, now time.Time) (expi
 func (e *Engine) Collect(ctx context.Context) (err error) {
 	defer vCatch(&err)
 	now := e.now()
-	cutoff := vIf(e.RestoreFloor.After(now.Add(-e.Retention)), e.RestoreFloor, now.Add(-e.Retention))
-	e.vLocked(func() {
+	var cutoff time.Time
+	func() {
+		defer e.lockTargetID(watermark)()
+		cutoff = vIf(e.RestoreFloor.After(now.Add(-e.Retention)), e.RestoreFloor, now.Add(-e.Retention))
 		mark := vOK(store.Ensure(ctx, e.DB, store.Targets, watermark, v.Target{Namespace: "agentcd", App: "retention"}))
 		var cur v.TargetState
 		vDo(mark.Decode(nil, &cur))
@@ -1060,13 +1066,14 @@ func (e *Engine) Collect(ctx context.Context) (err error) {
 		}
 		cur.Cutoff = &cutoff
 		vOK(e.DB.Update(ctx, store.Targets, mark, cur))
-	})
+	}()
 	return e.vWalk(ctx, store.Requests, func(row store.Record) {
 		req, status := vDec[v.Request, v.RequestState](row)
 		if (status.State != "Applied" && status.State != "Rejected") || req.Expires.After(now) || vReqTime(req.ID, req.Received).After(cutoff) {
 			return
 		}
-		e.vLocked(func() {
+		func() {
+			defer e.lockTarget(req.Target)()
 			// BUG-20 (STAB-05): treat a deleted/absent target as idle instead of aborting Collect.
 			_, state, terr := e.target(ctx, req.Target, false)
 			vNoNF(terr)
@@ -1075,6 +1082,6 @@ func (e *Engine) Collect(ctx context.Context) (err error) {
 				return
 			}
 			vNoNF(e.DB.Delete(ctx, store.Requests, row))
-		})
+		}()
 	})
 }

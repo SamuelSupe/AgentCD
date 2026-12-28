@@ -157,11 +157,6 @@ func vInv(tool string, args vM, req, choices string) invocation {
 	}
 	return it
 }
-func (e *Engine) vLocked(fn func()) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	fn()
-}
 
 type orderedPage[T any] struct {
 	after string
@@ -1508,18 +1503,11 @@ func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit 
 // Fast typed change stamping, watches, cursors, and streaming.
 func vTimeEq(a, b *time.Time) bool      { return a == b || a != nil && b != nil && a.Equal(*b) }
 func vPtrEq[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
-func vValEq(a, b any) bool {
-	switch a.(type) {
-	case string, bool, float64, int, int64, nil:
-		return a == b
-	}
-	return reflect.DeepEqual(a, b)
-}
 func vAttemptEq(a, b *v.Attempt) bool {
-	if a.ID != b.ID || a.StepID != b.StepID || a.Type != b.Type || a.State != b.State || a.Iteration != b.Iteration || a.Number != b.Number || a.Revision != b.Revision || a.Epoch != b.Epoch || a.ChangedAt != b.ChangedAt || a.Actor != b.Actor || a.Manual != b.Manual || a.Sent != b.Sent || a.Retryable != b.Retryable || a.Code != b.Code || a.Message != b.Message || a.Evidence != b.Evidence || a.PolicyVersion != b.PolicyVersion || a.TemplateDigest != b.TemplateDigest || a.ObservedUID != b.ObservedUID || a.RequestName != b.RequestName || a.UndoOf != b.UndoOf || a.OnFailure != b.OnFailure || a.Decision != b.Decision || a.DecidedBy != b.DecidedBy || a.DecisionReason != b.DecisionReason || a.BusinessVerdict != b.BusinessVerdict || !a.StartedAt.Equal(b.StartedAt) || !vTimeEq(a.EndedAt, b.EndedAt) || !vTimeEq(a.Deadline, b.Deadline) || !vTimeEq(a.RetryAt, b.RetryAt) || !slices.Equal(a.EvidenceRefs, b.EvidenceRefs) || !maps.EqualFunc(a.Result, b.Result, vValEq) || (a.Change == nil) != (b.Change == nil) || (a.Job == nil) != (b.Job == nil) || (a.Review == nil) != (b.Review == nil) {
+	if a.ID != b.ID || a.StepID != b.StepID || a.Type != b.Type || a.State != b.State || a.Iteration != b.Iteration || a.Number != b.Number || a.Revision != b.Revision || a.Epoch != b.Epoch || a.ChangedAt != b.ChangedAt || a.Actor != b.Actor || a.Manual != b.Manual || a.Sent != b.Sent || a.Retryable != b.Retryable || a.Code != b.Code || a.Message != b.Message || a.Evidence != b.Evidence || a.PolicyVersion != b.PolicyVersion || a.TemplateDigest != b.TemplateDigest || a.ObservedUID != b.ObservedUID || a.RequestName != b.RequestName || a.UndoOf != b.UndoOf || a.OnFailure != b.OnFailure || a.Decision != b.Decision || a.DecidedBy != b.DecidedBy || a.DecisionReason != b.DecisionReason || a.BusinessVerdict != b.BusinessVerdict || !a.StartedAt.Equal(b.StartedAt) || !vTimeEq(a.EndedAt, b.EndedAt) || !vTimeEq(a.Deadline, b.Deadline) || !vTimeEq(a.RetryAt, b.RetryAt) || !slices.Equal(a.EvidenceRefs, b.EvidenceRefs) || !maps.EqualFunc(a.Result, b.Result, v.JSONEqual) || (a.Change == nil) != (b.Change == nil) || (a.Job == nil) != (b.Job == nil) || (a.Review == nil) != (b.Review == nil) {
 		return false
 	}
-	if ac, bc := a.Change, b.Change; ac != nil && (ac.Resource != bc.Resource || ac.UID != bc.UID || ac.ResourceVersion != bc.ResourceVersion || ac.Created != bc.Created || ac.Container != bc.Container || ac.Remove != bc.Remove || ac.CreatedDigest != bc.CreatedDigest || ac.Marker != bc.Marker || !vPtrEq(ac.Drain, bc.Drain) || !maps.EqualFunc(ac.Before, bc.Before, vValEq) || !maps.EqualFunc(ac.After, bc.After, vValEq)) {
+	if ac, bc := a.Change, b.Change; ac != nil && (ac.Resource != bc.Resource || ac.UID != bc.UID || ac.ResourceVersion != bc.ResourceVersion || ac.Created != bc.Created || ac.Container != bc.Container || ac.Remove != bc.Remove || ac.CreatedDigest != bc.CreatedDigest || ac.Marker != bc.Marker || !vPtrEq(ac.Drain, bc.Drain) || !maps.EqualFunc(ac.Before, bc.Before, v.JSONEqual) || !maps.EqualFunc(ac.After, bc.After, v.JSONEqual)) {
 		return false
 	}
 	if aj, bj := a.Job, b.Job; aj != nil && (aj.Effect != bj.Effect || aj.Name != bj.Name || aj.UID != bj.UID || aj.ScriptDigest != bj.ScriptDigest || aj.Template != bj.Template || aj.Interpreter != bj.Interpreter || aj.Direct != bj.Direct || aj.Image != bj.Image || aj.Identity != bj.Identity || aj.Pod != bj.Pod || aj.PodUID != bj.PodUID || !vPtrEq(aj.ExitCode, bj.ExitCode) || aj.CancelRequested != bj.CancelRequested || aj.Stopped != bj.Stopped || aj.Terminal != bj.Terminal || aj.PodsObserved != bj.PodsObserved || aj.CancelError != bj.CancelError || aj.RequireEvidence != bj.RequireEvidence || !vTimeEq(aj.LastObserved, bj.LastObserved)) {

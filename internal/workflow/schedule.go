@@ -295,7 +295,7 @@ func RouteUndo(r *v.Run, op *v.Operation) (*v.Change, error) {
 	var first, last *v.Change
 	for i := range r.Steps {
 		if a, c := &r.Steps[i], r.Steps[i].Change; a.UndoOf == "" && c != nil && a.State == v.Succeeded && c.Resource == undo.Resource && c.UID == undo.UID {
-			if last != nil && v.Digest(last.After) != v.Digest(c.Before) {
+			if last != nil && !v.JSONEqual(last.After, c.Before) {
 				return nil, v.Err(409, "RESOURCE_DRIFT", "non-contiguous HTTPRoute history")
 			}
 			if !c.Created && first == nil {

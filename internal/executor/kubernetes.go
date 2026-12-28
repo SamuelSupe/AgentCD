@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -294,41 +293,6 @@ func canonical(value any) any {
 	_ = kjson.UnmarshalCaseSensitivePreserveInts(b, &x)
 	return x
 }
-func norm(x any) any {
-	switch val := x.(type) {
-	case v.Patch:
-		return pick[any](val == nil, nil, M(val))
-	case M:
-		return pick[any](val == nil, nil, val)
-	case []any:
-		return pick[any](val == nil, nil, val)
-	}
-	return x
-}
-func jsonEqual(a, b any) bool {
-	if a, b = norm(a), norm(b); a == nil || b == nil {
-		return a == b
-	}
-	switch x := a.(type) {
-	case string, bool:
-		return a == b
-	case M:
-		y, ok := b.(M)
-		return ok && maps.EqualFunc(x, y, jsonEqual)
-	case []any:
-		y, ok := b.([]any)
-		return ok && slices.EqualFunc(x, y, jsonEqual)
-	}
-	if i1, ok := toInt64(a); ok {
-		i2, ok2 := toInt64(b)
-		return ok2 && i1 == i2
-	}
-	if f1, ok := a.(float64); ok {
-		f2, ok2 := b.(float64)
-		return ok2 && f1 == f2
-	}
-	return v.Digest(a) == v.Digest(b)
-}
 func decodeBinding(ctx context.Context, db store.Store, t v.Target, r v.Resource) (rec store.Record, b v.Binding, s v.BindingState, err error) {
 	if rec, err = db.Get(ctx, store.Bindings, r.BindingName(t.Namespace)); err == nil {
 		err = rec.Decode(&b, &s)
@@ -580,7 +544,7 @@ func (k *Kubernetes) execReadEndpoints(ctx context.Context, t *Task) M {
 		cur := svc
 		if !first {
 			cur = must(k.get(ctx, t.Target, r))
-			ensure(cur.GetUID() == svc.GetUID() && jsonEqual(field(cur, "spec", "selector"), field(svc, "spec", "selector")), drift(r, "Service changed during endpoint verification"))
+			ensure(cur.GetUID() == svc.GetUID() && v.JSONEqual(field(cur, "spec", "selector"), field(svc, "spec", "selector")), drift(r, "Service changed during endpoint verification"))
 			facts = must(k.endpoints(ctx, t.Target, cur))
 		}
 		first = false
@@ -627,7 +591,7 @@ func (k *Kubernetes) verifyReadiness(ctx context.Context, expected *v.Run) (err 
 		o, gerr := k.get(ctx, expected.Target, r)
 		ensure(!apierrors.IsNotFound(gerr), drift(r, "workload missing after readiness check"))
 		check(gerr)
-		ensure(string(o.GetUID()) == uid && jsonEqual(o.GetGeneration(), gate.Result["generation"]) && deploymentFacts(o)["ready"] == true, drift(r, "workload changed or lost readiness after "+gate.StepID))
+		ensure(string(o.GetUID()) == uid && v.JSONEqual(o.GetGeneration(), gate.Result["generation"]) && deploymentFacts(o)["ready"] == true, drift(r, "workload changed or lost readiness after "+gate.StepID))
 	}
 	return nil
 }

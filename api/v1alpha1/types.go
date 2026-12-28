@@ -559,6 +559,8 @@ func jsonNum(x any) (i int64, f float64, isInt, ok bool) {
 	switch v := x.(type) {
 	case int:
 		return int64(v), 0, true, true
+	case int32:
+		return int64(v), 0, true, true
 	case int64:
 		return v, 0, true, true
 	case float64:
