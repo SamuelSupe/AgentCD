@@ -81,7 +81,38 @@ func isDNS(s string, maxLen int, dots bool) bool {
 	}
 	return ok
 }
-func Name(s string) bool { return isDNS(s, 63, false) }
+func Name(s string) bool      { return isDNS(s, 63, false) }
+func Subdomain(s string) bool { return isDNS(s, 253, true) }
+func validLabelSegment(s string) bool {
+	if outRange(len(s), 1, 63) || ascii[s[0]]&cAlnum == 0 || ascii[s[len(s)-1]]&cAlnum == 0 {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		if ascii[s[i]]&(cAlnum|cDash|cUnd|cDot) == 0 {
+			return false
+		}
+	}
+	return true
+}
+func LabelKey(s string) bool {
+	prefix, name, ok := strings.Cut(s, "/")
+	if !ok {
+		return validLabelSegment(s)
+	}
+	return Subdomain(prefix) && validLabelSegment(name)
+}
+func LabelValue(s string) bool { return s == "" || validLabelSegment(s) }
+func Labels(m map[string]string, maxPairs int) error {
+	if len(m) > maxPairs {
+		return Invalid("labels may contain at most %d pairs", maxPairs)
+	}
+	for k, val := range m {
+		if !LabelKey(k) || !LabelValue(val) {
+			return Invalid("invalid label %q=%q", k, val)
+		}
+	}
+	return nil
+}
 func PortName(s string) bool {
 	if outRange(len(s), 1, 15) || ascii[s[0]]&cLoAn == 0 || ascii[s[len(s)-1]]&cLoAn == 0 {
 		return false
@@ -487,7 +518,7 @@ func Application(app v.Application) error {
 		rule{!c.OneOf(a.Mode, "", "autonomous", "evidence", "independent", "dual") || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || badWin || !c.OneOf(p.Mode, "", "monitor", "enforce") || p.IntervalSeconds != 0 && (p.Mode == "" || outRange(p.IntervalSeconds, 5, 86400)), "invalid approval or artifactPolicy"},
 		rule{Target(app.Target) != nil || !Name(app.Container) || len(app.Slots) != 2 || app.Slots[0].Deployment == app.Slots[1].Deployment || app.Slots[0].Track == app.Slots[1].Track || !Name(app.Slots[0].Deployment) || !Name(app.Slots[0].Track) || !Name(app.Slots[1].Deployment) || !Name(app.Slots[1].Track), "invalid target, container or slots"},
 		rule{app.MinReady < 1 || outRange(app.DrainSeconds, 1, 240) || outRange(r.DecisionTimeoutSeconds, 1, 86400) || r.OnDecisionTimeout != "rollback" && r.OnDecisionTimeout != "pause" || r.OnBreach != "rollback" && r.OnBreach != "pause" || outRange(r.MaxStepPercent, 1, 100) || outRange(r.MaxReplicas, 1, 10000) || outRange(r.MaxScaleDelta, 0, 10000) || outRange(r.MaxChangedResources, 1, v.MaxSteps) || len(app.Versions) == 0 && app.ArtifactSource == nil || len(app.Versions) > 2*MaxVersions, "invalid readiness, drain, risk limits or version catalog"},
-	), Maintenance(app), validateStrategy(app), ValidateSource(app, app.ArtifactSource)); err != nil {
+	), Labels(app.Labels, 32), Maintenance(app), validateStrategy(app), ValidateSource(app, app.ArtifactSource)); err != nil {
 		return err
 	}
 	versions, configs := map[string]bool{}, map[string]bool{}

@@ -247,6 +247,10 @@ func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, 
 		return e.ReleasePlan(ctx, who, t, q.Get("releaseVersion"))
 	case "webhook_status":
 		return e.WebhookStatus(ctx, who, t, after, limit, q.Get("lane"))
+	case "notification_preview":
+		return e.NotificationPreview(ctx, who, t, q.Get("eventType"))
+	case "notification_status":
+		return e.NotificationStatus(ctx, who, t, q.Get("policy"), q.Get("destination"), q.Get("lane"), q.Get("runId"), q.Get("eventId"), after, limit)
 	case "artifact_list":
 		return e.Artifacts(ctx, who, t, after, limit)
 	case "release_history":

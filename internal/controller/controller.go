@@ -40,6 +40,7 @@ const (
 	watermark, maxState, recheckInterval, envelope, repairActor                 = "retention-cutoff", 780 << 10, 5 * time.Second, 2048, "system:agentcd:repair"
 	pageEntries, retainedEvents, inboxName, inboxBatch, inboxWatch              = 64, 2048, "_inbox", 8, "_all_events"
 	vMaxSubjectSubs, vMaxNamedSubs, vMaxTargetSubs, vMaxDeadPages               = 8, 48, 64, 32 // BUG-21 (SEC-06), BUG-22 (STAB-06)
+	vMaxDestinationsPerTarget, vMaxPolicyPinLag                                 = notification.MaxDestinationsPerTarget, 4096
 	maxIDSkew                                                                   = 5 * time.Minute
 	standardLane, incidentLane, laneCount                          deliveryLane = 0, 1, 2
 )
@@ -48,7 +49,7 @@ var (
 	staleWorker, errRescan, errTargetMismatch, errRunMismatch, errArchiveVerify, errArchivePage = errors.New("attempt is no longer active"), errors.New("target changed during retention scan"), errors.New("target identity mismatch"), errors.New("current run target mismatch"), errors.New("archive write verification failed"), errors.New("archive page integrity mismatch")
 	metaCache                                                                                   = boundCache[v.Target, *targetMeta]{cap: 512}
 	externalTaskPattern, keyPattern                                                             = regexp.MustCompile(ct.ExternalTaskPattern), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
-	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "repair": "app_repair"}
+	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "repair": "app_repair"}
 	workPri, gateDiagMap                                                                        = map[string]int{"resolution": 0, "recovery": 0, "intervention": 1, "offer": 1, "drift": 3}, map[string][2]string{"Pending": {"APPROVAL_REQUIRED", "Inspect run_context.reviews and collect independent votes on this gate before continuing."}, "Rejected": {"APPROVAL_REJECTED", "Read the review reason. Keep traffic unchanged and consider rollback before the deadline."}}
 	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
 	chClaim, chWithdrawRel, chOfferRenewRel, chAccept, reqModeReason, reqDecision, reqAction    = []string{"claim"}, []string{"withdraw", "release"}, []string{"offer", "renew", "release"}, []string{"accept"}, []string{"mode", "reason"}, []string{"decision"}, []string{"action"}
@@ -209,6 +210,7 @@ type (
 		snapshot        store.Record
 		runs, summaries map[string]historyItem
 		pages           []store.Record
+		deliveries      []store.Record
 		notices         map[string]store.Record
 		bindings        []bindingItem
 		requests        map[string]bool
@@ -382,11 +384,19 @@ type (
 		Attempts       []attemptFact      `json:"attempts"`
 		Rollback       *v.Restore         `json:"rollback,omitempty"`
 	}
+	policyDeliveryKey struct {
+		target v.Target
+		key    string
+	}
 	Engine struct {
 		Cluster                              string
 		EventHook                            EventHook
+		NotificationSecrets                  notification.SecretResolver
+		NotificationEgress                   notification.EgressPolicy
+		NotificationSinks                    map[string]notification.Sink
 		CheckLeader                          func(context.Context) error
 		eventQueues                          [laneCount]workqueue.TypedDelayingInterface[v.Target]
+		policyQueues                         [laneCount]workqueue.TypedDelayingInterface[policyDeliveryKey]
 		Registry                             *registry.Poller
 		Telemetry                            *telemetry.Signals
 		DB                                   store.Store
@@ -400,6 +410,7 @@ type (
 		nonZeroActive                        atomic.Int32
 		globalMu                             sync.RWMutex
 		tmu                                  sync.Map
+		ndmu                                 sync.Map
 		mu, watchMu                          sync.Mutex
 		active                               map[string]targetSchedule
 		waiting, dirty, running, pending     map[string]bool
@@ -649,6 +660,16 @@ func (e *Engine) unlockTarget(mu *sync.Mutex) {
 	e.globalMu.RUnlock()
 }
 func (e *Engine) lockTarget(t v.Target) *sync.Mutex { return e.lockTargetID(tMeta(t).id) }
+func (e *Engine) lockDelivery(name string) *sync.Mutex {
+	m, ok := e.ndmu.Load(name)
+	if !ok {
+		m, _ = e.ndmu.LoadOrStore(name, &sync.Mutex{})
+	}
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu
+}
+func (e *Engine) unlockDelivery(mu *sync.Mutex) { mu.Unlock() }
 func (e *Engine) queueTarget(id string) {
 	e.withMu(func() {
 		_, ok := e.active[id]
@@ -729,6 +750,10 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.eventQueues[i] = workqueue.NewTypedDelayingQueue[v.Target]()
 		defer e.eventQueues[i].ShutDown()
 	}
+	for i := range e.policyQueues {
+		e.policyQueues[i] = workqueue.NewTypedDelayingQueue[policyDeliveryKey]()
+		defer e.policyQueues[i].ShutDown()
+	}
 	rec, done := e.Telemetry.Recovery(ctx)
 	err := e.Recover(rec)
 	ct.DoIf(err == nil, func() { err = e.Collect(rec) })
@@ -764,6 +789,18 @@ func (e *Engine) Start(ctx context.Context) error {
 				ct.SetIf(&delay, ctx.Err() == nil && derr != nil, time.Second)
 				ct.Call2(ctx.Err() == nil && delay >= 0, q.AddAfter, t, delay)
 				q.Done(t)
+			}
+		})
+	}
+	for _, l := range [8]deliveryLane{0, 0, 0, 0, 1, 1, 1, 1} {
+		e.workers.Go(func() {
+			q := e.policyQueues[l]
+			for item, closed := q.Get(); !closed; item, closed = q.Get() {
+				delay, derr := e.deliverPolicyEvent(ctx, item.target, item.key, l)
+				logErr(ctx, derr, "policy event delivery will retry", "target", item.target, "destination", item.key)
+				ct.SetIf(&delay, ctx.Err() == nil && derr != nil, time.Second)
+				ct.Call2(ctx.Err() == nil && delay >= 0, q.AddAfter, item, delay)
+				q.Done(item)
 			}
 		})
 	}
@@ -1355,10 +1392,11 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 		ct.SetIf(&e.RestoreFloor, row.Name == watermark && s.RestoredAt != nil && s.RestoredAt.After(e.RestoreFloor), ct.Deref(s.RestoredAt))
 		req(row.Name == watermark, nil)
 		e.trackDelivery(row.Name, &s.Feed)
-		if standardLane.due(&s.Feed) || incidentLane.due(&s.Feed) {
+		if standardLane.due(&s.Feed) || incidentLane.due(&s.Feed) || policyPinsDue(&s.Feed) {
 			t := decSpecOK[v.Target](row, errors.New("invalid event target"))
 			ct.Ensure(tMeta(t).id == row.Name, errors.New("invalid event target"))
 			e.queueDeliveries(t, &s.Feed)
+			e.queuePolicyDeliveries(t, &s.Feed)
 		}
 		ct.DoIf(len(s.AdoptionClaims) > 0, func() { row = e.clearAdoption(ctx, row, &s) })
 		ct.DoIf(s.Run != nil || s.Pending != nil, func() { ct.Must(e.project(ctx, row, &s)) })
@@ -1405,6 +1443,20 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 		}), nil)
 		noNF(e.DB.Delete(ctx, store.Bindings, row))
 	}))
+	if ndErr := e.walk(ctx, store.NotificationDeliveries, func(row store.Record) {
+		spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](row)
+		req(v.NotificationDeliveryName(spec.Target, spec.Policy, spec.Destination) != row.Name, nil)
+		e.trackPolicyDelivery(row.Name, &nd)
+		key := spec.Policy + "/" + spec.Destination
+		for lane := range laneCount {
+			q := lane.policyState(&nd)
+			ct.DoIf(e.policyQueues[lane] != nil && (q.Pending > 0 || q.Replay != nil && !q.Replay.Done), func() {
+				e.policyQueues[lane].Add(policyDeliveryKey{target: spec.Target, key: key})
+			})
+		}
+	}); ndErr != nil && !errors.Is(ndErr, store.NotFound) {
+		ct.Check(ndErr)
+	}
 	e.notify()
 	return nil
 }
@@ -1842,7 +1894,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	req := v.Request{ExternalTaskID: inp.ExternalTaskID, TraceParent: e.Telemetry.Parent(ctx), ID: id, Subject: who, Digest: digest, Command: c, Received: now, Expires: ct.Must(e.validNewID(ctx, id, now)), RunID: inp.RunID}
 	ct.Check(validateCommand(c))
 	if inp.RunID == "" {
-		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "repair"), "target or runId required")
+		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "repair"), "target or runId required")
 		req.Target, req.RunID = *inp.Target, "run-"+name[4:]
 		ct.Check(tMeta(req.Target).err)
 	} else {
@@ -1954,7 +2006,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	result, ctx, prior, policyVersion, catalogRun, inp := v.RequestState{State: "Applied"}, e.Telemetry.Resume(ctx, reqRow.TraceParent), state.Feed.Sequence, "", (*v.Run)(nil), reqRow.Command.Input
 	if applyErr := ct.Try(func() {
 		_, policyVersion = e.authorizeCommand(ctx, reqRow)
-		kind, aux, needsProj, log, t := reqRow.Command.Kind, ct.OneOf(reqRow.Command.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe"), false, &state.Feed, reqRow.Target
+		kind, aux, needsProj, log, t := reqRow.Command.Kind, ct.OneOf(reqRow.Command.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe"), false, &state.Feed, reqRow.Target
 		e.withMu(func() { needsProj = e.active[rec.Name].needsProjection })
 		ct.DoIf(state.Run != nil && inp.RunID == "" && (state.Run.Finished() || aux && needsProj), func() { rec = ct.Must(e.project(ctx, rec, &state)) })
 		switch kind {
@@ -2016,6 +2068,9 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 				}
 			}
 			catalogRun = e.auditRun(reqRow, true)
+		case "notifyControl":
+			ct.Check(e.applyNotifyControl(ctx, t, log, reqRow))
+			catalogRun = e.auditRun(reqRow, true)
 		case "subscribe", "unsubscribe":
 			i, subNamed, totalNamed := subIdx(log, reqRow.Subject, inp.Subscription), 0, 0
 			if kind != "subscribe" {
@@ -2056,7 +2111,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	}
 	r := ct.Pick(catalogRun != nil, catalogRun, state.Run)
 	result.Revision = r.Revision
-	r.Event(e.now(), reqRow.Subject, reqRow.Command.Kind, reqRow.ID, ct.Pick(reqRow.Command.Kind == "coordinate", strings.TrimSpace(inp.Mode+" "+inp.Assignee), ct.Pick(reqRow.Command.Kind == "delivery", strings.Join([]string{inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), inp.Control+inp.Decision+inp.Mode+inp.ReleaseVersion+inp.Subscription)))
+	r.Event(e.now(), reqRow.Subject, reqRow.Command.Kind, reqRow.ID, ct.Pick(reqRow.Command.Kind == "coordinate", strings.TrimSpace(inp.Mode+" "+inp.Assignee), ct.Pick(reqRow.Command.Kind == "delivery", strings.Join([]string{inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), ct.Pick(reqRow.Command.Kind == "notifyControl", strings.Join([]string{inp.Policy + "/" + inp.Destination, inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), inp.Control+inp.Decision+inp.Mode+inp.ReleaseVersion+inp.Subscription))))
 	ev := &r.History[len(r.History)-1]
 	ev.PolicyVersion, ev.Reason, ev.EvidenceRefs, state.Pending = policyVersion, inp.Reason, inp.EvidenceRefs, &v.Receipt{Name: row.Name, Result: result, CatalogRun: catalogRun}
 	ifElse(catalogRun != nil, func() { rec = ct.Must(e.updateTarget(ctx, rec, state, prior)) }, func() { rec = ct.Must(e.save(ctx, rec, &state)) })
@@ -2661,6 +2716,12 @@ func (e *Engine) ReleasePlan(ctx context.Context, who string, t v.Target, versio
 			p.PreviewDigest = ""
 		}
 	})
+	app, _, _ := e.appSpec(ctx, t)
+	cov, hasPolicies := e.notificationCoverage(ctx, t, app.Labels, true)
+	p.Notifications = cov
+	ct.DoIf(hasPolicies && !cov.Covered, func() {
+		p.Findings = append(p.Findings, v.Finding{Severity: "warning", Code: "NO_NOTIFICATION_COVERAGE", Message: "no NotificationPolicy or webhook covers this target; run notification_preview to inspect excluded policies"})
+	})
 	return p, nil
 }
 func buildHooksSnapshot(app v.Application, bootstrap bool) *v.ReleaseHooksSnapshot {
@@ -2915,7 +2976,10 @@ func checkClaim(row store.Record, t v.Target, b v.Baseline) error {
 }
 func (e *Engine) AdoptionPlan(ctx context.Context, who string, t v.Target, version string) (p v.AdoptPlan, err error) {
 	defer ct.Catch(&err)
-	p, _ = e.buildAdoptionPlan(ctx, who, t, version)
+	var a application
+	p, a = e.buildAdoptionPlan(ctx, who, t, version)
+	cov, _ := e.notificationCoverage(ctx, t, a.spec.Labels, true)
+	p.Notifications = cov
 	return p, nil
 }
 func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, version string) (v.AdoptPlan, application) {
@@ -3388,6 +3452,48 @@ func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.Del
 		q := lane.state(log)
 		ifElse(ev.Hook != "" && eventLane(ev) == lane, func() { q.Oldest, q.Pending = ct.Pick(q.Pending == 0, ev.At, q.Oldest), q.Pending+1 }, func() { ct.SetIf(&q.Delivery.Ack, q.Delivery.Ack == log.Sequence, ev.Sequence) })
 	}
+	var matched []string
+	var activeKeys map[string]bool
+	if router := e.loadNotificationRouter(ctx); router.PolicyCount() > 0 {
+		labels, isManaged := e.targetLabelsAndKind(ctx, t)
+		res := router.Resolve(t, labels, isManaged)
+		if len(res.Matches) > 0 {
+			activeKeys = make(map[string]bool, len(res.Matches))
+			for _, m := range res.Matches {
+				activeKeys[m.Key] = true
+				if m.MatchesEvent(ev.Type) {
+					matched = append(matched, m.Key)
+				}
+			}
+		}
+	}
+	ev.Routes = matched
+	if len(matched) > 0 || len(log.PolicyPins) > 0 {
+		matchedSet := make(map[string]bool, len(matched))
+		for _, k := range matched {
+			matchedSet[k] = true
+			if i := policyPinIdx(log.PolicyPins, k); i >= 0 {
+				log.PolicyPins[i].Pending++
+			} else {
+				if len(log.PolicyPins) >= vMaxDestinationsPerTarget {
+					if drop := slices.IndexFunc(log.PolicyPins, func(p v.PolicyDeliveryPin) bool {
+						return !activeKeys[p.Key] && p.Pending == 0 && p.Ack >= log.Sequence
+					}); drop >= 0 {
+						log.PolicyPins = slices.Delete(log.PolicyPins, drop, drop+1)
+					}
+				}
+				if len(log.PolicyPins) < vMaxDestinationsPerTarget {
+					log.PolicyPins = append(log.PolicyPins, v.PolicyDeliveryPin{Key: k, Ack: ev.Sequence - 1, Pending: 1})
+				}
+			}
+		}
+		for i := range log.PolicyPins {
+			p := &log.PolicyPins[i]
+			if !matchedSet[p.Key] && p.Pending == 0 && p.Ack == log.Sequence {
+				p.Ack = ev.Sequence
+			}
+		}
+	}
 	log.Sequence, log.Tail = ev.Sequence, append(log.Tail, ev)
 	ct.DoIf(len(log.Tail) == pageEntries, func() {
 		log.Pages, log.Tail = append(log.Pages, v.EventPage{Name: e.seal(ctx, "", v.Archive{Kind: "events", Target: t, Events: log.Tail}).Name, End: ev.ID}), nil
@@ -3396,9 +3502,45 @@ func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.Del
 	return nil
 }
 func trimEvents(log *v.EventLog) {
-	for log.Sequence-log.Floor >= retainedEvents+pageEntries && min(log.Webhook.Delivery.Ack, log.Incidents.Delivery.Ack) >= log.Floor+pageEntries && len(log.Pages) > 0 {
+	minAck := min(log.Webhook.Delivery.Ack, log.Incidents.Delivery.Ack)
+	for _, p := range log.PolicyPins {
+		minAck = min(minAck, p.Ack)
+	}
+	for log.Sequence-log.Floor >= retainedEvents+pageEntries && minAck >= log.Floor+pageEntries && len(log.Pages) > 0 {
 		log.FloorID, log.Pages, log.Floor = log.Pages[0].End, log.Pages[1:], log.Floor+pageEntries
 	}
+}
+func stepTrafficPercent(r *v.Run, a *v.Attempt) (*int, string) {
+	res := ""
+	if a.Change != nil {
+		res = a.Change.Resource.String()
+	}
+	if i := workflow.Index(r.Plan, a.StepID); i >= 0 {
+		act := r.Plan.Steps[i].Action
+		if res == "" && act.Resource().Kind != "" {
+			res = act.Resource().String()
+		}
+		if act.Type == "traffic" && act.Traffic != nil && act.Traffic.Percent != nil {
+			p := *act.Traffic.Percent
+			return &p, res
+		}
+	}
+	if a.Type == "service" && (a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-") || a.StepID == "promote") {
+		p := 100
+		return &p, res
+	}
+	return nil, res
+}
+func decisionTrafficPercent(r *v.Run, stepID string) *int {
+	if r.Release == nil {
+		return nil
+	}
+	if suf, ok := strings.CutPrefix(stepID, "review"); ok {
+		if n, err := strconv.Atoi(suf); err == nil && n >= 0 && n <= 100 {
+			return &n
+		}
+	}
+	return nil
 }
 func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.TargetState) (err error) {
 	defer ct.Catch(&err)
@@ -3416,15 +3558,31 @@ func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.
 		}
 	}
 	a, rel := r.Control.Assignment, r.Release
+	kind := ct.Pick(rel != nil, "managed_release", "standalone_operation")
+	if before == nil && rel != nil && r.Restore == nil && rel.Result == "InProgress" {
+		push(true, v.DeliveryEvent{
+			Type: "release.started", Status: rel.Result,
+			Summary: &v.EventSummary{Kind: "managed_release", Action: rel.Strategy, Resource: "Deployment/" + rel.Candidate.Slot.Deployment, Image: rel.Candidate.Image},
+		})
+	}
+	if r.Restore != nil && r.Restore.State == v.Running && (before == nil || before.Restore == nil || before.Restore.State != v.Running) {
+		auto := rel != nil && rel.Incident != nil && rel.Incident.Action == "rollback"
+		push(true, v.DeliveryEvent{
+			Type: "release.rollback_started", Status: v.Running, Code: ct.Pick(auto, "AUTOMATIC_ROLLBACK", ""),
+			Summary: &v.EventSummary{Kind: kind, Action: "rollback", Automatic: auto, SourceRunID: r.Restore.SourceRunID},
+		})
+	}
 	push(a != nil && (before == nil || !ptrEq(before.Control.Assignment, a)), v.DeliveryEvent{Type: "run.assignment_changed", Status: ct.Deref(a).Status, Deadline: new(ct.Deref(a).Until)}, slices.ContainsFunc(r.History, func(rec v.Record) bool { return rec.Sequence == r.Sequence && rec.Event == "leaseExpired" }), v.DeliveryEvent{Type: "run.lease_expired", Status: r.Control.Mode, Code: "LEASE_EXPIRED"}, !r.Finished() && r.Control.Mode == v.Suspended && (before == nil || before.Control.Mode != v.Suspended || before.Control.Epoch != r.Control.Epoch), v.DeliveryEvent{Type: "run.intervention_required", Status: r.State, Code: "SUSPENDED"})
 	ct.EachPtr(r.Steps, func(a *v.Attempt) {
 		isHook := workflow.IsHookAttempt(*a)
 		hookDone := isHook && (operationTerminal(a.State) || a.State == v.Unknown)
-		if out, wait := a.State == v.Unknown || a.Manual && operationTerminal(a.State), a.Type == "decision" && a.State == v.Waiting; out || wait || a.Review != nil || hookDone {
+		isTraffic := rel != nil && !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.Type == "service" && (a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-") || a.StepID == "promote"))
+		if out, wait := a.State == v.Unknown || a.Manual && operationTerminal(a.State), a.Type == "decision" && a.State == v.Waiting; out || wait || a.Review != nil || hookDone || isTraffic {
 			var prev *v.Attempt
 			ct.DoIf(before != nil, func() { prev = before.Find(a.ID) })
 			chg := out && (prev == nil || prev.State != a.State)
 			hookChg := hookDone && (prev == nil || prev.State != a.State)
+			trafficChg := isTraffic && (prev == nil || prev.State != v.Succeeded)
 			hookStatus := a.State
 			if a.Job != nil && a.Job.Hook != nil && a.Job.Hook.Outcome != "" {
 				hookStatus = a.Job.Hook.Outcome
@@ -3437,12 +3595,94 @@ func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.
 			} else if a.State == v.Failed {
 				hookStatus = "Failed"
 			}
-			push(a.Review != nil && (prev == nil || prev.Review == nil || v.Digest(prev.Review) != v.Digest(a.Review)), v.DeliveryEvent{Type: "run.reviewed", StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: ct.Deref(a.Review).Status, Digest: ct.Deref(a.Review).Digest}, chg && a.State == v.Unknown && a.UndoOf != "", v.DeliveryEvent{Type: "recovery.failed", Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, chg, v.DeliveryEvent{Type: ct.Pick(a.State == v.Unknown, "operation.resolution_required", "operation.completed"), Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, wait && (prev == nil || prev.State != v.Waiting), v.DeliveryEvent{Type: ct.Pick(rel == nil, "operation.waiting_decision", "release.waiting_decision"), StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: r.State}, hookChg, v.DeliveryEvent{Type: "release.hook_completed", StepID: ct.Pick(a.UndoOf == "hook:postRollback", "hook_postRollback", a.StepID), Iteration: a.Iteration, OperationID: a.ID, Status: hookStatus, Code: a.Code})
+			var manualSum *v.EventSummary
+			if chg {
+				ver := false
+				ms := &v.EventSummary{Kind: "standalone_operation", Action: a.Type, ResourceVerification: "NotVerified", BusinessVerdict: "NotEvaluated", Verified: &ver}
+				if a.Change != nil {
+					ms.Resource = a.Change.Resource.String()
+				}
+				if a.Job != nil {
+					ms.Template, ms.Image, ms.ExitCode = a.Job.Template, a.Job.Image, a.Job.ExitCode
+				}
+				manualSum = ms
+			}
+			var hookSum *v.EventSummary
+			if hookChg {
+				stage, _ := workflow.HookStageOfAttempt(*a)
+				hs := &v.EventSummary{Kind: "managed_release", Action: "job", HookStage: stage, HookOutcome: hookStatus}
+				if a.Job != nil {
+					hs.Template, hs.ExitCode = a.Job.Template, a.Job.ExitCode
+				}
+				hookSum = hs
+			}
+			var trafficSum *v.EventSummary
+			trafficStatus := v.Succeeded
+			if trafficChg {
+				pct, res := stepTrafficPercent(r, a)
+				if pct != nil {
+					trafficStatus = fmt.Sprintf("%d%%", *pct)
+				}
+				trafficSum = &v.EventSummary{Kind: "managed_release", Action: a.Type, Resource: res, Image: rel.Candidate.Image, TrafficPercent: pct}
+			}
+			var waitSum *v.EventSummary
+			if wait && (prev == nil || prev.State != v.Waiting) {
+				waitSum = &v.EventSummary{Kind: kind, Action: "decision", TrafficPercent: decisionTrafficPercent(r, a.StepID)}
+			}
+			push(
+				a.Review != nil && (prev == nil || prev.Review == nil || v.Digest(prev.Review) != v.Digest(a.Review)), v.DeliveryEvent{Type: "run.reviewed", StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: ct.Deref(a.Review).Status, Digest: ct.Deref(a.Review).Digest},
+				chg && a.State == v.Unknown && a.UndoOf != "", v.DeliveryEvent{Type: "recovery.failed", Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration},
+				chg, v.DeliveryEvent{Type: ct.Pick(a.State == v.Unknown, "operation.resolution_required", "operation.completed"), Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration, Summary: manualSum},
+				trafficChg, v.DeliveryEvent{Type: "release.traffic_changed", StepID: a.StepID, Iteration: a.Iteration, OperationID: a.ID, Status: trafficStatus, Summary: trafficSum},
+				wait && (prev == nil || prev.State != v.Waiting), v.DeliveryEvent{Type: ct.Pick(rel == nil, "operation.waiting_decision", "release.waiting_decision"), StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: r.State, Summary: waitSum},
+				hookChg, v.DeliveryEvent{Type: "release.hook_completed", StepID: ct.Pick(a.UndoOf == "hook:postRollback", "hook_postRollback", a.StepID), Iteration: a.Iteration, OperationID: a.ID, Status: hookStatus, Code: a.Code, Summary: hookSum},
+			)
 		}
 	})
 	inc, fin, rbFail := ct.Deref(rel).Incident, r.Finished() && (before == nil || !before.Finished()), r.Restore != nil && r.Restore.State == v.Failed
 	finRel, res, finOp, la := fin && r.Repair == nil && rel != nil, ct.Deref(rel).Result, fin && r.Repair == nil && rel == nil && (r.Revision > 0 || r.Restore != nil), ct.Deref(workflow.Latest(r, "operation"))
-	push(rel != nil && inc != nil && rel.Candidate.RunID == r.ID && (before == nil || before.Release == nil || before.Release.Incident == nil), v.DeliveryEvent{Type: "release.circuit_opened", At: ct.Deref(inc).At, StepID: ct.Deref(inc).StepID, Status: ct.Deref(inc).Action, Code: ct.Deref(inc).Code}, fin && r.Repair != nil, v.DeliveryEvent{Type: ct.Pick(r.State == v.Completed, "application.repaired", "recovery.failed"), Status: r.State, Code: ct.Deref(r.Repair).Error, Version: ct.Deref(r.Repair).Preview.StableVersion}, finRel, v.DeliveryEvent{Type: "release.completed", Status: res, Code: r.State}, finRel && res == "RecoveryRequired", v.DeliveryEvent{Type: "release.recovery_required", Status: res, Code: r.State}, finRel && (res == "RecoveryRequired" || rbFail), v.DeliveryEvent{Type: "recovery.failed", Status: res, Code: r.State}, finOp, v.DeliveryEvent{Type: "operation.completed", Status: r.State, OperationID: la.ID, StepID: la.StepID, Code: la.Code}, finOp && rbFail, v.DeliveryEvent{Type: "recovery.failed", Status: r.State})
+	var relCompSum, opCompSum, circuitSum *v.EventSummary
+	if rel != nil && inc != nil && rel.Candidate.RunID == r.ID && (before == nil || before.Release == nil || before.Release.Incident == nil) {
+		circuitSum = &v.EventSummary{Kind: "managed_release", Action: inc.Action, Automatic: inc.Action == "rollback", Image: rel.Candidate.Image}
+	}
+	if finRel {
+		out := deliveryOutcome(r, e.now())
+		ver := out.ResourceVerification == "Passed"
+		act, srcRun, auto := rel.Strategy, "", false
+		if r.Restore != nil {
+			act, srcRun, auto = "rollback", r.Restore.SourceRunID, rel.Incident != nil && rel.Incident.Action == "rollback"
+		}
+		relCompSum = &v.EventSummary{Kind: "managed_release", Action: act, Resource: "Deployment/" + rel.Candidate.Slot.Deployment, Image: rel.Candidate.Image, ResourceVerification: out.ResourceVerification, BusinessVerdict: out.BusinessVerdict, Verified: &ver, Automatic: auto, SourceRunID: srcRun}
+	}
+	if finOp {
+		out := deliveryOutcome(r, e.now())
+		ver := out.ResourceVerification == "Passed"
+		s := &v.EventSummary{Kind: "standalone_operation", ResourceVerification: out.ResourceVerification, BusinessVerdict: out.BusinessVerdict, Verified: &ver}
+		if r.Restore != nil {
+			s.Action, s.SourceRunID = "rollback", r.Restore.SourceRunID
+		} else if len(r.Plan.Steps) > 0 {
+			sa := r.Plan.Steps[0].Action
+			s.Action, s.Image, s.Template = sa.Type, sa.Image, sa.Template
+			if la.Change != nil {
+				s.Resource = la.Change.Resource.String()
+			} else if sa.Resource().Kind != "" {
+				s.Resource = sa.Resource().String()
+			}
+			if la.Job != nil {
+				s.Template, s.Image, s.ExitCode = cmp.Or(s.Template, la.Job.Template), cmp.Or(s.Image, la.Job.Image), la.Job.ExitCode
+			}
+		}
+		opCompSum = s
+	}
+	push(
+		rel != nil && inc != nil && rel.Candidate.RunID == r.ID && (before == nil || before.Release == nil || before.Release.Incident == nil), v.DeliveryEvent{Type: "release.circuit_opened", At: ct.Deref(inc).At, StepID: ct.Deref(inc).StepID, Status: ct.Deref(inc).Action, Code: ct.Deref(inc).Code, Summary: circuitSum},
+		fin && r.Repair != nil, v.DeliveryEvent{Type: ct.Pick(r.State == v.Completed, "application.repaired", "recovery.failed"), Status: r.State, Code: ct.Deref(r.Repair).Error, Version: ct.Deref(r.Repair).Preview.StableVersion},
+		finRel, v.DeliveryEvent{Type: "release.completed", Status: res, Code: r.State, Summary: relCompSum},
+		finRel && res == "RecoveryRequired", v.DeliveryEvent{Type: "release.recovery_required", Status: res, Code: r.State},
+		finRel && (res == "RecoveryRequired" || rbFail), v.DeliveryEvent{Type: "recovery.failed", Status: res, Code: r.State},
+		finOp, v.DeliveryEvent{Type: "operation.completed", Status: r.State, OperationID: la.ID, StepID: la.StepID, Code: la.Code, Summary: opCompSum},
+		finOp && rbFail, v.DeliveryEvent{Type: "recovery.failed", Status: r.State},
+	)
 	return nil
 }
 func (e *Engine) visitEvents(ctx context.Context, t v.Target, log *v.EventLog, after int64, fn func(v.DeliveryEvent) bool) error {
@@ -3505,10 +3745,16 @@ func (e *Engine) updateTarget(ctx context.Context, rec store.Record, s v.TargetS
 	defer ct.Catch(&err)
 	t := decSpecOK[v.Target](rec, errTargetMismatch)
 	ct.Ensure(tMeta(t).id == rec.Name, errTargetMismatch)
+	if len(s.Feed.PolicyPins) > 0 && v.Size(s) > maxState-(96<<10) {
+		if relievePolicyPinLag(&s.Feed) {
+			s.CapacityWarning = true
+		}
+	}
 	fail(v.Size(s) > maxState, 422, "STATE_LIMIT", "target state exceeds capacity")
 	updated, err = e.DB.Update(ctx, store.Targets, rec, s)
 	ct.Call2(err == nil, e.trackDelivery, rec.Name, &s.Feed)
 	ct.Call2(s.Feed.Sequence > prior || s.Pending != nil, e.queueDeliveries, t, &s.Feed)
+	ct.Call2(s.Feed.Sequence > prior || s.Pending != nil, e.queuePolicyDeliveries, t, &s.Feed)
 	ct.Call2(s.Feed.Sequence > prior && err == nil, e.Telemetry.Published, ctx, s.Feed.Sequence-prior)
 	ct.DoIf(s.Feed.Sequence > prior, func() { e.broadcast(rec.Name) }, func() { e.broadcast(inboxWatch) })
 	return updated, err
@@ -3678,10 +3924,784 @@ func (e *Engine) eventBatch(ctx context.Context, t v.Target, log *v.EventLog, su
 	page, next := make([]v.DeliveryEvent, 0, limit), ""
 	ct.Check(e.visitEvents(ctx, t, log, pos, func(x v.DeliveryEvent) bool {
 		next = x.ID
-		ct.DoIf(len(sub.Types) == 0 || slices.Contains(sub.Types, x.Type), func() { x.Hook = "" }, func() { page = append(page, x) })
+		ct.DoIf(len(sub.Types) == 0 || slices.Contains(sub.Types, x.Type), func() { x.Hook, x.Routes = "", nil }, func() { page = append(page, x) })
 		return len(page) < limit && x.Sequence-pos < scan
 	}))
 	return page, next
+}
+
+// ---------- NotificationPolicy Multi-Destination Delivery & APIs ----------
+
+func (l deliveryLane) policyState(nd *v.NotificationDeliveryStatus) *v.WebhookState {
+	return ct.Pick(l == incidentLane, &nd.Incidents, &nd.Standard)
+}
+func policyPinIdx(pins []v.PolicyDeliveryPin, key string) int {
+	return slices.IndexFunc(pins, func(p v.PolicyDeliveryPin) bool { return p.Key == key })
+}
+func policyPinsDue(log *v.EventLog) bool {
+	return slices.ContainsFunc(log.PolicyPins, func(p v.PolicyDeliveryPin) bool { return p.Ack < log.Sequence || p.Pending > 0 })
+}
+func relievePolicyPinLag(log *v.EventLog) bool {
+	relieved := false
+	for i := range log.PolicyPins {
+		if log.Sequence-log.PolicyPins[i].Ack > vMaxPolicyPinLag {
+			targetAck := max(log.PolicyPins[i].Ack, log.Sequence-retainedEvents)
+			log.PolicyPins[i].Ack = targetAck
+			relieved = true
+		}
+	}
+	if relieved {
+		trimEvents(log)
+	}
+	return relieved
+}
+func (e *Engine) loadNotificationRouter(ctx context.Context) *notification.Router {
+	if e.DB == nil {
+		return nil
+	}
+	rows, err := e.DB.List(ctx, store.NotificationPolicies)
+	if err != nil {
+		if !errors.Is(err, store.NotFound) {
+			logErr(ctx, err, "notification policy list deferred")
+		}
+		return nil
+	}
+	return notification.CompilePolicies(rows)
+}
+func (e *Engine) targetLabelsAndKind(ctx context.Context, t v.Target) (map[string]string, bool) {
+	if ent, err := e.appSpecEnt(ctx, t); err == nil {
+		return ent.spec.Labels, true
+	}
+	return nil, false
+}
+func (e *Engine) sinkFor(providerType string) notification.Sink {
+	if e.NotificationSinks != nil {
+		if s := e.NotificationSinks[providerType]; s != nil {
+			return s
+		}
+	}
+	switch providerType {
+	case "feishu":
+		return &notification.FeishuSink{Egress: e.NotificationEgress, Now: e.now}
+	case "webhook":
+		return &notification.WebhookSink{Egress: e.NotificationEgress, Now: e.now}
+	default:
+		return nil
+	}
+}
+func (e *Engine) resolveDestCreds(ctx context.Context, secretRef string, forceRefresh bool) (notification.ResolvedCreds, string, error) {
+	if e.NotificationSecrets == nil {
+		return notification.ResolvedCreds{}, "unconfigured", notification.ErrSecretUnavailable
+	}
+	creds, err := e.NotificationSecrets.Resolve(ctx, secretRef, forceRefresh)
+	if err != nil {
+		return notification.ResolvedCreds{}, "secret_unavailable", err
+	}
+	return creds, "ready", nil
+}
+func (e *Engine) trackPolicyDelivery(name string, nd *v.NotificationDeliveryStatus) {
+	e.Telemetry.PolicyEventBacklog(name, nd.Standard.Pending, nd.Standard.DeadCount, nd.Standard.Oldest)
+	e.Telemetry.PolicyEventBacklog(name+"/incident", nd.Incidents.Pending, nd.Incidents.DeadCount, nd.Incidents.Oldest)
+}
+func (e *Engine) queuePolicyDeliveries(t v.Target, log *v.EventLog) {
+	for _, pin := range log.PolicyPins {
+		if pin.Ack < log.Sequence || pin.Pending > 0 {
+			for lane, q := range e.policyQueues {
+				ct.DoIf(q != nil, func() { q.Add(policyDeliveryKey{target: t, key: pin.Key}) })
+				_ = lane
+			}
+		}
+	}
+}
+func (e *Engine) nextPolicyEvent(ctx context.Context, t v.Target, log *v.EventLog, after int64, key string, lane deliveryLane) (item v.DeliveryEvent) {
+	start := max(after, log.Floor)
+	ct.Check(e.visitEvents(ctx, t, log, start, func(x v.DeliveryEvent) bool {
+		if slices.Contains(x.Routes, key) && eventLane(x) == lane {
+			item = x
+			return false
+		}
+		return true
+	}))
+	return item
+}
+func (e *Engine) scanPolicyPending(ctx context.Context, t v.Target, log *v.EventLog, after int64, key string, lane deliveryLane) (pending int64, nextSeq int64, oldest time.Time) {
+	start := max(after, log.Floor)
+	ct.Check(e.visitEvents(ctx, t, log, start, func(x v.DeliveryEvent) bool {
+		if slices.Contains(x.Routes, key) && eventLane(x) == lane {
+			if pending == 0 {
+				nextSeq, oldest = x.Sequence, x.At
+			}
+			pending++
+		}
+		return true
+	}))
+	return pending, nextSeq, oldest
+}
+func (e *Engine) advancePolicyDelivery(ctx context.Context, t v.Target, log *v.EventLog, key string, lane deliveryLane, afterSeq int64, q *v.WebhookState) {
+	next := e.nextPolicyEvent(ctx, t, log, afterSeq, key, lane)
+	if next.ID == "" {
+		q.Pending, q.Oldest, q.Delivery = 0, time.Time{}, v.EventDelivery{Ack: log.Sequence}
+		ct.SetIf(&q.Transfer, q.Transfer != nil && q.Transfer.Through <= log.Sequence, nil)
+		return
+	}
+	if q.Pending > 1 {
+		q.Pending--
+	} else {
+		q.Pending, _, _ = e.scanPolicyPending(ctx, t, log, next.Sequence-1, key, lane)
+	}
+	q.Oldest, q.Delivery = next.At, v.EventDelivery{Ack: next.Sequence - 1}
+	ct.SetIf(&q.Transfer, q.Transfer != nil && q.Transfer.Through <= q.Delivery.Ack, nil)
+}
+func (e *Engine) refreshOtherPolicyLane(ctx context.Context, t v.Target, log *v.EventLog, key string, otherLane deliveryLane, oq *v.WebhookState, nd *v.NotificationDeliveryStatus) {
+	if oq.Delivery.Ack == log.Sequence {
+		oq.Pending, oq.Oldest = 0, time.Time{}
+		return
+	}
+	if oq.Delivery.Ack < log.Floor {
+		nd.DroppedEvents += log.Floor - oq.Delivery.Ack
+		oq.Delivery = v.EventDelivery{Ack: log.Floor}
+	}
+	next := e.nextPolicyEvent(ctx, t, log, oq.Delivery.Ack, key, otherLane)
+	if next.ID == "" {
+		oq.Pending, oq.Oldest = 0, time.Time{}
+		if oq.Delivery.Attempts == 0 {
+			oq.Delivery.Ack = log.Sequence
+			ct.SetIf(&oq.Transfer, oq.Transfer != nil && oq.Transfer.Through <= oq.Delivery.Ack, nil)
+		}
+		return
+	}
+	oq.Oldest = next.At
+	if oq.Pending == 0 {
+		oq.Pending = 1
+	}
+	if oq.Delivery.Attempts == 0 {
+		oq.Delivery.Ack = next.Sequence - 1
+		ct.SetIf(&oq.Transfer, oq.Transfer != nil && oq.Transfer.Through <= oq.Delivery.Ack, nil)
+	}
+}
+func (e *Engine) syncPolicyPin(ctx context.Context, t v.Target, key string, newMinAck int64) error {
+	return ct.Try(func() {
+		defer e.unlockTarget(e.lockTarget(t))
+		ct.Check(e.stillLeader(ctx))
+		row, state, terr := e.target(ctx, t, false)
+		req(!noNF(terr), nil)
+		f := &state.Feed
+		i := policyPinIdx(f.PolicyPins, key)
+		req(i < 0, nil)
+		ack := min(f.Sequence, max(f.PolicyPins[i].Ack, newMinAck))
+		start := max(ack, f.Floor)
+		var pending int64
+		ct.Check(e.visitEvents(ctx, t, f, start, func(x v.DeliveryEvent) bool {
+			if slices.Contains(x.Routes, key) {
+				pending++
+			}
+			return true
+		}))
+		if f.PolicyPins[i].Ack == ack && f.PolicyPins[i].Pending == pending {
+			return
+		}
+		f.PolicyPins[i].Ack, f.PolicyPins[i].Pending = ack, pending
+		trimEvents(f)
+		ct.Must(e.updateTarget(ctx, row, state, f.Sequence))
+	})
+}
+func (e *Engine) ensurePolicyDelivery(ctx context.Context, t v.Target, policyName, destName string, initAck int64) (store.Record, v.NotificationDeliveryStatus, error) {
+	ndName := v.NotificationDeliveryName(t, policyName, destName)
+	spec := v.NotificationDeliverySpec{Target: t, Policy: policyName, Destination: destName}
+	ndRow, err := e.DB.Get(ctx, store.NotificationDeliveries, ndName)
+	if errors.Is(err, store.NotFound) {
+		ndRow, err = store.Ensure(ctx, e.DB, store.NotificationDeliveries, ndName, spec)
+	}
+	if err != nil {
+		return store.Record{}, v.NotificationDeliveryStatus{}, err
+	}
+	var nd v.NotificationDeliveryStatus
+	if len(ndRow.Status) > 0 {
+		if derr := ndRow.Decode(nil, &nd); derr != nil {
+			return store.Record{}, v.NotificationDeliveryStatus{}, derr
+		}
+		return ndRow, nd, nil
+	}
+	// Initialize freshly created NotificationDelivery under per-delivery lock so lanes never race.
+	mu := e.lockDelivery(ndName)
+	defer e.unlockDelivery(mu)
+	ndRow, err = e.DB.Get(ctx, store.NotificationDeliveries, ndName)
+	if err != nil {
+		return store.Record{}, v.NotificationDeliveryStatus{}, err
+	}
+	if len(ndRow.Status) > 0 {
+		return ndRow, decStat[v.NotificationDeliveryStatus](ndRow), nil
+	}
+	nd = v.NotificationDeliveryStatus{
+		Standard:  v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}},
+		Incidents: v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}},
+		UpdatedAt: e.now(),
+	}
+	ndRow, err = e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd)
+	return ndRow, nd, err
+}
+func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string, lane deliveryLane) (delay time.Duration, err error) {
+	defer ct.Catch(&err)
+	policyName, destName, ok := strings.Cut(key, "/")
+	ret(!ok, &delay, -1)
+	_, s, terr := e.target(ctx, t, false)
+	ret(!noNF(terr), &delay, -1)
+	log := &s.Feed
+	pinIdx := policyPinIdx(log.PolicyPins, key)
+	hasPin := pinIdx >= 0
+	var pin v.PolicyDeliveryPin
+	if hasPin {
+		pin = log.PolicyPins[pinIdx]
+	}
+	ndName := v.NotificationDeliveryName(t, policyName, destName)
+	ndRow, ndErr := e.DB.Get(ctx, store.NotificationDeliveries, ndName)
+	var nd v.NotificationDeliveryStatus
+	if errors.Is(ndErr, store.NotFound) {
+		ret(!hasPin || (pin.Pending == 0 && pin.Ack >= log.Sequence), &delay, -1)
+		initAck := max(log.Floor, pin.Ack)
+		ndRow, nd = ct.Must2(e.ensurePolicyDelivery(ctx, t, policyName, destName, initAck))
+	} else {
+		ct.Check(ndErr)
+		if len(ndRow.Status) == 0 {
+			initAck := log.Floor
+			if hasPin {
+				initAck = max(log.Floor, pin.Ack)
+			}
+			ndRow, nd = ct.Must2(e.ensurePolicyDelivery(ctx, t, policyName, destName, initAck))
+		} else {
+			nd = decStat[v.NotificationDeliveryStatus](ndRow)
+		}
+	}
+	q := lane.policyState(&nd)
+	due := q.Delivery.Ack < log.Sequence || q.Replay != nil && !q.Replay.Done
+	if !due {
+		e.trackPolicyDelivery(ndName, &nd)
+		if hasPin && pin.Ack < min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) {
+			_ = e.syncPolicyPin(ctx, t, key, min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack))
+		}
+		return -1, nil
+	}
+	current, wait := q.Delivery, q.Delivery.RetryAt.Sub(e.now())
+	replay := q.Replay != nil && !q.Replay.Done && (!q.PreferLive || current.Ack >= log.Sequence || wait > 0)
+	var item v.DeliveryEvent
+	var dead v.DeadLetter
+	if replay {
+		r := q.Replay
+		ct.Check(e.visitDead(ctx, t, q, r.After, func(x v.DeadLetter) bool {
+			if x.Event.Sequence <= r.Through && x.Event.Hook == r.From && (r.EventID == "" || r.EventID == x.Event.ID) {
+				dead, item = x, x.Event
+			}
+			return dead.Event.ID == "" && x.Event.Sequence <= r.Through
+		}))
+	} else {
+		ret(wait > 0, &delay, wait)
+		item = e.nextPolicyEvent(ctx, t, log, current.Ack, key, lane)
+	}
+	router := e.loadNotificationRouter(ctx)
+	dest, destFound := router.LookupDestination(policyName, destName)
+	maxAttempts, maxPendingSec := 6, 600
+	providerType := nd.Provider
+	liveRoute := ""
+	failure := ""
+	if destFound {
+		maxAttempts, maxPendingSec, providerType = dest.MaxAttempts, dest.MaxPendingSeconds, dest.Spec.Type
+	}
+	if item.ID != "" {
+		ct.Check(e.stillLeader(ctx))
+		sinkLabel := cmp.Or(providerType, "policy")
+		tracing, finished := e.Telemetry.Delivery(ctx, sinkLabel, item.RunID)
+		failure = "RouteUnavailable"
+		if destFound {
+			creds, _, cerr := e.resolveDestCreds(tracing, dest.Spec.SecretRef, replay || current.Attempts > 0)
+			if cerr == nil {
+				liveRoute = creds.RouteFor(dest.Spec.Type)
+				routeOK := true
+				if replay && q.Replay.To != liveRoute {
+					routeOK = false
+				}
+				if sink := e.sinkFor(dest.Spec.Type); routeOK && sink != nil {
+					sendEv := item
+					sendEv.Hook, sendEv.Routes = "", nil
+					res := sink.Deliver(tracing, creds, notification.RenderContext{
+						Cluster:        e.Cluster,
+						Target:         t,
+						Event:          sendEv,
+						Policy:         policyName,
+						Destination:    destName,
+						Template:       dest.Template,
+						TitlePrefix:    dest.Spec.TitlePrefix,
+						TimeoutSeconds: dest.TimeoutSeconds,
+					})
+					failure = res.FailureCode
+				}
+			}
+		}
+		finished(failure == "")
+		ct.Call2(failure == "", e.Telemetry.EventLag, ctx, e.now().Sub(item.At))
+		ct.Check(ctx.Err())
+	}
+	var updatedND v.NotificationDeliveryStatus
+	var nextDelay time.Duration
+	func() {
+		mu := e.lockDelivery(ndName)
+		defer e.unlockDelivery(mu)
+		ct.Check(e.stillLeader(ctx))
+		curRow := ct.Must(e.DB.Get(ctx, store.NotificationDeliveries, ndName))
+		curND := decStat[v.NotificationDeliveryStatus](curRow)
+		w := lane.policyState(&curND)
+		now := e.now()
+		req(!replay && w.Delivery != current || !ptrEq(q.Transfer, w.Transfer) || !ptrEq(q.Replay, w.Replay), nil)
+		curND.Provider = cmp.Or(providerType, curND.Provider)
+		curND.Route = cmp.Or(liveRoute, curND.Route)
+		curND.UpdatedAt = now
+		switch {
+		case replay:
+			r := w.Replay
+			w.PreferLive = true
+			if dead.Event.ID == "" {
+				r.Done = true
+			} else {
+				i, _ := slices.BinarySearchFunc(w.Pages, dead.Event.Sequence, func(p v.DeadPage, n int64) int { return cmp.Compare(p.End, n) })
+				items := e.deadPage(ctx, t, w, i)
+				j := slices.IndexFunc(items, func(d v.DeadLetter) bool { return d.Event.ID == dead.Event.ID })
+				ct.Ensure(j >= 0, errors.New("redrive lost its original event"))
+				ifElse(failure == "", func() { w.DeadCount, items = w.DeadCount-1, slices.Delete(items, j, j+1) }, func() { items[j].Attempts, items[j].Error, items[j].FailedAt = items[j].Attempts+1, failure, now })
+				ifElse(i == len(w.Pages), func() { w.Tail = items }, func() {
+					ifElse(len(items) == 0, func() { w.Pages = slices.Delete(w.Pages, i, i+1) }, func() {
+						w.Pages[i] = v.DeadPage{Name: e.seal(ctx, "", v.Archive{Kind: "dead", Target: t, Dead: items}).Name, End: items[len(items)-1].Event.Sequence}
+					})
+				})
+				r.After, r.LastError, r.Delivered, r.Failed, r.Done = dead.Event.Sequence, cmp.Or(failure, r.LastError), r.Delivered+ct.Pick(failure == "", 1, 0), r.Failed+ct.Pick(failure != "", 1, 0), r.EventID != "" || dead.Event.Sequence >= r.Through || w.DeadCount == 0
+			}
+		case item.ID == "":
+			if w.Delivery.Ack < log.Floor {
+				curND.DroppedEvents += log.Floor - w.Delivery.Ack
+			}
+			w.Pending, w.Oldest, w.Delivery = 0, time.Time{}, v.EventDelivery{Ack: log.Sequence}
+			ct.SetIf(&w.Transfer, w.Transfer != nil && w.Transfer.Through <= log.Sequence, nil)
+		default:
+			if w.Delivery.Ack < log.Floor {
+				curND.DroppedEvents += log.Floor - w.Delivery.Ack
+			}
+			w.PreferLive = false
+			if failure == "" {
+				e.advancePolicyDelivery(ctx, t, log, key, lane, item.Sequence, w)
+			} else if attempts, rem := w.Delivery.Attempts+1, item.At.Add(seconds(maxPendingSec)).Sub(now); failure != "RouteUnavailable" && attempts < maxAttempts && rem > 0 {
+				if w.Pending == 0 {
+					w.Pending, _, _ = e.scanPolicyPending(ctx, t, log, item.Sequence-1, key, lane)
+				}
+				w.Oldest = item.At
+				w.Delivery = v.EventDelivery{Ack: item.Sequence - 1, Attempts: attempts, LastError: failure, RetryAt: now.Add(min(rem, 5*time.Minute, time.Second<<min(attempts, 9)))}
+			} else {
+				deadEv := item
+				deadEv.Hook, deadEv.Routes = cmp.Or(liveRoute, curND.Route), nil
+				ct.Check(e.quarantine(ctx, t, w, v.DeadLetter{Event: deadEv, Attempts: attempts, Error: failure, FailedAt: now}))
+				e.advancePolicyDelivery(ctx, t, log, key, lane, item.Sequence, w)
+			}
+		}
+		otherLane := ct.Pick(lane == standardLane, incidentLane, standardLane)
+		e.refreshOtherPolicyLane(ctx, t, log, key, otherLane, otherLane.policyState(&curND), &curND)
+		ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, curRow, curND))
+		e.trackPolicyDelivery(ndName, &curND)
+		updatedND = curND
+		laneDue := w.Delivery.Ack < log.Sequence || w.Replay != nil && !w.Replay.Done
+		nextDelay = ct.Pick(!laneDue, time.Duration(-1), ct.Pick(w.Replay != nil && !w.Replay.Done, 0, max(0, w.Delivery.RetryAt.Sub(now))))
+	}()
+	// Lazy PolicyPins sync back to ReleaseTarget (OUTSIDE ndmu lock!).
+	newMinAck := min(updatedND.Standard.Delivery.Ack, updatedND.Incidents.Delivery.Ack)
+	totalPending := updatedND.Standard.Pending + updatedND.Incidents.Pending
+	if hasPin && (totalPending == 0 && (pin.Pending != 0 || pin.Ack < newMinAck) || newMinAck >= pin.Ack+pageEntries) {
+		_ = e.syncPolicyPin(ctx, t, key, newMinAck)
+	}
+	return nextDelay, nil
+}
+func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.EventLog, reqRow v.Request) (err error) {
+	defer ct.Catch(&err)
+	inp := reqRow.Command.Input
+	lane := ct.Pick(inp.Lane == "incident", incidentLane, standardLane)
+	key := inp.Policy + "/" + inp.Destination
+	ndName := v.NotificationDeliveryName(t, inp.Policy, inp.Destination)
+	router := e.loadNotificationRouter(ctx)
+	dest, destFound := router.LookupDestination(inp.Policy, inp.Destination)
+	liveRoute := ""
+	if destFound {
+		if creds, _, cerr := e.resolveDestCreds(ctx, dest.Spec.SecretRef, true); cerr == nil {
+			liveRoute = creds.RouteFor(dest.Spec.Type)
+		}
+	}
+	mu := e.lockDelivery(ndName)
+	defer e.unlockDelivery(mu)
+	ndRow, gerr := e.DB.Get(ctx, store.NotificationDeliveries, ndName)
+	fail(errors.Is(gerr, store.NotFound), 409, "DELIVERY_CHANGED", "no delivery state exists for %s", key)
+	ct.Check(gerr)
+	nd := decStat[v.NotificationDeliveryStatus](ndRow)
+	q := lane.policyState(&nd)
+	// Crash-idempotency guard if the prior ChangeRequest updated NotificationDelivery before failing to write ChangeRequest receipt.
+	if q.Replay != nil && q.Replay.AuditRunID == reqRow.RunID || q.Transfer != nil && q.Transfer.AuditRunID == reqRow.RunID {
+		return nil
+	}
+	if inp.Mode == "isolate" {
+		x := e.nextPolicyEvent(ctx, t, log, q.Delivery.Ack, key, lane)
+		fail(x.ID != inp.EventID, 409, "DELIVERY_CHANGED", "refresh notification_status before isolating the head")
+		deadEv := x
+		deadEv.Hook, deadEv.Routes = cmp.Or(nd.Route, liveRoute), nil
+		ct.Check(e.quarantine(ctx, t, q, v.DeadLetter{Event: deadEv, Error: "OperatorIsolated", Attempts: q.Delivery.Attempts, FailedAt: e.now()}))
+		e.advancePolicyDelivery(ctx, t, log, key, lane, x.Sequence, q)
+	} else {
+		failAny(!destFound || liveRoute == "" || liveRoute != inp.ToRoute, 409, "ROUTE_CHANGED", "toRoute must match the currently configured destination receiver", q.Replay != nil && !q.Replay.Done, 409, "REDRIVE_BUSY", "wait for the current replay to finish")
+		move, live, first := v.RouteTransfer{From: inp.FromRoute, To: inp.ToRoute, Through: log.Sequence, AuditRunID: reqRow.RunID}, false, v.DeadLetter{}
+		ct.Check(e.visitDead(ctx, t, q, 0, func(x v.DeadLetter) bool {
+			if x.Event.Hook == inp.FromRoute && (inp.EventID == "" || inp.EventID == x.Event.ID) {
+				first = x
+			}
+			return first.Event.ID == ""
+		}))
+		if inp.Mode == "migrate" {
+			pending, _, _ := e.scanPolicyPending(ctx, t, log, q.Delivery.Ack, key, lane)
+			if pending > 0 && nd.Route == inp.FromRoute {
+				fail(q.Transfer != nil, 409, "MIGRATION_BUSY", "a migration still covers pending deliveries")
+				live = true
+				q.Transfer = &move
+				q.Delivery = v.EventDelivery{Ack: q.Delivery.Ack}
+				nd.Route = liveRoute
+			}
+		}
+		fail(first.Event.ID == "" && !live, 409, "DELIVERY_CHANGED", "no matching dead or pending deliveries")
+		if first.Event.ID != "" {
+			replay := move
+			replay.Through = max(q.Delivery.Ack, first.Event.Sequence)
+			q.Replay, q.PreferLive = &v.Redrive{RouteTransfer: replay, EventID: inp.EventID, After: first.Event.Sequence - 1}, false
+		}
+	}
+	nd.UpdatedAt = e.now()
+	ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd))
+	e.trackPolicyDelivery(ndName, &nd)
+	if i := policyPinIdx(log.PolicyPins, key); i >= 0 && inp.Mode == "isolate" {
+		newMinAck := min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)
+		log.PolicyPins[i].Ack = min(log.Sequence, max(log.PolicyPins[i].Ack, newMinAck))
+		var pend int64
+		_ = e.visitEvents(ctx, t, log, max(log.PolicyPins[i].Ack, log.Floor), func(x v.DeliveryEvent) bool {
+			if slices.Contains(x.Routes, key) {
+				pend++
+			}
+			return true
+		})
+		log.PolicyPins[i].Pending = pend
+		trimEvents(log)
+	}
+	ct.DoIf(e.policyQueues[lane] != nil, func() { e.policyQueues[lane].Add(policyDeliveryKey{target: t, key: key}) })
+	return nil
+}
+func (e *Engine) notificationCoverage(ctx context.Context, t v.Target, labels map[string]string, isManaged bool) (*v.NotificationCoverage, bool) {
+	router := e.loadNotificationRouter(ctx)
+	hasPolicies := router.PolicyCount() > 0
+	res := router.Resolve(t, labels, isManaged)
+	legacy := e.EventHook != nil && slices.ContainsFunc(v.EventTypes, func(et string) bool { return e.EventHook.Matches(t, et) })
+	polSet := map[string]bool{}
+	for _, m := range res.Matches {
+		polSet[m.Policy] = true
+	}
+	coreEvents := []string{"release.started", "release.traffic_changed", "release.waiting_decision", "release.completed", "release.circuit_opened", "release.rollback_started", "recovery.failed", "operation.completed"}
+	var uncovered []string
+	for _, et := range coreEvents {
+		ok := e.EventHook != nil && e.EventHook.Matches(t, et)
+		for _, m := range res.Matches {
+			if m.MatchesEvent(et) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			uncovered = append(uncovered, et)
+		}
+	}
+	return &v.NotificationCoverage{
+		Covered:             len(res.Matches) > 0 || legacy,
+		MatchedPolicies:     slices.Sorted(maps.Keys(polSet)),
+		MatchedDestinations: len(res.Matches),
+		LegacyWebhook:       legacy,
+		UncoveredEvents:     uncovered,
+	}, hasPolicies
+}
+func (e *Engine) NotificationPreview(ctx context.Context, who string, t v.Target, eventType string) (out M, err error) {
+	defer ct.Catch(&err)
+	ct.Check(workflow.Target(t))
+	ct.Must(e.readAccess(ctx, who, t))
+	fail(eventType != "" && !slices.Contains(v.EventTypes, eventType), 400, "INVALID_ARGUMENT", "unknown eventType")
+	labels, isManaged := e.targetLabelsAndKind(ctx, t)
+	router := e.loadNotificationRouter(ctx)
+	res := router.Resolve(t, labels, isManaged)
+	legacyMatched := false
+	if e.EventHook != nil {
+		if eventType != "" {
+			legacyMatched = e.EventHook.Matches(t, eventType)
+		} else {
+			legacyMatched = slices.ContainsFunc(v.EventTypes, func(et string) bool { return e.EventHook.Matches(t, et) })
+		}
+	}
+	matches, excluded, warnings := []M{}, []M{}, []M{}
+	for _, ex := range res.Excluded {
+		m := M{"policy": ex.Policy, "status": ex.Status, "reason": ex.Reason}
+		putStr(m, "destination", ex.Destination)
+		excluded = append(excluded, m)
+	}
+	for _, w := range res.Warnings {
+		warnings = append(warnings, M{"code": w.Code, "message": w.Message})
+	}
+	for _, m := range res.Matches {
+		if eventType != "" && !m.MatchesEvent(eventType) {
+			excluded = append(excluded, M{"policy": m.Policy, "destination": m.Destination, "status": "filtered", "reason": "event_type_filtered"})
+			continue
+		}
+		creds, secStatus, cerr := e.resolveDestCreds(ctx, m.Spec.SecretRef, false)
+		route := ""
+		if cerr == nil {
+			route = creds.RouteFor(m.Spec.Type)
+		} else if secStatus == "secret_unavailable" {
+			warnings = append(warnings, M{"code": "SECRET_UNAVAILABLE", "message": fmt.Sprintf("destination %s secret is unavailable or missing required notification guard", m.Key)})
+		}
+		entry := M{
+			"policy":            m.Policy,
+			"destination":       m.Destination,
+			"type":              m.Spec.Type,
+			"template":          m.Template,
+			"matchTier":         m.MatchTier,
+			"secretStatus":      secStatus,
+			"maxAttempts":       m.MaxAttempts,
+			"maxPendingSeconds": m.MaxPendingSeconds,
+			"timeoutSeconds":    m.TimeoutSeconds,
+		}
+		putStr(entry, "route", route)
+		putStr(entry, "titlePrefix", m.Spec.TitlePrefix)
+		put(entry, len(m.EventTypes) > 0, "eventTypes", m.EventTypes)
+		matches = append(matches, entry)
+	}
+	out = M{
+		"target":               t,
+		"covered":              len(matches) > 0 || legacyMatched,
+		"targetKind":           ct.Pick(isManaged, "managed", "standalone"),
+		"legacyWebhookMatched": legacyMatched,
+		"matches":              matches,
+		"excluded":             excluded,
+		"warnings":             warnings,
+	}
+	putStr(out, "legacyWebhookRoute", ct.Pick(legacyMatched, e.route(), ""))
+	return out, nil
+}
+func (e *Engine) findDeadByEventID(ctx context.Context, t v.Target, q *v.WebhookState, evID string) (v.DeadLetter, bool) {
+	var found v.DeadLetter
+	_ = e.visitDead(ctx, t, q, 0, func(d v.DeadLetter) bool {
+		if d.Event.ID == evID {
+			found = d
+			return false
+		}
+		return true
+	})
+	return found, found.Event.ID != ""
+}
+func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target, policyFilter, destFilter, laneName, runID, eventID, after string, limit int) (out M, err error) {
+	defer ct.Catch(&err)
+	_, s := e.targetRead(ctx, who, t, "delivery")
+	pos, perr := int64(0), error(nil)
+	ct.DoIf(after != "", func() { pos, perr = strconv.ParseInt(after, 10, 64) })
+	limit = pageArgs(limit, 30, 0, perr == nil && pos >= 0 && pos <= s.Feed.Sequence, "supply a notification_status cursor and valid page size")
+	fail(!ct.OneOf(laneName, "", "standard", "incident"), 400, "INVALID_ARGUMENT", "lane must be standard or incident")
+	fail(policyFilter != "" && !workflow.Name(policyFilter) || destFilter != "" && !workflow.Name(destFilter), 400, "INVALID_ARGUMENT", "invalid policy or destination filter")
+	lane := ct.Pick(laneName == "incident", incidentLane, standardLane)
+
+	labels, isManaged := e.targetLabelsAndKind(ctx, t)
+	router := e.loadNotificationRouter(ctx)
+	res := router.Resolve(t, labels, isManaged)
+
+	// Gather existing NotificationDelivery CRDs for this target.
+	ndByKey := map[string]v.NotificationDeliveryStatus{}
+	ndSpecByKey := map[string]v.NotificationDeliverySpec{}
+	if werr := e.walk(ctx, store.NotificationDeliveries, func(row store.Record) {
+		spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](row)
+		req(spec.Target != t, nil)
+		k := spec.Policy + "/" + spec.Destination
+		ndByKey[k], ndSpecByKey[k] = nd, spec
+	}); werr != nil && !errors.Is(werr, store.NotFound) {
+		ct.Check(werr)
+	}
+	matchByKey := map[string]notification.ResolvedDestination{}
+	for _, m := range res.Matches {
+		matchByKey[m.Key] = m
+	}
+	keySet := map[string]bool{}
+	for k := range ndByKey {
+		keySet[k] = true
+	}
+	for k := range matchByKey {
+		keySet[k] = true
+	}
+	destinations := []M{}
+	for _, k := range slices.Sorted(maps.Keys(keySet)) {
+		polName, dstName, _ := strings.Cut(k, "/")
+		if policyFilter != "" && polName != policyFilter || destFilter != "" && dstName != destFilter {
+			continue
+		}
+		nd, hasND := ndByKey[k]
+		match, hasMatch := matchByKey[k]
+		q := lane.policyState(&nd)
+		provider, route, secStatus := nd.Provider, nd.Route, "unconfigured"
+		if hasMatch {
+			provider = cmp.Or(provider, match.Spec.Type)
+			if creds, st, cerr := e.resolveDestCreds(ctx, match.Spec.SecretRef, false); cerr == nil {
+				route, secStatus = creds.RouteFor(match.Spec.Type), st
+			} else {
+				secStatus = st
+			}
+		} else if !hasND {
+			continue
+		}
+		// Compute live pending from ReleaseTarget.Feed if ahead of NotificationDelivery.
+		ack := q.Delivery.Ack
+		if !hasND {
+			if pi := policyPinIdx(s.Feed.PolicyPins, k); pi >= 0 {
+				ack = max(s.Feed.Floor, s.Feed.PolicyPins[pi].Ack)
+			} else {
+				ack = s.Feed.Sequence
+			}
+		}
+		pending, _, oldest := e.scanPolicyPending(ctx, t, &s.Feed, ack, k, lane)
+		items, next := make([]v.DeadLetter, 0, limit), ""
+		ct.Check(e.visitDead(ctx, t, q, pos, func(x v.DeadLetter) bool {
+			if len(items) == limit {
+				next = strconv.FormatInt(items[len(items)-1].Event.Sequence, 10)
+				return false
+			}
+			x.Event.Routes = nil
+			items = append(items, x)
+			return true
+		}))
+		entry := M{
+			"policy":       polName,
+			"destination":  dstName,
+			"provider":     provider,
+			"secretStatus": secStatus,
+			"pending":      pending,
+			"deadCount":    q.DeadCount,
+			"delivery":     q.Delivery,
+			"items":        items,
+		}
+		putStr(entry, "route", route)
+		putStr(entry, "next", next)
+		put(entry, nd.DroppedEvents > 0, "droppedEvents", nd.DroppedEvents)
+		putOpt(entry, "migration", q.Transfer, "replay", q.Replay)
+		if pending > 0 {
+			head := e.nextPolicyEvent(ctx, t, &s.Feed, ack, k, lane)
+			head.Hook, head.Routes = "", nil
+			entry["head"] = head
+			entry["oldestSeconds"] = max(0, int64(e.now().Sub(oldest).Seconds()))
+		}
+		destinations = append(destinations, entry)
+	}
+
+	out = M{
+		"target":       t,
+		"lane":         ct.Pick(lane == incidentLane, "incident", "standard"),
+		"destinations": destinations,
+	}
+
+	// Optional runId / eventId 6-state explain!
+	if runID != "" || eventID != "" {
+		var matchedEvents []v.DeliveryEvent
+		ct.Check(e.visitEvents(ctx, t, &s.Feed, s.Feed.Floor, func(x v.DeliveryEvent) bool {
+			if (runID == "" || x.RunID == runID) && (eventID == "" || x.ID == eventID) {
+				matchedEvents = append(matchedEvents, x)
+			}
+			return true
+		}))
+		var warnings []string
+		if len(matchedEvents) == 0 && s.Feed.Floor > 0 {
+			out["trimmed"] = true
+			warnings = append(warnings, "EVENT_LOG_TRIMMED")
+		}
+		explainEvents := make([]M, 0, len(matchedEvents))
+		for _, ev := range matchedEvents {
+			evLane := eventLane(ev)
+			candKeys := map[string]bool{}
+			for _, rk := range ev.Routes {
+				candKeys[rk] = true
+			}
+			for k := range matchByKey {
+				candKeys[k] = true
+			}
+			if policyFilter != "" || destFilter != "" {
+				for k := range candKeys {
+					p, d, _ := strings.Cut(k, "/")
+					if policyFilter != "" && p != policyFilter || destFilter != "" && d != destFilter {
+						delete(candKeys, k)
+					}
+				}
+			}
+			deliveries := []M{}
+			if len(candKeys) == 0 {
+				reason := fmt.Sprintf("no NotificationPolicy matched target %s", t)
+				if len(res.Excluded) > 0 {
+					reason = fmt.Sprintf("%s: %s", res.Excluded[0].Policy, res.Excluded[0].Reason)
+				}
+				deliveries = append(deliveries, M{"state": "no_matching_policy", "reason": reason})
+			} else {
+				for _, k := range slices.Sorted(maps.Keys(candKeys)) {
+					polName, dstName, _ := strings.Cut(k, "/")
+					m, hasMatch := matchByKey[k]
+					nd, hasND := ndByKey[k]
+					dEntry := M{"policy": polName, "destination": dstName}
+					prov := cmp.Or(nd.Provider, m.Spec.Type)
+					putStr(dEntry, "provider", prov)
+					route := nd.Route
+					if route == "" && hasMatch {
+						if creds, _, cerr := e.resolveDestCreds(ctx, m.Spec.SecretRef, false); cerr == nil {
+							route = creds.RouteFor(m.Spec.Type)
+						}
+					}
+					putStr(dEntry, "route", route)
+					if !slices.Contains(ev.Routes, k) {
+						if hasMatch && !m.MatchesEvent(ev.Type) {
+							dEntry["state"], dEntry["reason"] = "filtered", "event_type_filtered"
+						} else if hasMatch {
+							dEntry["state"], dEntry["reason"] = "filtered", "policy_not_active_at_emit"
+						} else {
+							dEntry["state"], dEntry["reason"] = "no_matching_policy", "target_not_matched"
+						}
+					} else {
+						q := evLane.policyState(&nd)
+						if dl, isDead := e.findDeadByEventID(ctx, t, q, ev.ID); isDead {
+							dEntry["state"], dEntry["attempts"], dEntry["lastError"], dEntry["failedAt"] = "dead_lettered", dl.Attempts, dl.Error, dl.FailedAt
+						} else if !hasND || ev.Sequence > q.Delivery.Ack {
+							head := e.nextPolicyEvent(ctx, t, &s.Feed, ct.Pick(hasND, q.Delivery.Ack, s.Feed.Floor), k, evLane)
+							if hasND && head.ID == ev.ID && q.Delivery.Attempts > 0 && q.Delivery.LastError != "" {
+								dEntry["state"], dEntry["attempts"], dEntry["lastError"] = "failed", q.Delivery.Attempts, q.Delivery.LastError
+								put(dEntry, !q.Delivery.RetryAt.IsZero(), "retryAt", q.Delivery.RetryAt)
+							} else {
+								dEntry["state"] = "pending"
+							}
+						} else {
+							dEntry["state"] = "delivered"
+						}
+					}
+					deliveries = append(deliveries, dEntry)
+				}
+			}
+			evM := M{
+				"eventId":    ev.ID,
+				"sequence":   ev.Sequence,
+				"type":       ev.Type,
+				"at":         ev.At,
+				"deliveries": deliveries,
+			}
+			putStr(evM, "runId", ev.RunID)
+			putStr(evM, "status", ev.Status)
+			putStr(evM, "code", ev.Code)
+			putOpt(evM, "summary", ev.Summary)
+			explainEvents = append(explainEvents, evM)
+		}
+		out["events"] = explainEvents
+		put(out, len(warnings) > 0, "warnings", warnings)
+	}
+	return out, nil
 }
 func (e *Engine) inboxItem(ctx context.Context, t v.Target, s *v.TargetState, sub v.Subscription, after string, limit int) M {
 	log, item := &s.Feed, M{"target": t, "acknowledged": sub.Ack, "latestSequence": s.Feed.Sequence, "floor": s.Feed.Floor}
@@ -4134,8 +5154,8 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 	reserveRes := func(t v.Target, res []v.Resource) {
 		ct.Each(res, func(r v.Resource) { ct.Call2(r.Kind == "ConfigMap", configUsers.reserve, t, r.Name) })
 	}
-	for _, kind := range []string{store.Applications, store.Revisions, store.Archives, store.Targets, store.Requests, store.Runs, store.Notices, store.Bindings} {
-		ct.Check(e.walk(ctx, kind, func(row store.Record) {
+	for _, kind := range []string{store.Applications, store.Revisions, store.Archives, store.Targets, store.Requests, store.Runs, store.Notices, store.Bindings, store.NotificationDeliveries} {
+		werr := e.walk(ctx, kind, func(row store.Record) {
 			bad := fmt.Errorf("cannot validate %s %s for retention", kind, row.Name)
 			switch kind {
 			case store.Applications:
@@ -4187,8 +5207,13 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				spec, st := decOK[v.Binding, v.BindingState](row, bad)
 				ct.Ensure(spec.Resource.BindingName(spec.Target.Namespace) == row.Name, bad)
 				targetOf(spec.Target).bindings = append(targetOf(spec.Target).bindings, bindingItem{row, spec, st})
+			case store.NotificationDeliveries:
+				spec := decSpecOK[v.NotificationDeliverySpec](row, bad)
+				ct.Ensure(v.NotificationDeliveryName(spec.Target, spec.Policy, spec.Destination) == row.Name, bad)
+				targetOf(spec.Target).deliveries = append(targetOf(spec.Target).deliveries, metaRec(row))
 			}
-		}))
+		})
+		ct.DoIf(werr != nil && !(kind == store.NotificationDeliveries && errors.Is(werr, store.NotFound)), func() { ct.Check(werr) })
 	}
 	for t, x := range targets {
 		ct.Check(ctx.Err())
@@ -4232,6 +5257,66 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					seen[id], id = true, parent
 				}
 			}
+			// Evict expired dead-letter pages on NotificationDelivery CRDs, register live dead pages into ix.pages,
+			// and prune empty retired NotificationDelivery CRDs & retired PolicyPins.
+			activePolicyKeys, liveDeliveryKeys := map[string]bool{}, map[string]bool{}
+			if len(x.deliveries) > 0 || len(state.Feed.PolicyPins) > 0 {
+				res := e.loadNotificationRouter(ctx).Resolve(t, app.Labels, digest != "" || state.Application != nil)
+				for _, m := range res.Matches {
+					activePolicyKeys[m.Key] = true
+				}
+			}
+			for _, ndMeta := range x.deliveries {
+				func() {
+					mu := e.lockDelivery(ndMeta.Name)
+					defer e.unlockDelivery(mu)
+					ndRow, gerr := e.DB.Get(ctx, store.NotificationDeliveries, ndMeta.Name)
+					if errors.Is(gerr, store.NotFound) {
+						return
+					}
+					ct.Check(gerr)
+					spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](ndRow)
+					key := spec.Policy + "/" + spec.Destination
+					ndChanged := false
+					for lane := range laneCount {
+						if q := lane.policyState(&nd); q.Replay == nil || q.Replay.Done {
+							var dropPages, dropItems int64
+							for i := range q.Pages {
+								items := e.deadPage(ctx, t, q, i)
+								if slices.ContainsFunc(items, func(d v.DeadLetter) bool { return d.FailedAt.AddDate(0, 0, pol.ArchiveDays).After(now) }) {
+									break
+								}
+								dropPages, dropItems = dropPages+1, dropItems+int64(len(items))
+							}
+							if dropPages > 0 {
+								q.Pages, q.DeadCount, ndChanged = q.Pages[dropPages:], q.DeadCount-dropItems, true
+							}
+						}
+					}
+					if ndChanged {
+						nd.UpdatedAt = now
+						ndRow = ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd))
+						e.trackPolicyDelivery(ndRow.Name, &nd)
+					}
+					retiredEmpty := !activePolicyKeys[key] && nd.Standard.Pending == 0 && nd.Incidents.Pending == 0 && nd.Standard.DeadCount == 0 && nd.Incidents.DeadCount == 0 && min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence
+					if retiredEmpty {
+						e.rm(ctx, store.NotificationDeliveries, ndRow)
+						e.Telemetry.PolicyEventBacklog(ndRow.Name, 0, 0, time.Time{})
+						e.Telemetry.PolicyEventBacklog(ndRow.Name+"/incident", 0, 0, time.Time{})
+						return
+					}
+					liveDeliveryKeys[key] = true
+					for lane := range laneCount {
+						ct.Each(lane.policyState(&nd).Pages, func(k v.DeadPage) { ix.pages[k.Name] = true })
+					}
+				}()
+			}
+			pinsPruned := slices.ContainsFunc(state.Feed.PolicyPins, func(p v.PolicyDeliveryPin) bool {
+				return !activePolicyKeys[p.Key] && !liveDeliveryKeys[p.Key] && p.Pending == 0 && p.Ack >= state.Feed.Sequence
+			})
+			pinsLagValve := len(state.Feed.PolicyPins) > 0 && v.Size(state) > maxState-(96<<10) && slices.ContainsFunc(state.Feed.PolicyPins, func(p v.PolicyDeliveryPin) bool {
+				return state.Feed.Sequence-p.Ack > vMaxPolicyPinLag
+			})
 			// BUG-22 (STAB-06): evict dead-letter pages older than ArchiveDays when no replay is active.
 			drop, deadEvicted := [laneCount][2]int64{}, false
 			for lane := range laneCount {
@@ -4245,7 +5330,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					}
 				}
 			}
-			ct.DoIf(digest != "" && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted, func() {
+			ct.DoIf(digest != "" && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted || pinsPruned || pinsLagValve, func() {
 				mutate(func() {
 					prior, changed := state.Feed.Sequence, false
 					ct.DoIf(digest != "", func() { changed = e.trimReferenced(ctx, app, &state, ix, protected) })
@@ -4254,6 +5339,20 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 							q := lane.state(&state.Feed)
 							q.Pages, q.DeadCount, changed = q.Pages[drop[lane][0]:], q.DeadCount-drop[lane][1], true
 						}
+					}
+					if pinsPruned {
+						beforeN := len(state.Feed.PolicyPins)
+						state.Feed.PolicyPins = slices.DeleteFunc(state.Feed.PolicyPins, func(p v.PolicyDeliveryPin) bool {
+							return !activePolicyKeys[p.Key] && !liveDeliveryKeys[p.Key] && p.Pending == 0 && p.Ack >= state.Feed.Sequence
+						})
+						if len(state.Feed.PolicyPins) != beforeN {
+							trimEvents(&state.Feed)
+							changed = true
+						}
+					}
+					if pinsLagValve && relievePolicyPinLag(&state.Feed) {
+						e.emitIf(!state.CapacityWarning, ctx, t, &state.Feed, v.DeliveryEvent{Type: "application.capacity_warning", Status: "NotificationLag"})
+						state.CapacityWarning, changed = true, true
 					}
 					ct.DoIf(changed || floor != state.HistoryFloor, func() { state.HistoryFloor = floor }, func() { snapshot = ct.Must(e.updateTarget(ctx, rec, state, prior)) })
 				})
@@ -4854,6 +5953,8 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		ct.EachPtr(app.Versions, func(ver *v.Artifact) { ver.Config = nil })
 		ct.DoIf(app.ArtifactSource != nil, func() { app.ArtifactSource.Config = nil })
 		out["application"] = app
+		cov, _ := e.notificationCoverage(ctx, t, app.Labels, true)
+		out["notifications"] = cov
 		req(!all, nil)
 	}
 	out["risk"] = app.Risk
@@ -4946,6 +6047,9 @@ func (e *Engine) Target(ctx context.Context, who string, t v.Target) (out M, err
 	allowed := make([]string, 0, len(targetPermActions))
 	ct.Each(targetPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, auth, who, t, k), k) })
 	out["allowedActions"] = allowed
+	labels, isManaged := e.targetLabelsAndKind(ctx, t)
+	cov, _ := e.notificationCoverage(ctx, t, labels, isManaged)
+	out["notifications"] = cov
 	return out, nil
 }
 func (e *Engine) liveTarget(ctx context.Context, t v.Target, run *v.Run) (M, executor.Inspection) {
@@ -5429,7 +6533,20 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 		q, p := &s.Feed.Webhook, &s.Feed.Incidents
 		out["delivery"] = M{"pending": q.Pending + p.Pending, "deadCount": q.DeadCount + p.DeadCount, "lastError": q.Delivery.LastError, "incidentLastError": p.Delivery.LastError}
 		add(p.DeadCount != 0 || p.Delivery.LastError != "", "DELIVERY_DEGRADED", "Check incident delivery and confirm receiver deduplication before retrying.", "webhook_status", M{"namespace": t.Namespace, "app": t.App, "lane": "incident"}, q.DeadCount != 0 || q.Delivery.LastError != "", "DELIVERY_DEGRADED", "Check standard delivery and confirm receiver deduplication before retrying.", "webhook_status", M{"namespace": t.Namespace, "app": t.App, "lane": "standard"})
+		policyDegraded := false
+		if werr := e.walk(ctx, store.NotificationDeliveries, func(row store.Record) {
+			spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](row)
+			if spec.Target == t && (nd.Standard.DeadCount != 0 || nd.Standard.Delivery.LastError != "" || nd.Incidents.DeadCount != 0 || nd.Incidents.Delivery.LastError != "") {
+				policyDegraded = true
+			}
+		}); werr == nil && policyDegraded {
+			add(true, "POLICY_DELIVERY_DEGRADED", "Inspect notification_status for failing or dead-lettered policy destinations and replay by eventId after fixing the receiver.", "notification_status", nil)
+		}
 	}
+	isManaged := !(errors.Is(err, store.NotFound) && s.Application == nil)
+	cov, hasPolicies := e.notificationCoverage(ctx, t, spec.Labels, isManaged)
+	out["notifications"] = cov
+	add(hasPolicies && !cov.Covered, "NO_NOTIFICATION_COVERAGE", "Configure a NotificationPolicy covering this target or run notification_preview to inspect excluded policies.", "notification_preview", nil)
 	if errors.Is(err, store.NotFound) && s.Application == nil {
 		out["managed"] = false
 	} else if err != nil {

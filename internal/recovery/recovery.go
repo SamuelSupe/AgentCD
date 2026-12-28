@@ -24,9 +24,15 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-const format = "agentcd.io/management-v2"
+const (
+	format   = "agentcd.io/management-v3"
+	formatV2 = "agentcd.io/management-v2"
+)
 
-var order = []string{store.Policies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.Targets}
+var (
+	order   = []string{store.Policies, store.NotificationPolicies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.NotificationDeliveries, store.Targets}
+	orderV2 = []string{store.Policies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.Targets}
+)
 
 type (
 	record struct {
@@ -83,10 +89,14 @@ func (s Snapshot) digest() (string, error) {
 }
 func (s *Snapshot) verify() (err error) {
 	defer contract.Catch(&err)
+	curOrder := order
+	if s.Format == formatV2 {
+		curOrder = orderV2
+	}
 	d, derr := s.digest()
-	contract.Ensuref(s.Format == format && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(order) && len(order) == len(store.Kinds) && derr == nil && d == s.SHA256, "incomplete, unsupported or corrupted management snapshot")
+	contract.Ensuref((s.Format == format || s.Format == formatV2) && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(curOrder) && len(order) == len(store.Kinds) && derr == nil && d == s.SHA256, "incomplete, unsupported or corrupted management snapshot")
 	cutoff := false
-	for _, kind := range order {
+	for _, kind := range curOrder {
 		rows := s.Records[kind]
 		contract.Ensuref(rows != nil, "missing collection %s", kind)
 		for i, row := range rows {

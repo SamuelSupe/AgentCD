@@ -20,10 +20,10 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-const Targets, Bindings, Runs, Revisions, Requests, Policies, Applications, Notices, Archives = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests", "releasepolicies", "deliveryapplications", "incidentnotifications", "deliveryarchives"
+const Targets, Bindings, Runs, Revisions, Requests, Policies, NotificationPolicies, Applications, Notices, NotificationDeliveries, Archives = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests", "releasepolicies", "notificationpolicies", "deliveryapplications", "incidentnotifications", "notificationdeliveries", "deliveryarchives"
 
 var (
-	Kinds              = map[string]string{Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision", Requests: "ChangeRequest", Policies: "ReleasePolicy", Applications: "DeliveryApplication", Notices: "IncidentNotification", Archives: "DeliveryArchive"}
+	Kinds              = map[string]string{Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision", Requests: "ChangeRequest", Policies: "ReleasePolicy", NotificationPolicies: "NotificationPolicy", Applications: "DeliveryApplication", Notices: "IncidentNotification", NotificationDeliveries: "NotificationDelivery", Archives: "DeliveryArchive"}
 	NotFound, Conflict = errors.New("record not found"), errors.New("resource version conflict")
 )
 
@@ -209,7 +209,7 @@ func (s Kube) TargetVersions(ctx context.Context, names []string) (out TargetInd
 	return contract.Pick(err == nil, out, TargetIndex{}), err
 }
 func (s Kube) Walk(ctx context.Context, kind string, visit func(Record) error) error {
-	return s.paginate(ctx, kind, contract.Pick(kind == Targets || kind == Runs, "16", "100"), "application/json", -1, 300<<10, func(items []object, _ string) bool {
+	return s.paginate(ctx, kind, contract.Pick(kind == Targets || kind == Runs || kind == NotificationDeliveries, "16", "100"), "application/json", -1, 300<<10, func(items []object, _ string) bool {
 		contract.Each(items, func(o object) { contract.Check(visit(o.record())) })
 		return false
 	})

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -41,10 +42,10 @@ var version = "dev"
 
 type (
 	serverOptions struct {
-		address, podIP, cert, key, ns, config, cluster, audience, registryFile, eventFile string
-		maintenance, retention, interval                                                  time.Duration
-		ttl                                                                               int
-		local, showVersion                                                                bool
+		address, podIP, cert, key, ns, config, cluster, audience, registryFile, eventFile, notificationSecretsDir, notificationAllowedHosts string
+		maintenance, retention, interval                                                                                                    time.Duration
+		ttl                                                                                                                                 int
+		local, showVersion                                                                                                                  bool
 	}
 	service struct {
 		api      transport.Server
@@ -74,10 +75,11 @@ func run() (err error) {
 	}
 	sF := func(n, d string) *string { return flag.String(n, d, "") }
 	addr, podIP, cert, key, ns, kcfg, cluster, aud, regF, evF := sF("listen", ":8443"), sF("pod-ip", ""), sF("tls-cert", ""), sF("tls-key", ""), sF("namespace", "agentcd"), sF("kubeconfig", ""), sF("cluster-id", "local"), sF("audience", "agentcd"), sF("registry-config", ""), sF("event-webhook-config", "")
+	notifDir, notifHosts := sF("notification-secrets-dir", ""), sF("notification-allowed-hosts", "")
 	local, showVer, ttl := flag.Bool("local-http", false, ""), flag.Bool("version", false, ""), flag.Int("job-ttl", 86400, "")
 	maint, ret, poll := flag.Duration("maintenance-interval", time.Hour, ""), flag.Duration("request-retention", 30*24*time.Hour, ""), flag.Duration("poll", 500*time.Millisecond, "")
 	flag.Parse()
-	o := serverOptions{*addr, *podIP, *cert, *key, *ns, *kcfg, *cluster, *aud, *regF, *evF, *maint, *ret, *poll, *ttl, *local, *showVer}
+	o := serverOptions{*addr, *podIP, *cert, *key, *ns, *kcfg, *cluster, *aud, *regF, *evF, *notifDir, *notifHosts, *maint, *ret, *poll, *ttl, *local, *showVer}
 	contract.Ensuref(flag.NArg() == 0, "expected server flags or backup, verify-backup, restore")
 	if o.showVersion {
 		_, err = os.Stdout.WriteString(version + "\n")
@@ -109,9 +111,25 @@ func newService(cfg *rest.Config, signals *telemetry.Signals, pod string, o serv
 	cfg.Wrap(term.Wrap)
 	db, noticeCfg := contract.Must(store.NewKube(cfg, o.ns)), rest.CopyConfig(cfg)
 	noticeCfg.QPS, noticeCfg.Burst = 20, 30
+	coreClient := contract.Must(coretyped.NewForConfig(cfg))
+	var secretResolver notification.SecretResolver
+	if o.notificationSecretsDir != "" {
+		secretResolver = contract.Must(notification.NewDirSecretResolver(o.notificationSecretsDir))
+	} else {
+		secretResolver = notification.NewKubeSecretResolver(coreClient.Secrets(o.ns))
+	}
+	var allowedHosts []string
+	if o.notificationAllowedHosts != "" {
+		for h := range strings.SplitSeq(o.notificationAllowedHosts, ",") {
+			if s := strings.TrimSpace(h); s != "" {
+				allowedHosts = append(allowedHosts, s)
+			}
+		}
+	}
 	eng := controller.New(db, policy.Engine{DB: db}, &executor.Kubernetes{Client: db.Client, DB: db, JobTTL: o.ttl})
 	eng.Telemetry, eng.Cluster, eng.CheckLeader, eng.Registry, eng.EventHook, eng.Retention, eng.MaintenanceInterval, eng.Poll = signals, o.cluster, term.Check, contract.Must(registry.Load(o.registryFile)), contract.Must(notification.LoadEventWebhook(o.eventFile)), o.retention, o.maintenance, o.interval
-	return &service{transport.Server{Engine: eng, Auth: transport.TokenReview(auth, o.audience), Cluster: o.cluster}, term, contract.Must(store.NewKube(noticeCfg, o.ns)), contract.Must(coretyped.NewForConfig(cfg)).Events(o.ns)}, nil
+	eng.NotificationSecrets, eng.NotificationEgress = secretResolver, notification.NewEgressPolicy(o.podIP, allowedHosts)
+	return &service{transport.Server{Engine: eng, Auth: transport.TokenReview(auth, o.audience), Cluster: o.cluster}, term, contract.Must(store.NewKube(noticeCfg, o.ns)), coreClient.Events(o.ns)}, nil
 }
 func (s *service) serve(ctx context.Context, stop context.CancelFunc, o serverOptions, port string) (err error) {
 	defer contract.Catch(&err)

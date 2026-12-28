@@ -32,8 +32,17 @@ if [[ ${AGENTCD_EVENT_WEBHOOK:-0} == 1 ]]; then
   kubectl -n agentcd get secret agentcd-event-webhook -o name >/dev/null
   event_config=/event-webhook/destination.json
 fi
+if [[ ${AGENTCD_NOTIFICATION_SECRETS:-0} == 1 ]]; then
+  kubectl -n agentcd create rolebinding agentcd-notification-secrets \
+    --role=agentcd-notification-secrets --serviceaccount=agentcd:agentcd \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+notification_secrets_dir=${AGENTCD_NOTIFICATION_SECRETS_DIR:-}
+notification_allowed_hosts=${AGENTCD_NOTIFICATION_ALLOWED_HOSTS:-}
 sed -e "s|-registry-config=\$|-registry-config=$registry_config|" \
     -e "s| -event-webhook-config=\$| -event-webhook-config=$event_config|" \
+    -e "s| -notification-secrets-dir=\$| -notification-secrets-dir=$notification_secrets_dir|" \
+    -e "s| -notification-allowed-hosts=\$| -notification-allowed-hosts=$notification_allowed_hosts|" \
     -e "s|image: agentcd:dev|image: $AGENTCD_IMAGE|" \
     -e "s|-cluster-id=local|-cluster-id=$AGENTCD_CLUSTER_ID|" \
     -e "s|-request-retention=720h|-request-retention=$retention|" \

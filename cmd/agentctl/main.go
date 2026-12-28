@@ -50,6 +50,9 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl request get ID
   agentctl request get --view unresolved|recent [--external-task-id ID] [--namespace NS --app NAME] [--limit N --after CURSOR]
   agentctl request local [--limit N --after CURSOR]
+  agentctl notification preview NAMESPACE/APP [--event-type TYPE]
+  agentctl notification status NAMESPACE/APP [--policy NAME] [--destination NAME] [--lane standard|incident] [--run-id RUN] [--event-id ID]
+  agentctl notification control NAMESPACE/APP -f control.json
 
   agentctl skill list | skill get [cli|mcp]    (English, offline)
   agentctl schema [--all|TOOL] | openapi | version
@@ -125,8 +128,8 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	fs := flag.NewFlagSet(op.Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	file := fs.String("f", "", "")
-	extra := contract.Pick(op.Name == "artifact_register", " image", contract.Pick(op.Name == "app_repair" || op.Name == "app_adopt", " preview-digest reason", ""))
-	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision" + extra) {
+	extra := contract.Pick(op.Name == "artifact_register", " image", contract.Pick(op.Name == "app_repair" || op.Name == "app_adopt", " preview-digest reason", contract.Pick(op.Name == "notification_control" || op.Name == "webhook_control", " from-route to-route reason", "")))
+	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision policy destination event-type event-id run-id" + extra) {
 		fs.String(k, "", "")
 	}
 	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "")

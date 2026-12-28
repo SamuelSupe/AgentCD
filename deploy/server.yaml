@@ -57,6 +57,8 @@ spec:
         - -job-ttl=86400
         - -registry-config=
         - -event-webhook-config=
+        - -notification-secrets-dir=
+        - -notification-allowed-hosts=
         - -tls-cert=/tls/tls.crt
         - -tls-key=/tls/tls.key
         ports:

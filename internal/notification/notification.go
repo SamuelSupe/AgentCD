@@ -1,22 +1,33 @@
-// Package notification records Kubernetes Warnings for committed incidents.
+// Package notification records Kubernetes Warnings for committed incidents
+// and implements declarative NotificationPolicy routing, credential resolution,
+// SSRF-safe egress, and multi-destination delivery providers.
 package notification
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	v "agentcd/api/v1alpha1"
@@ -30,6 +41,27 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	coretyped "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/util/workqueue"
+)
+
+const (
+	SecretType               = "agentcd.io/notification-destination"
+	SecretRoleLabel          = "agentcd.io/secret-role"
+	SecretRoleValue          = "notification-destination"
+	FeishuPathPrefix         = "/open-apis/bot/v2/hook/"
+	MaxDestinationsPerTarget = 8
+	MaxResponseBody          = 8192
+	secretCacheTTL           = 30 * time.Second
+)
+
+var (
+	ErrSecretUnavailable = errors.New("secret_unavailable")
+	DefaultFeishuHosts   = []string{"open.feishu.cn", "open.larksuite.com"}
+	awsIPv6IMDS          = netip.MustParseAddr("fd00:ec2::254")
+	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
+	policyDocCache       sync.Map
+	policyDocLast        atomic.Pointer[compiledPolicyDoc]
+	policyDocCount       atomic.Int32
+	larkMDEscaper        = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, `~`, `\~`, "`", "\\`", `[`, `\[`, `]`, `\]`, `<`, `\<`, `>`, `\>`)
 )
 
 type (
@@ -225,7 +257,7 @@ func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, 
 	if !w.Matches(t, event.Type) || w.route != event.Hook {
 		return "RouteUnavailable"
 	}
-	event.Hook = ""
+	event.Hook, event.Routes = "", nil
 	if data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event}); err != nil {
 		return "EncodeFailed"
 	} else if req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data)); err != nil {
@@ -241,4 +273,1072 @@ func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, 
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return contract.Pick(resp.StatusCode/100 != 2, fmt.Sprintf("HTTP_%d", resp.StatusCode), "")
 	}
+}
+
+// ---------- Declarative NotificationPolicy Router ----------
+
+type (
+	compiledPolicyDoc struct {
+		key  [3]string
+		name string
+		raw  []byte
+		spec v.NotificationPolicy
+		err  error
+	}
+	Router struct {
+		docs []*compiledPolicyDoc
+	}
+	ResolvedDestination struct {
+		Policy            string
+		Destination       string
+		Key               string
+		Tier              int
+		MatchTier         string
+		Spec              v.NotificationDestination
+		EventTypes        []string
+		Template          string
+		MaxAttempts       int
+		MaxPendingSeconds int
+		TimeoutSeconds    int
+	}
+	ExcludedPolicy struct {
+		Policy      string `json:"policy"`
+		Destination string `json:"destination,omitempty"`
+		Status      string `json:"status"`
+		Reason      string `json:"reason"`
+	}
+	PolicyWarning struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	Resolution struct {
+		Matches  []ResolvedDestination
+		Excluded []ExcludedPolicy
+		Warnings []PolicyWarning
+	}
+)
+
+func (d ResolvedDestination) MatchesEvent(eventType string) bool {
+	return len(d.EventTypes) == 0 || slices.Contains(d.EventTypes, eventType)
+}
+func effectiveTemplate(dest v.NotificationDestination) string {
+	if dest.Template != "" {
+		return dest.Template
+	}
+	return contract.Pick(dest.Type == "feishu", "release-card", "envelope")
+}
+func effectiveMaxAttempts(dest v.NotificationDestination) int {
+	return cmp.Or(dest.MaxAttempts, 6)
+}
+func effectiveMaxPending(dest v.NotificationDestination) int {
+	return cmp.Or(dest.MaxPendingSeconds, 600)
+}
+func effectiveTimeout(dest v.NotificationDestination) int {
+	return cmp.Or(dest.TimeoutSeconds, 5)
+}
+func ValidatePolicy(p v.NotificationPolicy) error {
+	if len(p.Targets.Namespaces) == 0 || len(p.Targets.Namespaces) > 64 {
+		return errors.New("targets.namespaces must contain 1..64 explicit namespaces")
+	}
+	for _, ns := range p.Targets.Namespaces {
+		if ns == "*" || !workflow.Name(ns) {
+			return fmt.Errorf("invalid namespace %q in notification policy", ns)
+		}
+	}
+	if len(p.Targets.Apps) == 0 && len(p.Targets.MatchLabels) == 0 {
+		return errors.New("targets must specify apps or matchLabels")
+	}
+	if len(p.Targets.Apps) > 256 || len(p.Targets.ExcludeApps) > 256 {
+		return errors.New("too many app selectors")
+	}
+	if slices.Contains(p.Targets.Apps, "*") {
+		if len(p.Targets.Apps) != 1 {
+			return errors.New("wildcard '*' in targets.apps must be standalone")
+		}
+	} else {
+		for _, a := range p.Targets.Apps {
+			if !workflow.Name(a) {
+				return fmt.Errorf("invalid app selector %q", a)
+			}
+		}
+	}
+	for _, a := range p.Targets.ExcludeApps {
+		if !workflow.Name(a) {
+			return fmt.Errorf("invalid excludeApps entry %q", a)
+		}
+	}
+	if err := workflow.Labels(p.Targets.MatchLabels, 16); err != nil {
+		return err
+	}
+	for _, k := range p.Targets.Kinds {
+		if !contract.OneOf(k, "managed", "standalone") {
+			return fmt.Errorf("invalid target kind %q", k)
+		}
+	}
+	for i, et := range p.EventTypes {
+		if !slices.Contains(v.EventTypes, et) || slices.Contains(p.EventTypes[:i], et) {
+			return fmt.Errorf("invalid or duplicate policy eventType %q", et)
+		}
+	}
+	if len(p.Destinations) == 0 || len(p.Destinations) > MaxDestinationsPerTarget {
+		return errors.New("destinations must contain 1..8 entries")
+	}
+	seenDest := make(map[string]bool, len(p.Destinations))
+	for _, d := range p.Destinations {
+		if !workflow.Name(d.Name) || seenDest[d.Name] {
+			return fmt.Errorf("invalid or duplicate destination name %q", d.Name)
+		}
+		seenDest[d.Name] = true
+		if !contract.OneOf(d.Type, "feishu", "webhook") {
+			return fmt.Errorf("unsupported destination provider %q", d.Type)
+		}
+		if !workflow.Subdomain(d.SecretRef) {
+			return fmt.Errorf("invalid secretRef %q", d.SecretRef)
+		}
+		tmpl := effectiveTemplate(d)
+		if d.Type == "feishu" && !contract.OneOf(tmpl, "release-card", "summary") || d.Type == "webhook" && !contract.OneOf(tmpl, "envelope", "summary") {
+			return fmt.Errorf("template %q is incompatible with provider %q", tmpl, d.Type)
+		}
+		if len(d.TitlePrefix) > 48 || strings.ContainsFunc(d.TitlePrefix, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return errors.New("invalid destination titlePrefix")
+		}
+		if d.MaxAttempts != 0 && (d.MaxAttempts < 1 || d.MaxAttempts > 32) || d.MaxPendingSeconds != 0 && (d.MaxPendingSeconds < 5 || d.MaxPendingSeconds > 86400) || d.TimeoutSeconds != 0 && (d.TimeoutSeconds < 1 || d.TimeoutSeconds > 15) {
+			return errors.New("destination delivery limits out of range")
+		}
+		for i, et := range d.EventTypes {
+			if !slices.Contains(v.EventTypes, et) || slices.Contains(d.EventTypes[:i], et) {
+				return fmt.Errorf("invalid or duplicate destination eventType %q", et)
+			}
+		}
+	}
+	return nil
+}
+func compilePolicyDoc(row store.Record) *compiledPolicyDoc {
+	key := [3]string{row.Name, row.UID, row.Version}
+	if c := policyDocLast.Load(); c != nil && c.key == key && (row.UID != "" && row.Version != "" && len(c.raw) == len(row.Spec) || bytes.Equal(c.raw, row.Spec)) {
+		return c
+	} else if val, ok := policyDocCache.Load(key); ok {
+		if c := val.(*compiledPolicyDoc); row.UID != "" && row.Version != "" && len(c.raw) == len(row.Spec) || bytes.Equal(c.raw, row.Spec) {
+			policyDocLast.Store(c)
+			return c
+		}
+	}
+	doc := &compiledPolicyDoc{key: key, name: row.Name, raw: bytes.Clone(row.Spec)}
+	if !workflow.Name(row.Name) {
+		doc.err = fmt.Errorf("invalid notification policy name %q", row.Name)
+	} else if err := contract.Strict(row.Spec, &doc.spec); err != nil {
+		doc.err = fmt.Errorf("invalid notification policy spec: %w", err)
+	} else {
+		doc.err = ValidatePolicy(doc.spec)
+	}
+	if policyDocCount.Add(1)&255 == 0 {
+		policyDocCache.Clear()
+	}
+	policyDocCache.Store(key, doc)
+	policyDocLast.Store(doc)
+	return doc
+}
+func CompilePolicies(rows []store.Record) *Router {
+	if len(rows) == 0 {
+		return &Router{}
+	}
+	docs := make([]*compiledPolicyDoc, 0, len(rows))
+	for _, row := range rows {
+		docs = append(docs, compilePolicyDoc(row))
+	}
+	slices.SortFunc(docs, func(a, b *compiledPolicyDoc) int { return strings.Compare(a.name, b.name) })
+	return &Router{docs: docs}
+}
+func (r *Router) PolicyCount() int {
+	if r == nil {
+		return 0
+	}
+	n := 0
+	for _, d := range r.docs {
+		if d.err == nil && (d.spec.Enabled == nil || *d.spec.Enabled) {
+			n++
+		}
+	}
+	return n
+}
+func (r *Router) LookupDestination(policyName, destName string) (ResolvedDestination, bool) {
+	if r == nil {
+		return ResolvedDestination{}, false
+	}
+	for _, d := range r.docs {
+		if d.name != policyName || d.err != nil || (d.spec.Enabled != nil && !*d.spec.Enabled) {
+			continue
+		}
+		for _, dest := range d.spec.Destinations {
+			if dest.Name == destName && !dest.Disabled {
+				evTypes := d.spec.EventTypes
+				if len(dest.EventTypes) > 0 {
+					evTypes = dest.EventTypes
+				}
+				return ResolvedDestination{
+					Policy: policyName, Destination: destName, Key: policyName + "/" + destName,
+					Spec: dest, EventTypes: evTypes, Template: effectiveTemplate(dest),
+					MaxAttempts: effectiveMaxAttempts(dest), MaxPendingSeconds: effectiveMaxPending(dest),
+					TimeoutSeconds: effectiveTimeout(dest),
+				}, true
+			}
+		}
+	}
+	return ResolvedDestination{}, false
+}
+func tierName(tier int) string {
+	switch tier {
+	case 1:
+		return "exact"
+	case 2:
+		return "label"
+	default:
+		return "wildcard"
+	}
+}
+func (r *Router) Resolve(t v.Target, appLabels map[string]string, isManaged bool) Resolution {
+	out := Resolution{}
+	if r == nil || len(r.docs) == 0 {
+		return out
+	}
+	targetKind := contract.Pick(isManaged, "managed", "standalone")
+	var candidates []ResolvedDestination
+	for _, doc := range r.docs {
+		if doc.err != nil {
+			out.Warnings = append(out.Warnings, PolicyWarning{Code: "INVALID_POLICY", Message: fmt.Sprintf("policy %s is invalid and ignored", doc.name)})
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "invalid_policy"})
+			continue
+		}
+		if doc.spec.Enabled != nil && !*doc.spec.Enabled {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "policy_disabled"})
+			continue
+		}
+		tgt := doc.spec.Targets
+		if !slices.Contains(tgt.Namespaces, t.Namespace) {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "namespace_mismatch"})
+			continue
+		}
+		if slices.Contains(tgt.ExcludeApps, t.App) {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "excluded_app"})
+			continue
+		}
+		if len(tgt.Kinds) > 0 && !slices.Contains(tgt.Kinds, targetKind) {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "kind_mismatch"})
+			continue
+		}
+		if len(tgt.MatchLabels) > 0 {
+			if !isManaged {
+				out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "label_mismatch: standalone target has no DeliveryApplication labels"})
+				continue
+			}
+			labelOK := true
+			for k, want := range tgt.MatchLabels {
+				if val, ok := appLabels[k]; !ok || val != want {
+					labelOK = false
+					break
+				}
+			}
+			if !labelOK {
+				out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "label_mismatch"})
+				continue
+			}
+		}
+		tier := 3
+		if len(tgt.Apps) > 0 && tgt.Apps[0] != "*" {
+			if !slices.Contains(tgt.Apps, t.App) {
+				out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: doc.name, Status: "no_matching_policy", Reason: "app_mismatch"})
+				continue
+			}
+			tier = 1
+		} else if len(tgt.MatchLabels) > 0 {
+			tier = 2
+		}
+		for _, dest := range doc.spec.Destinations {
+			evTypes := doc.spec.EventTypes
+			if len(dest.EventTypes) > 0 {
+				evTypes = dest.EventTypes
+			}
+			candidates = append(candidates, ResolvedDestination{
+				Policy: doc.name, Destination: dest.Name, Key: doc.name + "/" + dest.Name,
+				Tier: tier, MatchTier: tierName(tier), Spec: dest, EventTypes: evTypes,
+				Template: effectiveTemplate(dest), MaxAttempts: effectiveMaxAttempts(dest),
+				MaxPendingSeconds: effectiveMaxPending(dest), TimeoutSeconds: effectiveTimeout(dest),
+			})
+		}
+	}
+	slices.SortFunc(candidates, func(a, b ResolvedDestination) int {
+		return cmp.Or(cmp.Compare(a.Tier, b.Tier), strings.Compare(a.Policy, b.Policy), strings.Compare(a.Destination, b.Destination))
+	})
+	winners := make(map[[2]string]ResolvedDestination, len(candidates))
+	var active []ResolvedDestination
+	for _, cand := range candidates {
+		ck := [2]string{cand.Spec.Type, cand.Spec.SecretRef}
+		if prev, exists := winners[ck]; exists {
+			if prev.Tier == cand.Tier {
+				out.Warnings = append(out.Warnings, PolicyWarning{
+					Code:    "AMBIGUOUS_DESTINATION_OVERRIDE",
+					Message: fmt.Sprintf("destination %s overrides %s at tier %s for provider %s", prev.Key, cand.Key, cand.MatchTier, cand.Spec.Type),
+				})
+			}
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: cand.Policy, Destination: cand.Destination, Status: "filtered", Reason: "overridden_by:" + prev.Key})
+			continue
+		}
+		winners[ck] = cand
+		if cand.Spec.Disabled {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: cand.Policy, Destination: cand.Destination, Status: "filtered", Reason: "destination_disabled"})
+			continue
+		}
+		active = append(active, cand)
+	}
+	if len(active) > MaxDestinationsPerTarget {
+		out.Warnings = append(out.Warnings, PolicyWarning{
+			Code:    "DESTINATION_LIMIT_EXCEEDED",
+			Message: fmt.Sprintf("target %s matched %d destinations; capped at %d", t, len(active), MaxDestinationsPerTarget),
+		})
+		for _, drop := range active[MaxDestinationsPerTarget:] {
+			out.Excluded = append(out.Excluded, ExcludedPolicy{Policy: drop.Policy, Destination: drop.Destination, Status: "filtered", Reason: "destination_limit_exceeded"})
+		}
+		active = active[:MaxDestinationsPerTarget]
+	}
+	out.Matches = active
+	return out
+}
+
+// ---------- SecretResolver (Control-Plane K8s Get-only & os.OpenRoot Dir) ----------
+
+type (
+	ResolvedCreds struct {
+		URL            string
+		SigningSecret  string
+		Token          string
+		CAPEM          string
+		UseSystemRoots bool
+		AllowUnsigned  bool
+		SecretVersion  string
+	}
+	SecretResolver interface {
+		Resolve(ctx context.Context, secretRef string, forceRefresh bool) (ResolvedCreds, error)
+	}
+	cachedCreds struct {
+		creds     ResolvedCreds
+		expiresAt time.Time
+	}
+	kubeSecretResolver struct {
+		secrets coretyped.SecretInterface
+		now     func() time.Time
+		mu      sync.RWMutex
+		cache   map[string]cachedCreds
+	}
+	dirSecretResolver struct {
+		root  *os.Root
+		now   func() time.Time
+		mu    sync.RWMutex
+		cache map[string]cachedCreds
+	}
+	StaticSecrets map[string]ResolvedCreds
+)
+
+func (c ResolvedCreds) RouteFor(providerType string) string {
+	if c.URL == "" {
+		return ""
+	}
+	return v.Hash(providerType + "\x00" + c.URL)
+}
+func (s StaticSecrets) Resolve(_ context.Context, secretRef string, _ bool) (ResolvedCreds, error) {
+	if !workflow.Subdomain(secretRef) {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	c, ok := s[secretRef]
+	if !ok || c.URL == "" {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	return c, nil
+}
+func parseCredFields(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, ver string) (ResolvedCreds, error) {
+	uStr := strings.TrimSpace(urlStr)
+	sign := strings.TrimSpace(signingSecret)
+	tok := strings.TrimSpace(token)
+	ca := strings.TrimSpace(caPEM)
+	if uStr == "" || strings.ContainsAny(uStr, "\r\n\t ") || strings.ContainsAny(sign, "\r\n") || strings.ContainsAny(tok, "\r\n") {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	u, err := url.Parse(uStr)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	if ca != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(ca)) {
+			return ResolvedCreds{}, ErrSecretUnavailable
+		}
+	}
+	return ResolvedCreds{
+		URL: uStr, SigningSecret: sign, Token: tok, CAPEM: ca,
+		UseSystemRoots: strings.EqualFold(strings.TrimSpace(useSysRoots), "true"),
+		AllowUnsigned:  strings.EqualFold(strings.TrimSpace(allowUnsigned), "true"),
+		SecretVersion:  ver,
+	}, nil
+}
+func NewKubeSecretResolver(secrets coretyped.SecretInterface) SecretResolver {
+	return &kubeSecretResolver{secrets: secrets, now: time.Now, cache: map[string]cachedCreds{}}
+}
+func (r *kubeSecretResolver) Resolve(ctx context.Context, secretRef string, forceRefresh bool) (ResolvedCreds, error) {
+	if r == nil || r.secrets == nil || !workflow.Subdomain(secretRef) {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	now := r.now()
+	if !forceRefresh {
+		r.mu.RLock()
+		ent, ok := r.cache[secretRef]
+		r.mu.RUnlock()
+		if ok && now.Before(ent.expiresAt) {
+			return ent.creds, nil
+		}
+	}
+	sec, err := r.secrets.Get(ctx, secretRef, metav1.GetOptions{})
+	if err != nil || sec == nil || string(sec.Type) != SecretType || sec.Labels[SecretRoleLabel] != SecretRoleValue {
+		r.mu.Lock()
+		delete(r.cache, secretRef)
+		r.mu.Unlock()
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	creds, perr := parseCredFields(
+		string(sec.Data["url"]), string(sec.Data["signingSecret"]), string(sec.Data["token"]),
+		string(sec.Data["caPEM"]), string(sec.Data["useSystemRoots"]), string(sec.Data["allowUnsigned"]),
+		sec.ResourceVersion,
+	)
+	if perr != nil {
+		r.mu.Lock()
+		delete(r.cache, secretRef)
+		r.mu.Unlock()
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	r.mu.Lock()
+	r.cache[secretRef] = cachedCreds{creds: creds, expiresAt: now.Add(secretCacheTTL)}
+	r.mu.Unlock()
+	return creds, nil
+}
+func NewDirSecretResolver(dir string) (SecretResolver, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &dirSecretResolver{root: root, now: time.Now, cache: map[string]cachedCreds{}}, nil
+}
+func (r *dirSecretResolver) Close() error {
+	if r == nil || r.root == nil {
+		return nil
+	}
+	return r.root.Close()
+}
+func readRootFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxBytes {
+		return nil, ErrSecretUnavailable
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes+1))
+}
+func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRefresh bool) (ResolvedCreds, error) {
+	if r == nil || r.root == nil || !workflow.Subdomain(secretRef) || strings.ContainsAny(secretRef, `/\`) || secretRef == "." || secretRef == ".." {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	now := r.now()
+	if !forceRefresh {
+		r.mu.RLock()
+		ent, ok := r.cache[secretRef]
+		r.mu.RUnlock()
+		if ok && now.Before(ent.expiresAt) {
+			return ent.creds, nil
+		}
+	}
+	var creds ResolvedCreds
+	var perr error
+	if data, err := readRootFile(r.root, secretRef+".json", 64<<10); err == nil {
+		var body struct {
+			URL            string `json:"url"`
+			SigningSecret  string `json:"signingSecret"`
+			Token          string `json:"token"`
+			CAPEM          string `json:"caPEM"`
+			UseSystemRoots bool   `json:"useSystemRoots"`
+			AllowUnsigned  bool   `json:"allowUnsigned"`
+		}
+		if contract.Strict(data, &body) != nil {
+			perr = ErrSecretUnavailable
+		} else {
+			creds, perr = parseCredFields(body.URL, body.SigningSecret, body.Token, body.CAPEM, strconv.FormatBool(body.UseSystemRoots), strconv.FormatBool(body.AllowUnsigned), v.Hash(string(data))[:16])
+		}
+	} else if sub, serr := r.root.OpenRoot(secretRef); serr == nil {
+		defer sub.Close()
+		readOpt := func(k string) string {
+			b, e := readRootFile(sub, k, 64<<10)
+			if e != nil {
+				return ""
+			}
+			return string(b)
+		}
+		u := readOpt("url")
+		sign := readOpt("signingSecret")
+		tok := readOpt("token")
+		ca := readOpt("caPEM")
+		sys := readOpt("useSystemRoots")
+		uns := readOpt("allowUnsigned")
+		creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca)[:16])
+	} else {
+		perr = ErrSecretUnavailable
+	}
+	if perr != nil {
+		r.mu.Lock()
+		delete(r.cache, secretRef)
+		r.mu.Unlock()
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	r.mu.Lock()
+	r.cache[secretRef] = cachedCreds{creds: creds, expiresAt: now.Add(secretCacheTTL)}
+	r.mu.Unlock()
+	return creds, nil
+}
+
+// ---------- SSRF & DNS-Rebinding-Safe Egress ----------
+
+type (
+	IPResolver interface {
+		LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
+	}
+	EgressPolicy struct {
+		AllowedHosts  []string
+		BlockedIPs    []netip.Addr
+		AllowLoopback bool
+		Resolver      IPResolver
+	}
+	DeliveryResult struct {
+		FailureCode string
+		Retryable   bool
+	}
+	RenderContext struct {
+		Cluster        string
+		Target         v.Target
+		Event          v.DeliveryEvent
+		Policy         string
+		Destination    string
+		Template       string
+		TitlePrefix    string
+		TimeoutSeconds int
+	}
+	Sink interface {
+		Type() string
+		ValidateURL(u *url.URL, creds ResolvedCreds) error
+		Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult
+	}
+	FeishuSink struct {
+		Egress EgressPolicy
+		Now    func() time.Time
+	}
+	WebhookSink struct {
+		Egress EgressPolicy
+		Now    func() time.Time
+	}
+)
+
+func NewEgressPolicy(podIP string, allowedHosts []string) EgressPolicy {
+	var blocked []netip.Addr
+	for _, raw := range []string{os.Getenv("KUBERNETES_SERVICE_HOST"), podIP} {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
+			blocked = append(blocked, ip.Unmap())
+		}
+	}
+	var hosts []string
+	for _, h := range allowedHosts {
+		if s := strings.ToLower(strings.TrimSpace(h)); s != "" {
+			hosts = append(hosts, s)
+		}
+	}
+	return EgressPolicy{AllowedHosts: hosts, BlockedIPs: blocked}
+}
+func hostMatchesList(host string, list []string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, pat := range list {
+		p := strings.ToLower(strings.TrimSuffix(pat, "."))
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, ".") {
+			if strings.HasSuffix(h, p) && len(h) > len(p) {
+				return true
+			}
+		} else if h == p {
+			return true
+		}
+	}
+	return false
+}
+func (p EgressPolicy) checkIP(ip netip.Addr, allowPrivate bool) error {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip == awsIPv6IMDS {
+		return errors.New("egress_blocked_ip")
+	}
+	if ip.Is4() && ip.As4()[0] == 0 {
+		return errors.New("egress_blocked_ip")
+	}
+	if ip.IsLoopback() && !p.AllowLoopback {
+		return errors.New("egress_blocked_loopback")
+	}
+	if slices.Contains(p.BlockedIPs, ip) {
+		return errors.New("egress_blocked_control_plane")
+	}
+	if !allowPrivate && (ip.IsPrivate() || cgnatPrefix.Contains(ip) || (ip.IsLoopback() && !p.AllowLoopback)) {
+		return errors.New("egress_blocked_private")
+	}
+	return nil
+}
+func (p EgressPolicy) dialContext(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	resolver := p.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, errors.New("egress_invalid_addr")
+		}
+		var ips []netip.Addr
+		if parsed, perr := netip.ParseAddr(host); perr == nil {
+			ips = []netip.Addr{parsed.Unmap()}
+		} else {
+			resolved, lerr := resolver.LookupIPAddr(ctx, host)
+			if lerr != nil || len(resolved) == 0 {
+				return nil, errors.New("egress_dns_failed")
+			}
+			ips = make([]netip.Addr, 0, len(resolved))
+			for _, r := range resolved {
+				if addrIP, ok := netip.AddrFromSlice(r.IP); ok {
+					ips = append(ips, addrIP.Unmap())
+				}
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("egress_dns_failed")
+			}
+		}
+		// Validate EVERY resolved IP before connecting to defeat DNS rebinding/mixed A records.
+		for _, ip := range ips {
+			if err := p.checkIP(ip, allowPrivate); err != nil {
+				return nil, err
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		return nil, cmp.Or(lastErr, errors.New("egress_dial_failed"))
+	}
+}
+func buildNotificationClient(egress EgressPolicy, creds ResolvedCreds, allowPrivate bool, serverName string, timeoutSec int) (*http.Client, error) {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
+	if creds.CAPEM != "" {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(creds.CAPEM)) {
+			return nil, ErrSecretUnavailable
+		}
+		tlsCfg.RootCAs = roots
+	}
+	timeout := time.Duration(clampInt(timeoutSec, 1, 15, 5)) * time.Second
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			TLSClientConfig:     tlsCfg,
+			DialContext:         egress.dialContext(allowPrivate),
+			TLSHandshakeTimeout: min(timeout, 3*time.Second),
+			DisableKeepAlives:   true,
+		},
+	}, nil
+}
+func clampInt(val, lo, hi, def int) int {
+	if val == 0 {
+		return def
+	}
+	return max(lo, min(hi, val))
+}
+func DefaultSinks(egress EgressPolicy) map[string]Sink {
+	return map[string]Sink{
+		"feishu":  &FeishuSink{Egress: egress, Now: time.Now},
+		"webhook": &WebhookSink{Egress: egress, Now: time.Now},
+	}
+}
+
+// ---------- Safe Non-Turing-Complete Templates ----------
+
+func cleanText(s string, maxLen int) string {
+	var b strings.Builder
+	b.Grow(min(len(s), maxLen))
+	n := 0
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			r = ' '
+		}
+		if n >= maxLen {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+func escLark(s string, maxLen int) string { return larkMDEscaper.Replace(cleanText(s, maxLen)) }
+func eventVerificationBanner(ev v.DeliveryEvent) (badge, detail string) {
+	s := ev.Summary
+	if s == nil {
+		if strings.HasPrefix(ev.Type, "operation.") {
+			return "Unverified Standalone Operation", "Unverified Standalone Operation (application health NOT verified)"
+		}
+		return "Managed Event", "Managed Release Event"
+	}
+	if s.Kind == "standalone_operation" {
+		switch s.Action {
+		case "image":
+			return "Unverified Standalone Image Update", "Unverified Standalone Image Update (application health NOT verified)"
+		case "job":
+			exitStr := "unknown"
+			if s.ExitCode != nil {
+				exitStr = strconv.Itoa(*s.ExitCode)
+			}
+			tmpl := cmp.Or(cleanText(s.Template, 64), "job")
+			msg := fmt.Sprintf("Standalone Job (%s, exit=%s — application health NOT verified)", tmpl, exitStr)
+			return "Standalone Job", msg
+		case "rollback":
+			return "Standalone Rollback", "Standalone Rollback (application health NOT verified)"
+		default:
+			act := cmp.Or(cleanText(s.Action, 32), "operation")
+			return "Unverified Standalone Operation", fmt.Sprintf("Unverified Standalone Operation (%s — application health NOT verified)", act)
+		}
+	}
+	resVer := cmp.Or(s.ResourceVerification, "NotVerified")
+	biz := cmp.Or(s.BusinessVerdict, "NotEvaluated")
+	switch {
+	case ev.Type == "release.completed" && ev.Status == "Promoted":
+		return "Verified Managed Promotion", fmt.Sprintf("Managed Release Promoted — Resource Verification: %s | Business Verdict: %s", resVer, biz)
+	case ev.Type == "release.completed" && ev.Status == "Restored":
+		return "Managed Release Restored", fmt.Sprintf("Managed Release Restored — Resource Verification: %s", resVer)
+	case ev.Type == "release.completed" && ev.Status == "Adopted":
+		return "Managed Baseline Adopted", fmt.Sprintf("Managed Baseline Adopted — Resource Verification: %s", resVer)
+	case ev.Type == "release.started":
+		return "Managed Release Started", fmt.Sprintf("Managed Release Started (%s)", cmp.Or(cleanText(s.Action, 32), "release"))
+	case ev.Type == "release.traffic_changed":
+		if s.TrafficPercent != nil {
+			return "Traffic Shifted", fmt.Sprintf("Managed Release Traffic Changed to %d%%", *s.TrafficPercent)
+		}
+		return "Traffic Shifted", "Managed Release Traffic Changed"
+	case ev.Type == "release.rollback_started":
+		if s.Automatic {
+			return "Automatic Rollback Started", "Automatic Rollback Started by Risk Policy"
+		}
+		return "Rollback Started", "Managed Release Rollback Started"
+	case ev.Type == "release.hook_completed":
+		return "Release Hook Completed", fmt.Sprintf("Lifecycle Hook %s: %s", cmp.Or(cleanText(s.HookStage, 32), "hook"), cmp.Or(cleanText(s.HookOutcome, 32), ev.Status))
+	default:
+		return "Managed Release", fmt.Sprintf("Managed Release — %s", cmp.Or(cleanText(ev.Status, 48), ev.Type))
+	}
+}
+func cardHeaderColor(ev v.DeliveryEvent) string {
+	switch ev.Type {
+	case "release.circuit_opened", "recovery.failed", "release.recovery_required", "operation.resolution_required":
+		return "red"
+	case "release.rollback_started":
+		return "purple"
+	case "release.waiting_decision", "operation.waiting_decision", "approval.requested", "application.drift", "application.capacity_warning":
+		return "orange"
+	case "application.repaired":
+		return "green"
+	case "release.completed":
+		switch ev.Status {
+		case "Promoted", "Adopted":
+			return "green"
+		case "Restored":
+			return "purple"
+		default:
+			return "red"
+		}
+	case "operation.completed":
+		if ev.Status == v.Failed || ev.Status == v.Cancelled {
+			return "red"
+		}
+		// Deliberately blue (wathet), NEVER green, to distinguish standalone operations from verified promotions.
+		return "wathet"
+	case "release.started", "release.traffic_changed":
+		return "wathet"
+	case "release.hook_completed":
+		if ev.Status == "Passed" {
+			return "green"
+		}
+		if ev.Status == "Inconclusive" || ev.Status == "Timeout" {
+			return "orange"
+		}
+		return "red"
+	default:
+		return "grey"
+	}
+}
+func renderFeishuPayload(rc RenderContext) map[string]any {
+	ev := rc.Event
+	_, banner := eventVerificationBanner(ev)
+	prefix := cleanText(rc.TitlePrefix, 48)
+	title := fmt.Sprintf("%s %s (%s)", rc.Target.String(), ev.Type, cmp.Or(cleanText(ev.Status, 32), "update"))
+	if prefix != "" {
+		title = prefix + " " + title
+	}
+	title = cleanText(title, 140)
+	footer := fmt.Sprintf("Event ID: %s | Policy: %s/%s", cleanText(ev.ID, 80), cleanText(rc.Policy, 63), cleanText(rc.Destination, 63))
+
+	if rc.Template == "summary" {
+		var lines []string
+		lines = append(lines, title, banner)
+		lines = append(lines, fmt.Sprintf("Cluster: %s | Target: %s", cleanText(rc.Cluster, 64), rc.Target.String()))
+		if ev.RunID != "" {
+			lines = append(lines, "Run: "+cleanText(ev.RunID, 80))
+		}
+		if ev.Version != "" {
+			lines = append(lines, "Version: "+cleanText(ev.Version, 64))
+		}
+		if ev.Summary != nil && ev.Summary.Image != "" {
+			lines = append(lines, "Image: "+cleanText(ev.Summary.Image, 160))
+		}
+		if ev.Code != "" {
+			lines = append(lines, "Code: "+cleanText(ev.Code, 64))
+		}
+		lines = append(lines, footer)
+		return map[string]any{
+			"msg_type": "text",
+			"content":  map[string]any{"text": strings.Join(lines, "\n")},
+		}
+	}
+
+	// Default: "release-card" Feishu interactive card
+	var md []string
+	md = append(md, "**"+escLark(banner, 200)+"**")
+	md = append(md, fmt.Sprintf("**Cluster:** %s  |  **Target:** `%s`", escLark(rc.Cluster, 64), escLark(rc.Target.String(), 128)))
+	md = append(md, fmt.Sprintf("**Event:** `%s`  |  **Status:** %s", escLark(ev.Type, 64), escLark(cmp.Or(ev.Status, "-"), 48)))
+	if ev.RunID != "" {
+		line := fmt.Sprintf("**Run ID:** `%s`", escLark(ev.RunID, 80))
+		if ev.ExternalTaskID != "" {
+			line += fmt.Sprintf("  |  **Task:** `%s`", escLark(ev.ExternalTaskID, 128))
+		}
+		md = append(md, line)
+	}
+	if ev.Version != "" {
+		md = append(md, fmt.Sprintf("**Version:** `%s`", escLark(ev.Version, 64)))
+	}
+	if ev.Summary != nil {
+		s := ev.Summary
+		if s.TrafficPercent != nil {
+			md = append(md, fmt.Sprintf("**Traffic:** %d%%", *s.TrafficPercent))
+		}
+		if s.Resource != "" {
+			md = append(md, fmt.Sprintf("**Resource:** `%s`", escLark(s.Resource, 128)))
+		}
+		if s.Image != "" {
+			md = append(md, fmt.Sprintf("**Image:** `%s`", escLark(s.Image, 160)))
+		}
+		if s.Template != "" {
+			md = append(md, fmt.Sprintf("**Template:** `%s`", escLark(s.Template, 64)))
+		}
+		if s.SourceRunID != "" {
+			md = append(md, fmt.Sprintf("**Source Run:** `%s`", escLark(s.SourceRunID, 80)))
+		}
+	}
+	if ev.StepID != "" {
+		stepLine := fmt.Sprintf("**Step:** `%s`", escLark(ev.StepID, 64))
+		if ev.Deadline != nil {
+			stepLine += fmt.Sprintf("  |  **Deadline:** %s", ev.Deadline.UTC().Format(time.RFC3339))
+		}
+		md = append(md, stepLine)
+	}
+	if ev.Code != "" {
+		md = append(md, fmt.Sprintf("**Code:** `%s`", escLark(ev.Code, 64)))
+	}
+	return map[string]any{
+		"msg_type": "interactive",
+		"card": map[string]any{
+			"config": map[string]any{"wide_screen_mode": true},
+			"header": map[string]any{
+				"template": cardHeaderColor(ev),
+				"title":    map[string]any{"tag": "plain_text", "content": title},
+			},
+			"elements": []any{
+				map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": strings.Join(md, "\n")}},
+				map[string]any{"tag": "note", "elements": []any{map[string]any{"tag": "plain_text", "content": footer}}},
+			},
+		},
+	}
+}
+
+// ---------- FeishuSink ----------
+
+func (s *FeishuSink) Type() string { return "feishu" }
+func (s *FeishuSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
+	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("invalid_url")
+	}
+	if !strings.HasPrefix(u.Path, FeishuPathPrefix) || len(u.Path) <= len(FeishuPathPrefix) {
+		return errors.New("invalid_feishu_path")
+	}
+	host := u.Hostname()
+	if hostMatchesList(host, DefaultFeishuHosts) {
+		return nil
+	}
+	if hostMatchesList(host, s.Egress.AllowedHosts) && creds.CAPEM != "" {
+		return nil
+	}
+	return errors.New("feishu_host_not_allowed")
+}
+func (s *FeishuSink) Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult {
+	u, err := url.Parse(creds.URL)
+	if err != nil || s.ValidateURL(u, creds) != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	allowPrivate := !hostMatchesList(u.Hostname(), DefaultFeishuHosts) && hostMatchesList(u.Hostname(), s.Egress.AllowedHosts) && creds.CAPEM != ""
+	client, cerr := buildNotificationClient(s.Egress, creds, allowPrivate, u.Hostname(), rc.TimeoutSeconds)
+	if cerr != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	rc.Event.Hook, rc.Event.Routes = "", nil
+	payload := renderFeishuPayload(rc)
+	if creds.SigningSecret != "" {
+		nowFn := s.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		ts := strconv.FormatInt(nowFn().UTC().Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(ts+"\n"+creds.SigningSecret))
+		payload["timestamp"] = ts
+		payload["sign"] = base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	}
+	data, merr := json.Marshal(payload)
+	if merr != nil {
+		return DeliveryResult{FailureCode: "EncodeFailed", Retryable: false}
+	}
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, creds.URL, bytes.NewReader(data))
+	if rerr != nil {
+		return DeliveryResult{FailureCode: "RequestFailed", Retryable: false}
+	}
+	req.Header = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {rc.Event.ID}}
+	req.GetBody = nil
+	resp, derr := client.Do(req)
+	if derr != nil {
+		return DeliveryResult{FailureCode: "TransportError", Retryable: true}
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBody))
+	if resp.StatusCode/100 != 2 {
+		return DeliveryResult{FailureCode: fmt.Sprintf("HTTP_%d", resp.StatusCode), Retryable: true}
+	}
+	var body struct {
+		Code       *int `json:"code"`
+		StatusCode *int `json:"StatusCode"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || (body.Code == nil && body.StatusCode == nil) {
+		return DeliveryResult{FailureCode: "INVALID_BOT_RESPONSE", Retryable: true}
+	}
+	if body.Code != nil && *body.Code != 0 {
+		return DeliveryResult{FailureCode: fmt.Sprintf("FEISHU_CODE_%d", *body.Code), Retryable: true}
+	}
+	if body.StatusCode != nil && *body.StatusCode != 0 {
+		return DeliveryResult{FailureCode: fmt.Sprintf("FEISHU_CODE_%d", *body.StatusCode), Retryable: true}
+	}
+	return DeliveryResult{}
+}
+
+// ---------- WebhookSink ----------
+
+func (s *WebhookSink) Type() string { return "webhook" }
+func (s *WebhookSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
+	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("invalid_url")
+	}
+	if len(s.Egress.AllowedHosts) > 0 && !hostMatchesList(u.Hostname(), s.Egress.AllowedHosts) && creds.CAPEM == "" {
+		return errors.New("webhook_host_not_allowed")
+	}
+	return nil
+}
+func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult {
+	u, err := url.Parse(creds.URL)
+	if err != nil || s.ValidateURL(u, creds) != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	allowPrivate := creds.CAPEM != ""
+	client, cerr := buildNotificationClient(s.Egress, creds, allowPrivate, u.Hostname(), rc.TimeoutSeconds)
+	if cerr != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	rc.Event.Hook, rc.Event.Routes = "", nil
+	var payload any
+	if rc.Template == "summary" {
+		badge, banner := eventVerificationBanner(rc.Event)
+		payload = map[string]any{
+			"cluster":           rc.Cluster,
+			"target":            rc.Target,
+			"eventId":           rc.Event.ID,
+			"eventType":         rc.Event.Type,
+			"at":                rc.Event.At,
+			"runId":             rc.Event.RunID,
+			"version":           rc.Event.Version,
+			"status":            rc.Event.Status,
+			"code":              rc.Event.Code,
+			"verificationBadge": badge,
+			"headline":          banner,
+			"summary":           rc.Event.Summary,
+			"policy":            map[string]string{"name": rc.Policy, "destination": rc.Destination},
+		}
+	} else {
+		payload = map[string]any{
+			"cluster": rc.Cluster,
+			"target":  rc.Target,
+			"event":   rc.Event,
+			"policy":  map[string]string{"name": rc.Policy, "destination": rc.Destination},
+		}
+	}
+	data, merr := json.Marshal(payload)
+	if merr != nil {
+		return DeliveryResult{FailureCode: "EncodeFailed", Retryable: false}
+	}
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, creds.URL, bytes.NewReader(data))
+	if rerr != nil {
+		return DeliveryResult{FailureCode: "RequestFailed", Retryable: false}
+	}
+	req.Header = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {rc.Event.ID}}
+	req.GetBody = nil
+	if creds.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+creds.Token)
+	}
+	if creds.SigningSecret != "" {
+		nowFn := s.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		ts := strconv.FormatInt(nowFn().UTC().Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(creds.SigningSecret))
+		mac.Write([]byte(ts))
+		mac.Write([]byte("."))
+		mac.Write(data)
+		req.Header.Set("X-Agentcd-Timestamp", ts)
+		req.Header.Set("X-Agentcd-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	resp, derr := client.Do(req)
+	if derr != nil {
+		return DeliveryResult{FailureCode: "TransportError", Retryable: true}
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseBody))
+	if resp.StatusCode/100 != 2 {
+		return DeliveryResult{FailureCode: fmt.Sprintf("HTTP_%d", resp.StatusCode), Retryable: true}
+	}
+	return DeliveryResult{}
 }

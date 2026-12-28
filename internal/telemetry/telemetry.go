@@ -52,10 +52,11 @@ type (
 		stops   []func(ctx) error
 	}
 	instruments struct {
-		backlogs sync.Map
-		c        map[string]metric.Int64Counter
-		h        map[string]metric.Float64Histogram
-		vals     [8]atomic.Int64
+		backlogs       sync.Map
+		policyBacklogs sync.Map
+		c              map[string]metric.Int64Counter
+		h              map[string]metric.Float64Histogram
+		vals           [8]atomic.Int64
 	}
 	reqOpt struct {
 		add []metric.AddOption
@@ -161,7 +162,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		h, e := m.Float64Histogram("agentcd."+n+".duration", metric.WithUnit("s"), metric.WithExplicitBucketBoundaries(.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800, 3600))
 		i.h[n], err = h, cmp.Or(err, e)
 	}
-	for spec := range strings.FieldsSeq("go.goroutines:{goroutine} go.heap.alloc:By controller.leader:1 controller.ready:1 notification.pending:{notification} events.webhook.pending:{event} events.webhook.dead:{event} events.webhook.oldest:s controller.queue.depth:{item}") {
+	for spec := range strings.FieldsSeq("go.goroutines:{goroutine} go.heap.alloc:By controller.leader:1 controller.ready:1 notification.pending:{notification} events.webhook.pending:{event} events.webhook.dead:{event} events.webhook.oldest:s events.policy.pending:{event} events.policy.dead:{event} events.policy.oldest:s controller.queue.depth:{item}") {
 		n, u, _ := strings.Cut(spec, ":")
 		g, e := m.Int64ObservableGauge("agentcd."+n, metric.WithUnit(u))
 		gs, obs, err = append(gs, g), append(obs, g), cmp.Or(err, e)
@@ -174,19 +175,24 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		qOpts[n] = metric.WithAttributeSet(attribute.NewSet(ks("queue", name)))
 	}
 	_, err = m.RegisterCallback(func(_ ctx, o metric.Observer) error {
-		p, f, age, now := int64(0), int64(0), int64(0), time.Now().Unix()
-		i.backlogs.Range(func(_, val any) bool {
-			x := val.([3]int64)
-			p, f, age = p+x[0], f+x[1], max(age, c.Pick(x[0] > 0 && x[2] > 0, now-x[2], int64(0)))
-			return true
-		})
+		sumBacklog := func(m *sync.Map) (p, f, age int64) {
+			now := time.Now().Unix()
+			m.Range(func(_, val any) bool {
+				x := val.([3]int64)
+				p, f, age = p+x[0], f+x[1], max(age, c.Pick(x[0] > 0 && x[2] > 0, now-x[2], int64(0)))
+				return true
+			})
+			return
+		}
+		p, f, age := sumBacklog(&i.backlogs)
+		pp, pf, page := sumBacklog(&i.policyBacklogs)
 		smp := [2]metrics.Sample{{Name: "/sched/goroutines:goroutines"}, {Name: "/memory/classes/heap/objects:bytes"}}
 		metrics.Read(smp[:])
-		for n, v := range [8]int64{int64(smp[0].Value.Uint64()), int64(smp[1].Value.Uint64()), i.vals[5].Load(), i.vals[6].Load(), i.vals[7].Load(), p, f, age} {
+		for n, v := range [11]int64{int64(smp[0].Value.Uint64()), int64(smp[1].Value.Uint64()), i.vals[5].Load(), i.vals[6].Load(), i.vals[7].Load(), p, f, age, pp, pf, page} {
 			o.ObserveInt64(gs[n], v)
 		}
 		for n := range qOpts {
-			o.ObserveInt64(gs[8], i.vals[n].Load(), qOpts[n])
+			o.ObserveInt64(gs[11], i.vals[n].Load(), qOpts[n])
 		}
 		return nil
 	}, obs...)
@@ -221,8 +227,15 @@ func (t *Signals) EventBacklog(id string, p, d int64, old time.Time) {
 		t.metrics.backlogs.Store(id, [3]int64{p, d, c.Pick(old.IsZero(), int64(0), old.Unix())})
 	}
 }
+func (t *Signals) PolicyEventBacklog(id string, p, d int64, old time.Time) {
+	if t.HasMetrics() && p|d == 0 {
+		t.metrics.policyBacklogs.Delete(id)
+	} else if t.HasMetrics() {
+		t.metrics.policyBacklogs.Store(id, [3]int64{p, d, c.Pick(old.IsZero(), int64(0), old.Unix())})
+	}
+}
 func (t *Signals) Leadership(_ ctx, active, ready bool) {
-	c.DoIf(t.HasMetrics() && !active, func() { t.metrics.backlogs.Clear() })
+	c.DoIf(t.HasMetrics() && !active, func() { t.metrics.backlogs.Clear() }, func() { t.metrics.policyBacklogs.Clear() })
 	t.set(5, c.Pick[int64](active, 1, 0))
 	t.set(6, c.Pick[int64](ready, 1, 0))
 }

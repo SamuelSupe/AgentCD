@@ -19,7 +19,7 @@ const (
 
 var (
 	Actions        = map[string]ActionFields{"deploy": {"name image replicas track", "port ports container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track", "port targetPort ports minReady drainSeconds localTrafficMode"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady ports localTrafficMode"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
-	EventTypes     = strings.Fields("artifact.registered release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.completed release.hook_completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
+	EventTypes     = strings.Fields("artifact.registered release.started release.traffic_changed release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.rollback_started release.completed release.hook_completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
 	actionResource = map[string]string{"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment", "config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute"}
 )
 
@@ -123,6 +123,8 @@ type Input struct {
 	Resolution      string    `json:"resolution,omitempty"`
 	Evidence        string    `json:"evidence,omitempty"`
 	Timeout         int       `json:"timeoutSeconds,omitempty"`
+	Policy          string    `json:"policy,omitempty"`
+	Destination     string    `json:"destination,omitempty"`
 }
 type Command struct {
 	Kind  string `json:"kind"`
@@ -253,41 +255,43 @@ type Baseline struct {
 	Digest   string   `json:"digest,omitempty"`
 }
 type Preview struct {
-	TemplateRisks []TemplateRisk `json:"optionalTemplateRisks,omitempty"`
-	RollbackScope string         `json:"rollbackScope"`
-	Release       *ReleaseRecord `json:"release,omitempty"`
-	Baselines     []Baseline     `json:"baselines,omitempty"`
-	Target        Target         `json:"target"`
-	Plan          Plan           `json:"plan"`
-	Allowed       bool           `json:"allowed"`
-	PreviewDigest string         `json:"previewDigest,omitempty"`
-	Impacts       []Impact       `json:"impacts"`
-	Findings      []Finding      `json:"findings"`
+	TemplateRisks []TemplateRisk        `json:"optionalTemplateRisks,omitempty"`
+	Notifications *NotificationCoverage `json:"notifications,omitempty"`
+	RollbackScope string                `json:"rollbackScope"`
+	Release       *ReleaseRecord        `json:"release,omitempty"`
+	Baselines     []Baseline            `json:"baselines,omitempty"`
+	Target        Target                `json:"target"`
+	Plan          Plan                  `json:"plan"`
+	Allowed       bool                  `json:"allowed"`
+	PreviewDigest string                `json:"previewDigest,omitempty"`
+	Impacts       []Impact              `json:"impacts"`
+	Findings      []Finding             `json:"findings"`
 }
 type Application struct {
-	Approval       ApprovalPolicy  `json:"approval,omitzero"`
-	ArtifactPolicy ArtifactPolicy  `json:"artifactPolicy,omitzero"`
-	Retention      Retention       `json:"retention,omitzero"`
-	Patrol         PatrolPolicy    `json:"patrol,omitzero"`
-	Hooks          *ReleaseHooks   `json:"hooks,omitempty"`
-	ServicePort    int             `json:"servicePort,omitempty"`
-	Target         Target          `json:"target"`
-	Strategy       string          `json:"strategy"`
-	Slots          []Slot          `json:"slots"`
-	Service        string          `json:"service,omitempty"`
-	Services       []ServiceSpec   `json:"services,omitempty"`
-	PreviewService string          `json:"previewService"`
-	Container      string          `json:"container"`
-	Port           int             `json:"port,omitempty"`
-	Ports          []PortSpec      `json:"ports,omitempty"`
-	Secret         string          `json:"secret,omitempty"`
-	Route          *GatewayRoute   `json:"route,omitempty"`
-	Percentages    []int           `json:"percentages,omitempty"`
-	MinReady       int             `json:"minReady"`
-	DrainSeconds   int             `json:"drainSeconds"`
-	ArtifactSource *ArtifactSource `json:"artifactSource,omitempty"`
-	Versions       []Artifact      `json:"versions"`
-	Risk           RiskPolicy      `json:"risk"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Approval       ApprovalPolicy    `json:"approval,omitzero"`
+	ArtifactPolicy ArtifactPolicy    `json:"artifactPolicy,omitzero"`
+	Retention      Retention         `json:"retention,omitzero"`
+	Patrol         PatrolPolicy      `json:"patrol,omitzero"`
+	Hooks          *ReleaseHooks     `json:"hooks,omitempty"`
+	ServicePort    int               `json:"servicePort,omitempty"`
+	Target         Target            `json:"target"`
+	Strategy       string            `json:"strategy"`
+	Slots          []Slot            `json:"slots"`
+	Service        string            `json:"service,omitempty"`
+	Services       []ServiceSpec     `json:"services,omitempty"`
+	PreviewService string            `json:"previewService"`
+	Container      string            `json:"container"`
+	Port           int               `json:"port,omitempty"`
+	Ports          []PortSpec        `json:"ports,omitempty"`
+	Secret         string            `json:"secret,omitempty"`
+	Route          *GatewayRoute     `json:"route,omitempty"`
+	Percentages    []int             `json:"percentages,omitempty"`
+	MinReady       int               `json:"minReady"`
+	DrainSeconds   int               `json:"drainSeconds"`
+	ArtifactSource *ArtifactSource   `json:"artifactSource,omitempty"`
+	Versions       []Artifact        `json:"versions"`
+	Risk           RiskPolicy        `json:"risk"`
 }
 type ReleaseHooks struct {
 	PreDeploy    *HookSpec `json:"preDeploy,omitempty"`
@@ -384,11 +388,12 @@ type AdoptionCandidate struct {
 	MatchingVersions []string `json:"matchingVersions"`
 }
 type AdoptPlan struct {
-	Target        Target     `json:"target"`
-	Stable        VersionRef `json:"stable"`
-	AppDigest     string     `json:"appDigest"`
-	PreviewDigest string     `json:"previewDigest,omitempty"`
-	Allowed       bool       `json:"allowed"`
+	Notifications *NotificationCoverage `json:"notifications,omitempty"`
+	Target        Target                `json:"target"`
+	Stable        VersionRef            `json:"stable"`
+	AppDigest     string                `json:"appDigest"`
+	PreviewDigest string                `json:"previewDigest,omitempty"`
+	Allowed       bool                  `json:"allowed"`
 }
 type OriginalBackend struct {
 	DeploymentUID  string `json:"deploymentUid"`
@@ -877,22 +882,90 @@ type PendingWork struct {
 	Code           string     `json:"code,omitempty"`
 	Digest         string     `json:"digest,omitempty"`
 }
+type EventSummary struct {
+	Kind                 string `json:"kind,omitempty"`
+	Action               string `json:"action,omitempty"`
+	Resource             string `json:"resource,omitempty"`
+	Image                string `json:"image,omitempty"`
+	Template             string `json:"template,omitempty"`
+	ExitCode             *int   `json:"exitCode,omitempty"`
+	TrafficPercent       *int   `json:"trafficPercent,omitempty"`
+	ResourceVerification string `json:"resourceVerification,omitempty"`
+	BusinessVerdict      string `json:"businessVerdict,omitempty"`
+	Verified             *bool  `json:"verified,omitempty"`
+	Automatic            bool   `json:"automatic,omitempty"`
+	SourceRunID          string `json:"sourceRunId,omitempty"`
+	HookStage            string `json:"hookStage,omitempty"`
+	HookOutcome          string `json:"hookOutcome,omitempty"`
+}
 type DeliveryEvent struct {
-	ExternalTaskID string     `json:"externalTaskId,omitempty"`
-	OperationID    string     `json:"operationId,omitempty"`
-	ID             string     `json:"id"`
-	Sequence       int64      `json:"sequence"`
-	Type           string     `json:"type"`
-	At             time.Time  `json:"at"`
-	RunID          string     `json:"runId,omitempty"`
-	Version        string     `json:"version,omitempty"`
-	Digest         string     `json:"digest,omitempty"`
-	StepID         string     `json:"stepId,omitempty"`
-	Iteration      int        `json:"iteration,omitempty"`
-	Deadline       *time.Time `json:"deadline,omitempty"`
-	Status         string     `json:"status,omitempty"`
-	Code           string     `json:"code,omitempty"`
-	Hook           string     `json:"hook,omitempty"`
+	ExternalTaskID string        `json:"externalTaskId,omitempty"`
+	OperationID    string        `json:"operationId,omitempty"`
+	ID             string        `json:"id"`
+	Sequence       int64         `json:"sequence"`
+	Type           string        `json:"type"`
+	At             time.Time     `json:"at"`
+	RunID          string        `json:"runId,omitempty"`
+	Version        string        `json:"version,omitempty"`
+	Digest         string        `json:"digest,omitempty"`
+	StepID         string        `json:"stepId,omitempty"`
+	Iteration      int           `json:"iteration,omitempty"`
+	Deadline       *time.Time    `json:"deadline,omitempty"`
+	Status         string        `json:"status,omitempty"`
+	Code           string        `json:"code,omitempty"`
+	Hook           string        `json:"hook,omitempty"`
+	Routes         []string      `json:"routes,omitempty"`
+	Summary        *EventSummary `json:"summary,omitempty"`
+}
+type PolicyDeliveryPin struct {
+	Key     string `json:"key"`
+	Ack     int64  `json:"ack"`
+	Pending int64  `json:"pending"`
+}
+type NotificationTargets struct {
+	Namespaces  []string          `json:"namespaces"`
+	Apps        []string          `json:"apps,omitempty"`
+	ExcludeApps []string          `json:"excludeApps,omitempty"`
+	MatchLabels map[string]string `json:"matchLabels,omitempty"`
+	Kinds       []string          `json:"kinds,omitempty"`
+}
+type NotificationDestination struct {
+	Name              string   `json:"name"`
+	Type              string   `json:"type"`
+	SecretRef         string   `json:"secretRef"`
+	Template          string   `json:"template,omitempty"`
+	EventTypes        []string `json:"eventTypes,omitempty"`
+	TitlePrefix       string   `json:"titlePrefix,omitempty"`
+	MaxAttempts       int      `json:"maxAttempts,omitempty"`
+	MaxPendingSeconds int      `json:"maxPendingSeconds,omitempty"`
+	TimeoutSeconds    int      `json:"timeoutSeconds,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+}
+type NotificationPolicy struct {
+	Enabled      *bool                     `json:"enabled,omitempty"`
+	Targets      NotificationTargets       `json:"targets"`
+	EventTypes   []string                  `json:"eventTypes,omitempty"`
+	Destinations []NotificationDestination `json:"destinations"`
+}
+type NotificationDeliverySpec struct {
+	Target      Target `json:"target"`
+	Policy      string `json:"policy"`
+	Destination string `json:"destination"`
+}
+type NotificationDeliveryStatus struct {
+	Route         string       `json:"route,omitempty"`
+	Provider      string       `json:"provider,omitempty"`
+	Standard      WebhookState `json:"standard,omitzero"`
+	Incidents     WebhookState `json:"incidents,omitzero"`
+	DroppedEvents int64        `json:"droppedEvents,omitempty"`
+	UpdatedAt     time.Time    `json:"updatedAt,omitzero"`
+}
+type NotificationCoverage struct {
+	Covered             bool     `json:"covered"`
+	MatchedPolicies     []string `json:"matchedPolicies,omitempty"`
+	MatchedDestinations int      `json:"matchedDestinations"`
+	LegacyWebhook       bool     `json:"legacyWebhook"`
+	UncoveredEvents     []string `json:"uncoveredEvents,omitempty"`
 }
 type Subscription struct {
 	Subject string   `json:"subject"`
@@ -911,14 +984,15 @@ type EventPage struct {
 	End  string `json:"end"`
 }
 type EventLog struct {
-	Webhook       WebhookState    `json:"webhook,omitzero"`
-	FloorID       string          `json:"floorId,omitempty"`
-	Sequence      int64           `json:"sequence,omitempty"`
-	Floor         int64           `json:"floor,omitempty"`
-	Pages         []EventPage     `json:"pages,omitempty"`
-	Tail          []DeliveryEvent `json:"tail,omitempty"`
-	Subscriptions []Subscription  `json:"subscriptions,omitempty"`
-	Incidents     WebhookState    `json:"incidents,omitzero"`
+	Webhook       WebhookState        `json:"webhook,omitzero"`
+	FloorID       string              `json:"floorId,omitempty"`
+	Sequence      int64               `json:"sequence,omitempty"`
+	Floor         int64               `json:"floor,omitempty"`
+	Pages         []EventPage         `json:"pages,omitempty"`
+	Tail          []DeliveryEvent     `json:"tail,omitempty"`
+	Subscriptions []Subscription      `json:"subscriptions,omitempty"`
+	Incidents     WebhookState        `json:"incidents,omitzero"`
+	PolicyPins    []PolicyDeliveryPin `json:"policyPins,omitempty"`
 }
 type Difference struct {
 	HealthOnly  bool     `json:"healthOnly,omitempty"`
@@ -1148,7 +1222,10 @@ func Digest(v any) string                           { return fmt.Sprintf("%x", s
 func Size(v any) int                                { return len(rawJSON(v)) }
 func RequestName(subject, id string) string         { return "req-" + Hash(subject + "\x00" + id)[:40] }
 func RevisionName(r string, n int, d string) string { return fmt.Sprintf("%s-r%d-%s", r, n, d[:12]) }
-func (r *Run) Finished() bool                       { return r.EndedAt != nil }
+func NotificationDeliveryName(t Target, policy, destination string) string {
+	return "ndel-" + Hash(t.String() + "\x00" + policy + "/" + destination)[:32]
+}
+func (r *Run) Finished() bool { return r.EndedAt != nil }
 func (r *Run) Find(id string) *Attempt {
 	if i := slices.IndexFunc(r.Steps, func(a Attempt) bool { return a.ID == id }); i >= 0 {
 		return &r.Steps[i]

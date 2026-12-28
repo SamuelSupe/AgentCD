@@ -1679,14 +1679,49 @@ func TestHookMultiServiceSynergyParityAndCRDSecurity(t *testing.T) {
 		t.Fatal("snapshotProjEntry must bail out when Release.Hooks != nil")
 	}
 
-	// 4. Verify deploy/rbac.yaml has ZERO pods/log or secrets permissions!
+	// 4. Verify deploy/rbac.yaml has ZERO pods/log anywhere, ZERO secrets in workload roles
+	// or default agentcd-state, and any opt-in notification-secrets Role is strictly get-only
+	// in namespace agentcd with NO default RoleBinding!
 	rbacBytes, err := os.ReadFile("../../deploy/rbac.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rbacStr := string(rbacBytes)
-	if strings.Contains(rbacStr, "pods/log") || strings.Contains(rbacStr, "secrets") {
-		t.Fatal("INV-HOOK-ZERO-SECRET-LEAK violated: deploy/rbac.yaml must never grant pods/log or secrets")
+	if strings.Contains(string(rbacBytes), "pods/log") {
+		t.Fatal("INV-HOOK-ZERO-SECRET-LEAK violated: deploy/rbac.yaml must never grant pods/log")
+	}
+	for _, doc := range strings.Split(string(rbacBytes), "\n---\n") {
+		if strings.TrimSpace(doc) == "" {
+			continue
+		}
+		var obj struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name      string `yaml:"name"`
+				Namespace string `yaml:"namespace"`
+			} `yaml:"metadata"`
+			Rules []struct {
+				Resources []string `yaml:"resources"`
+				Verbs     []string `yaml:"verbs"`
+			} `yaml:"rules"`
+			RoleRef struct {
+				Name string `yaml:"name"`
+			} `yaml:"roleRef"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatalf("invalid YAML in deploy/rbac.yaml: %v", err)
+		}
+		if obj.Kind == "RoleBinding" || obj.Kind == "ClusterRoleBinding" {
+			if obj.RoleRef.Name == "agentcd-notification-secrets" {
+				t.Fatal("agentcd-notification-secrets must remain opt-in and unbound in deploy/rbac.yaml")
+			}
+		}
+		for _, rule := range obj.Rules {
+			if slices.Contains(rule.Resources, "secrets") {
+				if obj.Kind != "Role" || obj.Metadata.Name != "agentcd-notification-secrets" || obj.Metadata.Namespace != "agentcd" || !slices.Equal(rule.Verbs, []string{"get"}) {
+					t.Fatalf("INV-HOOK-ZERO-SECRET-LEAK violated: unexpected secrets grant in %s/%s (ns=%s, verbs=%v)", obj.Kind, obj.Metadata.Name, obj.Metadata.Namespace, rule.Verbs)
+				}
+			}
+		}
 	}
 
 	// 5. Verify deploy/crds.yaml parses cleanly as valid YAML documents with hooks & secretRefs!
