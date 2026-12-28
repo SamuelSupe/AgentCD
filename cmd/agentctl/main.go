@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"slices"
+	"reflect"
 	"strings"
 	"syscall"
 
@@ -61,24 +60,27 @@ Use -f FILE (or - for stdin) for JSON. Use --request-id ID to safely replay writ
 Set AGENTCD_SERVER, AGENTCD_TOKEN_FILE, AGENTCD_CA and optionally AGENTCD_STATE_DIR.
 `
 
+func writeOut(s string) error {
+	_, err := os.Stdout.WriteString(s)
+	return err
+}
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, string(client.ErrorBody(err)))
+		_, _ = os.Stderr.WriteString(string(client.ErrorBody(err)) + "\n")
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, argv []string) error {
-	if len(argv) == 0 || slices.Contains([]string{"help", "--help", "-h"}, argv[0]) {
-		fmt.Print(helpText)
-		return nil
+func run(ctx context.Context, argv []string) (err error) {
+	defer contract.Catch(&err)
+	if len(argv) == 0 || strings.Contains(" help --help -h ", " "+argv[0]+" ") {
+		return writeOut(helpText)
 	}
 	enc := json.NewEncoder(os.Stdout)
 	switch argv[0] {
 	case "version", "--version":
-		fmt.Println(version)
-		return nil
+		return writeOut(version + "\n")
 	case "openapi":
 		return enc.Encode(contract.OpenAPI(version))
 	case "schema":
@@ -88,71 +90,38 @@ func run(ctx context.Context, argv []string) error {
 				tools = append(tools, map[string]any{"name": op.Name, "role": contract.ToolRole(op.Name), "method": op.Method, "path": op.Path, "description": op.Description, "inputSchema": op.Schema(), "outputSchema": op.OutputSchema()})
 			}
 		}
-		if len(tools) == 0 {
-			return v.Err(400, "UNKNOWN_OPERATION", "unknown tool")
-		}
+		contract.Ensure(len(tools) > 0, v.Err(400, "UNKNOWN_OPERATION", "unknown tool"))
 		return enc.Encode(tools)
 	case "skill":
 		a := argv[1:]
 		if len(a) == 1 && a[0] == "list" {
 			return enc.Encode(skills.List())
 		}
-		if len(a) == 0 || a[0] != "get" || len(a) > 2 {
-			return v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]")
-		}
-		doc, err := skills.Get(append(a, "cli")[1])
-		if err == nil {
-			_, err = fmt.Fprint(os.Stdout, doc.Markdown)
-		}
-		return err
+		contract.Ensure(len(a) > 0 && a[0] == "get" && len(a) <= 2, v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]"))
+		return writeOut(contract.Must(skills.Get(append(a, "cli")[1])).Markdown)
 	case "mcp":
-		cfg, c, err := client.Env(), new(client.Client), error(nil)
-		if cfg.Server != "" || cfg.TokenFile != "" {
-			c, err = client.New(cfg)
-		}
-		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+		cfg, c, fs := client.Env(), new(client.Client), flag.NewFlagSet("mcp", flag.ContinueOnError)
 		roles := fs.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "")
-		if err == nil {
-			if err = fs.Parse(argv[1:]); err == nil && fs.NArg() != 0 {
-				err = v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]")
-			}
+		contract.Check(fs.Parse(argv[1:]))
+		contract.Ensure(fs.NArg() == 0, v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]"))
+		if cfg.Server != "" || cfg.TokenFile != "" {
+			c = contract.Must(client.New(cfg))
 		}
-		if err != nil {
-			return err
-		}
-		srv, err := c.MCP(version, *roles)
-		if err != nil {
-			return err
-		}
-		return srv.Run(ctx, &mcp.StdioTransport{})
+		return contract.Must(c.MCP(version, *roles)).Run(ctx, &mcp.StdioTransport{})
 	}
-	if len(argv) < 2 {
-		return v.Err(400, "UNKNOWN_OPERATION", "expected a resource and command")
-	}
+	contract.Ensure(len(argv) >= 2, v.Err(400, "UNKNOWN_OPERATION", "expected a resource and command"))
 	op, ok := contract.Lookup(argv[0] + " " + argv[1])
-	if !ok {
-		return v.Err(400, "UNKNOWN_OPERATION", "see agentctl help")
-	}
+	contract.Ensure(ok, v.Err(400, "UNKNOWN_OPERATION", "see agentctl help"))
 	cfg := client.Env()
-	args, err := parseArgs(op, argv[2:], &cfg)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Print(helpText)
-		return nil
+	args, perr := parseArgs(op, argv[2:], &cfg)
+	if errors.Is(perr, flag.ErrHelp) {
+		return writeOut(helpText)
 	}
-	var c *client.Client
-	var data json.RawMessage
-	if err == nil {
-		c, err = client.New(cfg)
-	}
-	if err == nil {
-		data, err = c.Call(ctx, op, args)
-	}
-	if err == nil {
-		_, err = fmt.Fprintln(os.Stdout, string(data))
-	}
-	return err
+	contract.Check(perr)
+	return writeOut(string(contract.Must(contract.Must(client.New(cfg)).Call(ctx, op, args))) + "\n")
 }
 func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args contract.Args, err error) {
+	defer contract.Catch(&err)
 	pos := ""
 	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
 		pos, argv = argv[0], argv[1:]
@@ -160,116 +129,67 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	fs := flag.NewFlagSet(op.Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	file := fs.String("f", "", "")
-	fields := map[string]*string{
-		"request-id": &args.RequestID, "external-task-id": &args.ExternalTaskID, "operation-id": &args.OperationID, "until": &args.Until, "view": &args.View, "lane": &args.Lane,
-		"mode": &args.Mode, "source-run-id": &args.SourceRunID, "namespace": &args.Namespace, "app": &args.App, "reconcile-digest": &args.ReconcileDigest,
-		"approval-digest": &args.ApprovalDigest, "release-version": &args.ReleaseVersion, "category": &args.Category, "subscription": &args.Subscription, "cursor": &args.Cursor, "after": &args.After,
-	}
-	if op.Name == "artifact_register" {
-		fields["image"] = &args.Image
-	}
-	if op.Name == "app_repair" || op.Name == "app_adopt" {
-		fields["preview-digest"], fields["reason"] = &args.PreviewDigest, &args.Reason
-	}
-	for name := range fields {
-		fs.String(name, "", "")
-	}
-	for k := range strings.FieldsSeq("event-types wait-seconds limit revision") {
+	extra := map[string]string{"artifact_register": " image", "app_repair": " preview-digest reason", "app_adopt": " preview-digest reason"}[op.Name]
+	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision" + extra) {
 		fs.String(k, "", "")
 	}
-	fs.StringVar(&cfg.Server, "server", cfg.Server, "")
-	fs.StringVar(&cfg.CAFile, "ca", cfg.CAFile, "")
-	fs.StringVar(&cfg.TokenFile, "token-file", cfg.TokenFile, "")
-	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "")
 	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "")
-	if err = fs.Parse(argv); err != nil {
-		return args, err
-	}
-	if fs.NArg() != 0 {
-		return args, v.Err(400, "INVALID_ARGUMENT", "unexpected positional argument")
-	}
+	contract.Check(fs.Parse(argv))
+	contract.Ensure(fs.NArg() == 0, v.Err(400, "INVALID_ARGUMENT", "unexpected positional argument"))
 	if *file != "" {
 		in := io.Reader(os.Stdin)
 		if *file != "-" {
-			f, e := os.Open(*file)
-			if e != nil {
-				return args, e
-			}
+			f := contract.Must(os.Open(*file))
 			defer f.Close()
 			in = f
 		}
-		if data, e := io.ReadAll(io.LimitReader(in, v.MaxCommand+1025)); e != nil {
-			return args, e
-		} else if len(data) > v.MaxCommand+1024 {
-			return args, v.Err(413, "COMMAND_TOO_LARGE", "input exceeds size limit")
-		} else if err = op.Decode(data, &args); err != nil {
-			return args, err
-		}
+		data := contract.Must(io.ReadAll(io.LimitReader(in, v.MaxCommand+1025)))
+		contract.Ensure(len(data) <= v.MaxCommand+1024, v.Err(413, "COMMAND_TOO_LARGE", "input exceeds size limit"))
+		contract.Check(op.Decode(data, &args))
 	}
 	assign := func(dst *string, s string) {
-		if err == nil && s != "" {
-			if *dst != "" && *dst != s {
-				err = v.Err(400, "INVALID_ARGUMENT", "conflicting argument values")
-			} else {
-				*dst = s
+		if s != "" {
+			contract.Ensure(*dst == "" || *dst == s, v.Err(400, "INVALID_ARGUMENT", "conflicting argument values"))
+			*dst = s
+		}
+	}
+	switch {
+	case pos == "":
+	case op.Name == "request_get":
+		assign(&args.RequestID, pos)
+	case op.Name == "agent_inbox" || strings.Contains(op.Path, "{namespace}") || contract.NestedTarget(op):
+		ns, app, ok := strings.Cut(pos, "/")
+		contract.Ensure(ok && ns != "" && app != "" && !strings.Contains(app, "/"), v.Err(400, "INVALID_ARGUMENT", "use namespace/app"))
+		assign(&args.Namespace, ns)
+		assign(&args.App, app)
+	default:
+		assign(&args.RunID, pos)
+	}
+	rv, cfgFlags := reflect.ValueOf(&args).Elem(), map[string]*string{"server": &cfg.Server, "ca": &cfg.CAFile, "token-file": &cfg.TokenFile, "state-dir": &cfg.StateDir}
+	fs.Visit(func(f *flag.Flag) {
+		val, name := f.Value.String(), f.Name
+		switch fld := rv.FieldByNameFunc(func(s string) bool { return strings.EqualFold(s, strings.ReplaceAll(name, "-", "")) }); {
+		case cfgFlags[name] != nil:
+			*cfgFlags[name] = val
+		case name == "f" || name == "timeout":
+		case fld.Kind() == reflect.Slice:
+			if val != "" {
+				contract.Ensure(len(args.EventTypes) == 0 || val == strings.Join(args.EventTypes, ","), v.Err(400, "INVALID_ARGUMENT", "conflicting event types"))
+				args.EventTypes = strings.Split(val, ",")
 			}
+		case fld.Kind() == reflect.Int:
+			n := contract.Must(contract.Number(map[string]string{"wait-seconds": "waitSeconds", "limit": "limit", "revision": "revision"}[name], val))
+			contract.Ensure(fld.Int() == 0 || int(fld.Int()) == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+			fld.SetInt(int64(n))
+		default:
+			contract.Ensure(name != "request-id" || val != "", v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID"))
+			assign(fld.Addr().Interface().(*string), val)
 		}
-	}
-	if pos != "" {
-		if op.Name == "request_get" {
-			assign(&args.RequestID, pos)
-		} else if op.Name == "agent_inbox" || strings.Contains(op.Path, "{namespace}") || contract.NestedTarget(op) {
-			if ns, app, ok := strings.Cut(pos, "/"); !ok || ns == "" || app == "" || strings.Contains(app, "/") {
-				return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
-			} else {
-				assign(&args.Namespace, ns)
-				assign(&args.App, app)
-			}
-		} else {
-			assign(&args.RunID, pos)
-		}
-	}
-	given := map[string]string{}
-	fs.Visit(func(f *flag.Flag) { given[f.Name] = f.Value.String() })
-	for name, dst := range fields {
-		assign(dst, given[name])
-	}
-	if err != nil {
-		return args, err
-	}
-	if ev := given["event-types"]; ev != "" {
-		if list := strings.Split(ev, ","); len(args.EventTypes) != 0 && !slices.Equal(list, args.EventTypes) {
-			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting event types")
-		} else {
-			args.EventTypes = list
-		}
-	}
+	})
 	if contract.NestedTarget(op) && (args.Namespace != "" || args.App != "") {
 		t := v.Target{Namespace: args.Namespace, App: args.App}
-		if args.Namespace == "" || args.App == "" {
-			return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
-		}
-		if args.Target != nil && *args.Target != t {
-			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting target values")
-		}
+		contract.Ensure(args.Namespace != "" && args.App != "" && (args.Target == nil || *args.Target == t), v.Err(400, "INVALID_ARGUMENT", "invalid or conflicting target"))
 		args.Target, args.Namespace, args.App = &t, "", ""
-	}
-	if id, set := given["request-id"]; set && id == "" {
-		return args, v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID")
-	}
-	for _, n := range [...]struct {
-		fl, key string
-		dst     *int
-	}{{"wait-seconds", "waitSeconds", &args.WaitSeconds}, {"limit", "limit", &args.Limit}, {"revision", "revision", &args.Revision}} {
-		if raw, ok := given[n.fl]; ok {
-			if val, e := contract.Number(n.key, raw); e != nil {
-				return args, e
-			} else if *n.dst != 0 && val != *n.dst {
-				return args, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", n.key)
-			} else {
-				*n.dst = val
-			}
-		}
 	}
 	return args, nil
 }

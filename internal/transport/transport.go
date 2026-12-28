@@ -4,6 +4,7 @@ package transport
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -44,7 +45,6 @@ type (
 		Auth    Authenticate
 		Cluster string
 	}
-	endpoint func(*http.Request, string) (any, error)
 )
 
 func TokenReview(client authtyped.AuthenticationV1Interface, audience string) Authenticate {
@@ -65,67 +65,51 @@ func PeerTransport(leaf *x509.Certificate, name string) (*http.Transport, error)
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
-	return &http.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: roots, VerifyConnection: func(s tls.ConnectionState) error {
-			if !bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw) {
-				return errors.New("peer serving certificate mismatch")
-			}
-			return nil
-		}},
-		DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second,
-		IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 16, ResponseHeaderTimeout: 55 * time.Second,
-	}, nil
+	return &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: roots, VerifyConnection: func(s tls.ConnectionState) error {
+		return map[bool]error{false: errors.New("peer serving certificate mismatch")}[bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw)]
+	}}, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 16, ResponseHeaderTimeout: 55 * time.Second}, nil
 }
 func bearerToken(r *http.Request) (string, bool) {
 	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	return tok, ok && strings.EqualFold(scheme, "Bearer") && tok != "" && len(tok) <= 16384
 }
 func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTripper, port string) http.Handler {
-	local, hop := s.Handler(), "X-Agentcd-Relayed"
-	var peer struct {
-		sync.Mutex
-		host string
-		exp  time.Time
-	}
-	clearPeer := func() { peer.Lock(); peer.host, peer.exp = "", time.Time{}; peer.Unlock() }
-	unavail := func(w http.ResponseWriter, r *http.Request) {
+	local, hop, cachedHost, cachedExp := s.Handler(), "X-Agentcd-Relayed", "", time.Time{}
+	var mu sync.Mutex
+	unavail := func(w http.ResponseWriter, r *http.Request, reset bool) {
+		if reset {
+			mu.Lock()
+			cachedHost, cachedExp = "", time.Time{}
+			mu.Unlock()
+		}
 		w.Header().Set("Retry-After", "2")
 		failure(w, r, v.Err(503, "RECOVERING", "leader unavailable, retry with the original request ID"))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		active := term.Active()
-		switch {
-		case r.URL.Path == "/healthz" || active && r.URL.Path != "/leaderz":
+		active, path := term.Active(), r.URL.Path
+		if path == "/healthz" || active && path != "/leaderz" {
 			local.ServeHTTP(w, r)
 			return
-		case r.URL.Path == "/leaderz":
-			if !active || !s.Engine.Ready.Load() {
-				unavail(w, r)
-			} else {
-				send(w, 200, map[string]bool{"leader": true})
-			}
+		} else if path == "/leaderz" && active && s.Engine.Ready.Load() {
+			send(w, 200, map[string]bool{"leader": true})
 			return
-		case r.URL.Path != "/readyz": // SEC-04: reject unauthenticated traffic before Lease Peer lookup
-			if _, ok := bearerToken(r); !ok {
-				failure(w, r, v.Err(401, "UNAUTHENTICATED", "provide an AgentCD audience bearer token"))
-				return
-			}
+		} else if _, ok := bearerToken(r); path != "/leaderz" && path != "/readyz" && !ok { // SEC-04: reject unauthenticated traffic before Lease Peer lookup
+			failure(w, r, v.Err(401, "UNAUTHENTICATED", "provide an AgentCD audience bearer token"))
+			return
 		}
 		host := ""
-		if standby.Err() == nil && peers != nil && len(r.Header.Values(hop)) == 0 {
-			peer.Lock()
-			if host = peer.host; host == "" || !time.Now().Before(peer.exp) {
-				peer.Unlock()
+		if path != "/leaderz" && standby.Err() == nil && peers != nil && len(r.Header.Values(hop)) == 0 {
+			mu.Lock()
+			if host = cachedHost; host == "" || !time.Now().Before(cachedExp) {
+				mu.Unlock()
 				host = term.Peer(r.Context())
-				peer.Lock()
-				if peer.host = host; host != "" {
-					peer.exp = time.Now().Add(peerCacheTTL)
-				}
+				mu.Lock()
+				cachedHost, cachedExp = host, time.Now().Add(peerCacheTTL)
 			}
-			peer.Unlock()
+			mu.Unlock()
 		}
 		if host == "" {
-			unavail(w, r)
+			unavail(w, r, false)
 			return
 		}
 		dest := &url.URL{Scheme: "https", Host: net.JoinHostPort(host, port)}
@@ -133,33 +117,26 @@ func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTr
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 			defer cancel()
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, dest.String()+"/leaderz", nil)
-			resp, err := peers.RoundTrip(req)
-			ok := err == nil && resp.StatusCode == 200
-			if err == nil {
+			if resp, err := peers.RoundTrip(req); err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
+				if resp.StatusCode == 200 {
+					send(w, 200, map[string]bool{"ready": true})
+					return
+				}
 			}
-			if !ok {
-				clearPeer()
-				unavail(w, r)
-			} else {
-				send(w, 200, map[string]bool{"ready": true})
-			}
+			unavail(w, r, true)
 			return
 		}
 		relay, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer context.AfterFunc(standby, cancel)()
-		(&httputil.ReverseProxy{
-			Transport:    peers,
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) { clearPeer(); unavail(w, r) },
-			Rewrite: func(p *httputil.ProxyRequest) {
-				p.SetURL(dest)
-				p.Out = p.Out.WithContext(relay)
-				p.Out.URL.RawQuery = p.In.URL.RawQuery
-				p.Out.Header.Set(hop, "1")
-			},
-		}).ServeHTTP(w, r)
+		(&httputil.ReverseProxy{Transport: peers, ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) { unavail(w, r, true) }, Rewrite: func(p *httputil.ProxyRequest) {
+			p.SetURL(dest)
+			p.Out = p.Out.WithContext(relay)
+			p.Out.URL.RawQuery = p.In.URL.RawQuery
+			p.Out.Header.Set(hop, "1")
+		}}).ServeHTTP(w, r)
 	})
 }
 func (s *Server) Handler() http.Handler {
@@ -171,11 +148,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	for _, op := range contract.Operations {
 		if op.Method != "LOCAL" {
-			pattern, fn := op.Method+" "+op.Path, s.read(op)
-			if op.Kind != "" {
-				fn = s.command(op)
-			}
-			mux.HandleFunc(pattern, s.Engine.Telemetry.Handler(pattern, s.authenticated(fn)))
+			mux.HandleFunc(op.Method+" "+op.Path, s.Engine.Telemetry.Handler(op.Method+" "+op.Path, s.handle(op)))
 		}
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -183,73 +156,56 @@ func (s *Server) Handler() http.Handler {
 	})
 	return mux
 }
-func (s *Server) authenticated(fn endpoint) http.HandlerFunc {
+func (s *Server) handle(op contract.Operation) http.HandlerFunc {
+	allowed := op.QueryFields()
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.Engine.Ready.Load() {
-			failure(w, r, v.Err(503, "RECOVERING", "service is recovering"))
-			return
-		}
-		tok, ok := bearerToken(r)
-		if !ok {
-			failure(w, r, v.Err(401, "UNAUTHENTICATED", "provide an AgentCD audience bearer token"))
-			return
-		}
-		who, err := s.Auth(r.Context(), tok)
-		var value any
-		if err == nil {
-			r.Body = http.MaxBytesReader(w, r.Body, v.MaxCommand)
-			value, err = fn(r, who)
-		}
+		val, err := s.dispatch(op, allowed, w, r)
 		if err != nil {
 			failure(w, r, err)
 			return
 		}
 		status := http.StatusOK
-		if reply, ok := value.(v.Response); ok {
-			value = s.Engine.CompactReceipt(reply)
+		if reply, ok := val.(v.Response); ok {
+			val = s.Engine.CompactReceipt(reply)
 			if r.Method != http.MethodGet {
 				status = map[bool]int{false: http.StatusAccepted, true: http.StatusOK}[reply.Replayed]
 				w.Header().Set("Location", "/v1/requests/"+reply.RequestID)
 			}
 		}
-		send(w, status, value)
+		send(w, status, val)
 	}
 }
-func (s *Server) command(op contract.Operation) endpoint {
-	return func(r *http.Request, who string) (any, error) {
-		var args contract.Args
-		b, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand)
-		}
-		if err = op.Decode(b, &args); err != nil {
-			return nil, err
-		}
-		if id := r.PathValue("runId"); id != "" {
-			if args.RunID != "" && args.RunID != id {
-				return nil, v.Err(400, "RUN_MISMATCH", "body and path run IDs differ")
-			}
-			args.RunID = id
-		}
-		if args.RequestID != "" {
-			return nil, v.Err(400, "INVALID_ARGUMENT", "use Idempotency-Key for requestId")
-		}
-		if err = op.Validate(args); err != nil {
-			return nil, err
-		}
-		keys := r.Header.Values("Idempotency-Key")
-		switch {
-		case op.Preview(args) && len(keys) != 0:
-			return nil, v.Err(400, "INVALID_ARGUMENT", "omit Idempotency-Key for read-only previews")
-		case op.Preview(args) && op.Kind == "adopt":
-			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
-		case op.Preview(args):
-			return s.Engine.Inspect(r.Context(), who, *args.Target)
-		case len(keys) != 1 || keys[0] == "":
-			return nil, v.Err(400, "REQUEST_ID_REQUIRED", "supply one Idempotency-Key")
-		}
-		return s.Engine.Submit(r.Context(), who, keys[0], op.Command(args))
+func (s *Server) dispatch(op contract.Operation, allowed []string, w http.ResponseWriter, r *http.Request) (_ any, err error) {
+	defer contract.Catch(&err)
+	contract.Ensure(s.Engine.Ready.Load(), v.Err(503, "RECOVERING", "service is recovering"))
+	tok, ok := bearerToken(r)
+	contract.Ensure(ok, v.Err(401, "UNAUTHENTICATED", "provide an AgentCD audience bearer token"))
+	who := contract.Must(s.Auth(r.Context(), tok))
+	r.Body = http.MaxBytesReader(w, r.Body, v.MaxCommand)
+	if op.Kind != "" {
+		return s.command(op, r, who)
 	}
+	return s.read(op, allowed, r, who)
+}
+func (s *Server) command(op contract.Operation, r *http.Request, who string) (any, error) {
+	b, rerr := io.ReadAll(r.Body)
+	contract.Ensure(rerr == nil, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand))
+	var args contract.Args
+	contract.Check(op.Decode(b, &args))
+	id, keys := r.PathValue("runId"), r.Header.Values("Idempotency-Key")
+	contract.Ensure(id == "" || args.RunID == "" || args.RunID == id, v.Err(400, "RUN_MISMATCH", "body and path run IDs differ"))
+	args.RunID = cmp.Or(id, args.RunID)
+	contract.Ensure(args.RequestID == "", v.Err(400, "INVALID_ARGUMENT", "use Idempotency-Key for requestId"))
+	contract.Check(op.Validate(args))
+	if op.Preview(args) {
+		contract.Ensure(len(keys) == 0, v.Err(400, "INVALID_ARGUMENT", "omit Idempotency-Key for read-only previews"))
+		if op.Kind == "adopt" {
+			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
+		}
+		return s.Engine.Inspect(r.Context(), who, *args.Target)
+	}
+	contract.Ensure(len(keys) == 1 && keys[0] != "", v.Err(400, "REQUEST_ID_REQUIRED", "supply one Idempotency-Key"))
+	return s.Engine.Submit(r.Context(), who, keys[0], op.Command(args))
 }
 func parseReadQuery(r *http.Request, allowed []string) (q url.Values, limit int, wait time.Duration, err error) {
 	if r.URL.RawQuery == "" {
@@ -267,102 +223,74 @@ func parseReadQuery(r *http.Request, allowed []string) (q url.Values, limit int,
 		limit, err = contract.Number("limit", q.Get("limit"))
 	}
 	if err == nil && q.Has("waitSeconds") {
-		var w int
-		if w, err = contract.Number("waitSeconds", q.Get("waitSeconds")); err == nil {
-			wait = time.Duration(w) * time.Second
-		}
+		w, e := contract.Number("waitSeconds", q.Get("waitSeconds"))
+		wait, err = time.Duration(w)*time.Second, e
 	}
 	return q, limit, wait, err
 }
-func (s *Server) read(op contract.Operation) endpoint {
-	allowed := op.QueryFields()
-	return func(r *http.Request, who string) (any, error) {
-		ctx, e, t, runID := r.Context(), s.Engine, v.Target{Namespace: r.PathValue("namespace"), App: r.PathValue("app")}, r.PathValue("runId")
-		switch op.Name {
-		case "run_revision":
-			if n, err := contract.Number("revision", r.PathValue("revision")); err != nil {
-				return nil, err
-			} else {
-				return e.Revision(ctx, who, runID, n)
-			}
-		case "target_get":
-			return e.Target(ctx, who, t)
+func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, who string) (any, error) {
+	q, limit, wait, qerr := parseReadQuery(r, allowed)
+	contract.Check(qerr)
+	ctx, e, t, runID, after, view := r.Context(), s.Engine, v.Target{Namespace: r.PathValue("namespace"), App: r.PathValue("app")}, r.PathValue("runId"), q.Get("after"), q.Get("view")
+	qt := map[bool]*v.Target{true: {Namespace: q.Get("namespace"), App: q.Get("app")}}[q.Has("namespace") || q.Has("app")]
+	switch op.Name {
+	case "run_revision":
+		return e.Revision(ctx, who, runID, contract.Must(contract.Number("revision", r.PathValue("revision"))))
+	case "target_get":
+		return e.Target(ctx, who, t)
+	case "run_list", "request_list":
+		if qt != nil {
+			contract.Check(workflow.Target(*qt))
 		}
-		q, limit, wait, err := parseReadQuery(r, allowed)
-		if err != nil {
-			return nil, err
+		return e.ListByTask(ctx, who, map[string]string{"run_list": store.Runs, "request_list": store.Requests}[op.Name], after, limit, qt, view, q.Get("externalTaskId"))
+	case "app_list":
+		return e.Applications(ctx, who, after, limit)
+	case "approval_get":
+		return e.Approval(ctx, who, t)
+	case "app_inspect":
+		return e.ApplicationView(ctx, who, t, view)
+	case "retention_status":
+		return e.RetentionStatus(ctx, who, t)
+	case "archive_list":
+		return e.Archives(ctx, who, t, q.Get("category"), after, limit)
+	case "rollback_readiness":
+		return e.RollbackReadiness(ctx, who, t, q.Get("releaseVersion"))
+	case "release_plan":
+		return e.ReleasePlan(ctx, who, t, q.Get("releaseVersion"))
+	case "webhook_status":
+		return e.WebhookStatus(ctx, who, t, after, limit, q.Get("lane"))
+	case "artifact_list":
+		return e.Artifacts(ctx, who, t, after, limit)
+	case "release_history":
+		return e.ReleaseHistory(ctx, who, t, after, limit)
+	case "request_get":
+		return e.Request(ctx, who, r.PathValue("requestId"))
+	case "run_context":
+		return e.WaitContext(ctx, who, runID, view, q.Get("cursor"), wait, q.Get("until"))
+	case "run_watch":
+		return e.Watch(ctx, who, runID, q.Get("cursor"), wait, q.Get("until"))
+	case "identity_get":
+		info := contract.Identity{Subject: who, Cluster: s.Cluster, RequestIDTag: e.RequestIDTag()}
+		if q.Has("view") {
+			contract.Ensure(view == "permissions", v.Err(400, "INVALID_ARGUMENT", "unknown identity view"))
+			info.Extensions = contract.EligibleTools(contract.Must(policy.DiscoveryGrants(ctx, e.Policy, who)))
 		}
-		after, view := q.Get("after"), q.Get("view")
-		var qt *v.Target
-		if q.Has("namespace") || q.Has("app") {
-			qt = &v.Target{Namespace: q.Get("namespace"), App: q.Get("app")}
+		return info, nil
+	case "agent_inbox":
+		sub, isEv := q.Get("subscription"), view == "events" || view == ""
+		switch {
+		case view == "actionable" && !q.Has("subscription"):
+			return e.Actionable(ctx, who, qt, after, limit, wait)
+		case isEv && qt != nil:
+			return e.TargetInbox(ctx, who, *qt, sub, after, limit, wait)
+		case isEv:
+			return e.Inbox(ctx, who, sub, after, limit, wait)
+		case view == "pending" && !q.Has("subscription") && !q.Has("waitSeconds"):
+			return e.Pending(ctx, who, qt, after, limit)
 		}
-		switch op.Name {
-		case "run_list", "request_list":
-			if qt != nil {
-				if err = workflow.Target(*qt); err != nil {
-					return nil, err
-				}
-			}
-			return e.ListByTask(ctx, who, map[string]string{"run_list": store.Runs, "request_list": store.Requests}[op.Name], after, limit, qt, view, q.Get("externalTaskId"))
-		case "app_list":
-			return e.Applications(ctx, who, after, limit)
-		case "approval_get":
-			return e.Approval(ctx, who, t)
-		case "app_inspect":
-			return e.ApplicationView(ctx, who, t, view)
-		case "retention_status":
-			return e.RetentionStatus(ctx, who, t)
-		case "archive_list":
-			return e.Archives(ctx, who, t, q.Get("category"), after, limit)
-		case "rollback_readiness":
-			return e.RollbackReadiness(ctx, who, t, q.Get("releaseVersion"))
-		case "release_plan":
-			return e.ReleasePlan(ctx, who, t, q.Get("releaseVersion"))
-		case "webhook_status":
-			return e.WebhookStatus(ctx, who, t, after, limit, q.Get("lane"))
-		case "artifact_list":
-			return e.Artifacts(ctx, who, t, after, limit)
-		case "release_history":
-			return e.ReleaseHistory(ctx, who, t, after, limit)
-		case "request_get":
-			return e.Request(ctx, who, r.PathValue("requestId"))
-		case "run_context":
-			return e.WaitContext(ctx, who, runID, view, q.Get("cursor"), wait, q.Get("until"))
-		case "run_watch":
-			return e.Watch(ctx, who, runID, q.Get("cursor"), wait, q.Get("until"))
-		case "identity_get":
-			info := contract.Identity{Subject: who, Cluster: s.Cluster, RequestIDTag: e.RequestIDTag()}
-			if !q.Has("view") {
-				return info, nil
-			}
-			if view != "permissions" {
-				return nil, v.Err(400, "INVALID_ARGUMENT", "unknown identity view")
-			}
-			grants, err := policy.DiscoveryGrants(ctx, e.Policy, who)
-			if err == nil {
-				info.Extensions = contract.EligibleTools(grants)
-			}
-			return info, err
-		case "agent_inbox":
-			sub := q.Get("subscription")
-			switch {
-			case view == "actionable" && !q.Has("subscription"):
-				return e.Actionable(ctx, who, qt, after, limit, wait)
-			case view == "actionable":
-				return nil, v.Err(400, "INVALID_ARGUMENT", "actionable work does not use a subscription")
-			case view == "events" || view == "":
-				if qt != nil {
-					return e.TargetInbox(ctx, who, *qt, sub, after, limit, wait)
-				}
-				return e.Inbox(ctx, who, sub, after, limit, wait)
-			case view == "pending" && !q.Has("subscription") && !q.Has("waitSeconds"):
-				return e.Pending(ctx, who, qt, after, limit)
-			}
-			return nil, v.Err(400, "INVALID_ARGUMENT", "choose events, actionable, or pending without subscription or wait")
-		}
-		return nil, v.Err(404, "NOT_FOUND", "unknown endpoint")
+		return nil, v.Err(400, "INVALID_ARGUMENT", "choose events, actionable, or pending without subscription or wait")
 	}
+	return nil, v.Err(404, "NOT_FOUND", "unknown endpoint")
 }
 func failure(w http.ResponseWriter, r *http.Request, err error) {
 	var fault *v.Error
@@ -378,10 +306,8 @@ func failure(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Warn("backend request failed", "method", r.Method, "route", r.Pattern, "category", http.StatusText(503))
 		fault = v.Err(503, "UNAVAILABLE", "service temporarily unavailable, query with the original ID")
 	}
-	for _, id := range [...]string{r.Header.Get("Idempotency-Key"), r.PathValue("requestId")} {
-		if id != "" && len(id) <= 128 && fault.RequestID == "" {
-			fault.RequestID = id
-		}
+	if id := cmp.Or(r.Header.Get("Idempotency-Key"), r.PathValue("requestId")); fault.RequestID == "" && id != "" && len(id) <= 128 {
+		fault.RequestID = id
 	}
 	if fault.Status == 401 {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="agentcd"`)

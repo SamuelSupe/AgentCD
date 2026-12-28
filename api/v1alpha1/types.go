@@ -1,45 +1,29 @@
-// Package v1alpha1 defines the shared HTTP, CLI, MCP and Kubernetes contracts.
 package v1alpha1
 
 import (
 	"cmp"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
+	"reflect"
 	"slices"
-	"strconv"
+	"strings"
 	"time"
 )
 
 const (
-	Group, Version, TimeLayout, RollbackScope = "agentcd.io", "v1alpha1", "20060102T150405Z", "ManagedKubernetesOnly"
-	MaxCommand, MaxPlan, MaxSnapshot          = 64 << 10, 48 << 10, 16 << 10
-	MaxAttempts, MaxResult, MaxSteps          = 64, 4096, 32
-	MaxRetries, MaxRevisions                  = 4, 64
+	Group, Version, TimeLayout, RollbackScope, roAct, exAct, Managed, Delegated, Draining, Suspended, Ready, Started, Waiting, Succeeded, Failed, Unknown, Cancelled, Completed, Paused, Running, WaitingDecision = "agentcd.io", "v1alpha1", "20060102T150405Z", "ManagedKubernetesOnly", " observe ready endpoints wait decision routeReady drain ", " job rollback traffic drain ", "Managed", "Delegated", "Draining", "Suspended", "Ready", "Started", "Waiting", "Succeeded", "Failed", "Unknown", "Cancelled", "Completed", "Paused", "Running", "WaitingDecision"
+	MaxCommand, MaxPlan, MaxSnapshot, MaxAttempts, MaxResult, MaxSteps, MaxRetries, MaxRevisions                                                                                                                  = 64 << 10, 48 << 10, 16 << 10, 64, 4096, 32, 4, 64
+)
+
+var (
+	Actions        = map[string]ActionFields{"deploy": {"name image replicas track port", "container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track port", "targetPort minReady drainSeconds"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
+	EventTypes     = strings.Fields("artifact.registered release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
+	actionResource = map[string]string{"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment", "config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute"}
 )
 
 type ActionFields struct{ Required, Optional string }
-
-var Actions = map[string]ActionFields{
-	"deploy": {"name image replicas track port", "container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"},
-	"restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""},
-	"service": {"name track port", "targetPort minReady drainSeconds"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""},
-	"ready": {"name", ""}, "endpoints": {"name", "minReady"}, "traffic": {"name host path port traffic", "minReady drainSeconds"},
-	"routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""},
-	"decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"},
-}
-var EventTypes = []string{
-	"artifact.registered", "release.waiting_decision", "operation.waiting_decision", "application.drift", "application.health_changed", "release.circuit_opened", "release.completed", "recovery.failed", "application.repaired", "application.capacity_warning",
-	"application.rollback_changed", "run.assignment_changed", "approval.requested", "approval.reviewed", "run.reviewed", "operation.resolution_required", "operation.completed", "run.intervention_required", "run.lease_expired", "release.recovery_required",
-}
-var actionResource = map[string]string{
-	"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment",
-	"config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute",
-}
-
 type Target struct {
 	Namespace string `json:"namespace"`
 	App       string `json:"app"`
@@ -517,95 +501,506 @@ type DeliveryOutcome struct {
 	RollbackScope          string `json:"rollbackScope,omitempty"`
 	ExternalReviewRequired bool   `json:"externalReviewRequired,omitempty"`
 }
+type Handoff struct {
+	Required     []string  `json:"requiredActions,omitempty"`
+	To           string    `json:"to"`
+	Subject      string    `json:"subject"`
+	LeaseSeconds int       `json:"leaseSeconds,omitempty"`
+	Revision     int       `json:"revision"`
+	ResumeAt     *Position `json:"resumeAt,omitempty"`
+	CancelActive bool      `json:"cancelActive,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+}
+type Assignment struct {
+	Owner     string    `json:"owner"`
+	OfferedTo string    `json:"offeredTo,omitempty"`
+	Until     time.Time `json:"until"`
+	Status    string    `json:"status"`
+	Reason    string    `json:"reason"`
+}
+type Control struct {
+	Assignment    *Assignment `json:"assignment,omitempty"`
+	Mode          string      `json:"mode"`
+	Epoch         int64       `json:"epoch"`
+	Holder        string      `json:"holder,omitempty"`
+	LeaseUntil    *time.Time  `json:"leaseUntil,omitempty"`
+	Handoff       *Handoff    `json:"handoff,omitempty"`
+	Reason        string      `json:"reason,omitempty"`
+	PolicyVersion string      `json:"policyVersion,omitempty"`
+}
+type Record struct {
+	PolicyVersion string    `json:"policyVersion,omitempty"`
+	Sequence      int64     `json:"sequence,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	EvidenceRefs  []string  `json:"evidenceRefs,omitempty"`
+	At            time.Time `json:"at"`
+	Subject       string    `json:"subject"`
+	Event         string    `json:"event"`
+	Epoch         int64     `json:"epoch"`
+	Revision      int       `json:"revision"`
+	RequestID     string    `json:"requestId,omitempty"`
+	Detail        string    `json:"detail,omitempty"`
+}
+type Patch map[string]any
+type Change struct {
+	Drain           *Drain   `json:"drain,omitempty"`
+	Resource        Resource `json:"resource"`
+	UID             string   `json:"uid,omitempty"`
+	ResourceVersion string   `json:"resourceVersion,omitempty"`
+	Created         bool     `json:"created,omitempty"`
+	Before          Patch    `json:"before,omitempty"`
+	After           Patch    `json:"after,omitempty"`
+	Container       string   `json:"container,omitempty"`
+	Remove          bool     `json:"remove,omitempty"`
+	CreatedDigest   string   `json:"createdDigest,omitempty"`
+	Marker          string   `json:"marker"`
+}
+type Operation struct {
+	TemplateDigest string         `json:"templateDigest,omitempty"`
+	ObservedUID    string         `json:"observedUid,omitempty"`
+	ID             string         `json:"operationId"`
+	Type           string         `json:"type"`
+	State          string         `json:"state"`
+	StartedAt      time.Time      `json:"startedAt"`
+	EndedAt        *time.Time     `json:"endedAt,omitempty"`
+	Deadline       *time.Time     `json:"deadline,omitempty"`
+	PolicyVersion  string         `json:"policyVersion,omitempty"`
+	Sent           bool           `json:"dispatched,omitempty"`
+	Change         *Change        `json:"change,omitempty"`
+	Job            *JobStatus     `json:"job,omitempty"`
+	Result         map[string]any `json:"result,omitempty"`
+	Code           string         `json:"code,omitempty"`
+	Message        string         `json:"message,omitempty"`
+	Retryable      bool           `json:"retryable,omitempty"`
+	Evidence       string         `json:"evidence,omitempty"`
+}
+type JobStatus struct {
+	Effect          JobEffect  `json:"effect,omitzero"`
+	Name            string     `json:"name"`
+	UID             string     `json:"uid,omitempty"`
+	ScriptDigest    string     `json:"scriptDigest"`
+	Template        string     `json:"template"`
+	Interpreter     string     `json:"interpreter"`
+	Direct          bool       `json:"direct,omitempty"`
+	Image           string     `json:"image"`
+	Identity        string     `json:"identity"`
+	Pod             string     `json:"pod,omitempty"`
+	PodUID          string     `json:"podUid,omitempty"`
+	ExitCode        *int       `json:"exitCode,omitempty"`
+	CancelRequested bool       `json:"cancelRequested,omitempty"`
+	Stopped         bool       `json:"stopped,omitempty"`
+	Terminal        string     `json:"terminal,omitempty"`
+	PodsObserved    int        `json:"podsObserved,omitempty"`
+	CancelError     string     `json:"cancelError,omitempty"`
+	RequireEvidence bool       `json:"requireEvidence,omitempty"`
+	LastObserved    *time.Time `json:"lastObservedAt,omitempty"`
+}
+type Attempt struct {
+	Review          *GateReview `json:"review,omitempty"`
+	BusinessVerdict string      `json:"businessVerdict,omitempty"`
+	Operation
+	ChangedAt      int64      `json:"changedAtSequence,omitempty"`
+	DecidedBy      string     `json:"decidedBy,omitempty"`
+	DecisionReason string     `json:"decisionReason,omitempty"`
+	EvidenceRefs   []string   `json:"evidenceRefs,omitempty"`
+	StepID         string     `json:"stepId"`
+	Iteration      int        `json:"iteration"`
+	Number         int        `json:"attempt"`
+	Revision       int        `json:"revision"`
+	Epoch          int64      `json:"controlEpoch"`
+	Actor          string     `json:"actor"`
+	Manual         bool       `json:"manual,omitempty"`
+	RequestName    string     `json:"requestName,omitempty"`
+	UndoOf         string     `json:"undoOf,omitempty"`
+	RetryAt        *time.Time `json:"retryAt,omitempty"`
+	OnFailure      string     `json:"onFailure,omitempty"`
+	Decision       string     `json:"decision,omitempty"`
+}
+type Revision struct {
+	RunID  string `json:"runId"`
+	Number int    `json:"revision"`
+	Author string `json:"author"`
+	Plan   Plan   `json:"plan"`
+}
+type Restore struct {
+	StartedAt   time.Time `json:"startedAt,omitzero"`
+	RetryOf     string    `json:"retryOf,omitempty"`
+	SourceRunID string    `json:"sourceRunId,omitempty"`
+	Operations  []string  `json:"operations"`
+	Actor       string    `json:"actor"`
+	Cursor      int       `json:"cursor"`
+	State       string    `json:"state"`
+}
+type Run struct {
+	ExternalTaskID string         `json:"externalTaskId,omitempty"`
+	Approval       *Approval      `json:"approval,omitempty"`
+	Repair         *Repair        `json:"repair,omitempty"`
+	Release        *ReleaseRecord `json:"release,omitempty"`
+	AppMode        string         `json:"appMode,omitempty"`
+	Baselines      []Baseline     `json:"baselines,omitempty"`
+	Sequence       int64          `json:"sequence,omitempty"`
+	HistoryFloor   int64          `json:"historyFloor,omitempty"`
+	Archived       bool           `json:"archived,omitempty"`
+	ID             string         `json:"runId"`
+	Target         Target         `json:"target"`
+	Subject        string         `json:"subject"`
+	State          string         `json:"runState"`
+	Revision       int            `json:"appliedRevision"`
+	Revisions      []string       `json:"revisions"`
+	Plan           Plan           `json:"plan"`
+	Control        Control        `json:"control"`
+	Steps          []Attempt      `json:"steps"`
+	History        []Record       `json:"history,omitempty"`
+	Restore        *Restore       `json:"rollback,omitempty"`
+	Created        time.Time      `json:"createdAt"`
+	EndedAt        *time.Time     `json:"endedAt,omitempty"`
+}
+type TargetState struct {
+	RollbackLimits  []RollbackLimit   `json:"rollbackLimits,omitempty"`
+	Approval        *Approval         `json:"approval,omitempty"`
+	Readiness       *Readiness        `json:"readiness,omitempty"`
+	FailedRepair    string            `json:"failedRepair,omitempty"`
+	PinHistory      PinHistory        `json:"pinHistory,omitzero"`
+	Feed            EventLog          `json:"feed,omitzero"`
+	Inspection      *Inspection       `json:"inspection,omitempty"`
+	OpenDrift       string            `json:"openDrift,omitempty"`
+	CapacityWarning bool              `json:"capacityWarning,omitempty"`
+	HistoryFloor    string            `json:"historyFloor,omitempty"`
+	AdoptionClaims  []Resource        `json:"adoptionClaims,omitempty"`
+	Catalog         []Registration    `json:"catalog,omitempty"`
+	TraceParent     string            `json:"traceParent,omitempty"`
+	Application     *ApplicationState `json:"application,omitempty"`
+	Run             *Run              `json:"run,omitempty"`
+	Pending         *Receipt          `json:"pending,omitempty"`
+	Cutoff          *time.Time        `json:"cutoff,omitempty"`
+	RestoredAt      *time.Time        `json:"restoredAt,omitempty"`
+}
+type Binding struct {
+	Target   Target   `json:"target"`
+	Resource Resource `json:"resource"`
+}
+type BindingState struct {
+	Config     *ConfigProof     `json:"config,omitempty"`
+	Original   *OriginalBackend `json:"original,omitempty"`
+	RetiredUID string           `json:"retiredUid,omitempty"`
+	UID        string           `json:"uid,omitempty"`
+}
+type RunRef struct {
+	ID      string `json:"runId"`
+	Target  Target `json:"target"`
+	Subject string `json:"subject"`
+}
+type Response struct {
+	ExternalTaskID string           `json:"externalTaskId,omitempty"`
+	Archived       bool             `json:"archived,omitempty"`
+	Mode           string           `json:"controlMode,omitempty"`
+	LeaseUntil     *time.Time       `json:"leaseUntil,omitempty"`
+	Cursor         string           `json:"cursor,omitempty"`
+	Finished       *bool            `json:"finished,omitempty"`
+	Outcome        *DeliveryOutcome `json:"outcome,omitempty"`
+	RollbackLimits []RollbackLimit  `json:"rollbackLimits,omitempty"`
+	RequestID      string           `json:"requestId,omitempty"`
+	Expires        *time.Time       `json:"expiresAt,omitempty"`
+	Replayed       bool             `json:"replayed"`
+	CommandState   string           `json:"commandState,omitempty"`
+	OperationID    string           `json:"operationId,omitempty"`
+	RunID          string           `json:"runId"`
+	RunState       string           `json:"runState,omitempty"`
+	Revision       int              `json:"appliedRevision,omitempty"`
+	Epoch          int64            `json:"controlEpoch,omitempty"`
+	Active         []string         `json:"activeSteps,omitempty"`
+	Blockers       []string         `json:"blockingOperations,omitempty"`
+	Next           []string         `json:"nextActions,omitempty"`
+	Run            *Run             `json:"run,omitempty"`
+}
+type DeadLetter struct {
+	Event    DeliveryEvent `json:"event"`
+	Attempts int           `json:"attempts"`
+	Error    string        `json:"error"`
+	FailedAt time.Time     `json:"failedAt"`
+}
+type DeadPage struct {
+	Name string `json:"name"`
+	End  int64  `json:"end"`
+}
+type RouteTransfer struct {
+	From       string `json:"fromRoute"`
+	To         string `json:"toRoute"`
+	Through    int64  `json:"through"`
+	AuditRunID string `json:"auditRunId"`
+}
+type Redrive struct {
+	RouteTransfer
+	EventID   string `json:"eventId,omitempty"`
+	After     int64  `json:"after,omitempty"`
+	Delivered int    `json:"delivered"`
+	Failed    int    `json:"failed"`
+	LastError string `json:"lastError,omitempty"`
+	Done      bool   `json:"done"`
+}
+type WebhookState struct {
+	Delivery   EventDelivery  `json:"delivery,omitzero"`
+	Pending    int64          `json:"pending,omitempty"`
+	Oldest     time.Time      `json:"oldest,omitzero"`
+	DeadCount  int64          `json:"deadCount,omitempty"`
+	Pages      []DeadPage     `json:"pages,omitempty"`
+	Tail       []DeadLetter   `json:"tail,omitempty"`
+	Transfer   *RouteTransfer `json:"transfer,omitempty"`
+	Replay     *Redrive       `json:"replay,omitempty"`
+	PreferLive bool           `json:"preferLive,omitempty"`
+}
+type Retention struct {
+	KeepVersions int  `json:"keepVersions,omitempty"`
+	VersionDays  int  `json:"versionDays,omitempty"`
+	WarnPercent  int  `json:"warnPercent,omitempty"`
+	KeepRuns     int  `json:"keepRuns,omitempty"`
+	HistoryDays  int  `json:"historyDays,omitempty"`
+	ArchiveDays  int  `json:"archiveDays,omitempty"`
+	CleanConfigs bool `json:"cleanConfigs,omitempty"`
+}
+type PatrolPolicy struct {
+	Mode            string `json:"mode,omitempty"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+	GraceSeconds    int    `json:"graceSeconds,omitempty"`
+}
+type PinHistory struct {
+	Head  string         `json:"head,omitempty"`
+	Count int            `json:"count,omitempty"`
+	Tail  []Registration `json:"tail,omitempty"`
+}
+type RunSummary struct {
+	ExternalTaskID string         `json:"externalTaskId,omitempty"`
+	Subject        string         `json:"subject"`
+	Kind           string         `json:"kind"`
+	ID             string         `json:"runId"`
+	State          string         `json:"runState"`
+	Created        time.Time      `json:"createdAt"`
+	Ended          time.Time      `json:"endedAt"`
+	Digest         string         `json:"digest"`
+	Revision       int            `json:"appliedRevision"`
+	Revisions      []string       `json:"revisions,omitempty"`
+	Release        *ReleaseRecord `json:"release,omitempty"`
+	Restore        *Restore       `json:"rollback,omitempty"`
+	Configs        []string       `json:"configs,omitempty"`
+}
+type Archive struct {
+	Dead     []DeadLetter    `json:"dead,omitempty"`
+	Target   Target          `json:"target"`
+	Kind     string          `json:"kind"`
+	Previous string          `json:"previous,omitempty"`
+	Pins     []Registration  `json:"pins,omitempty"`
+	Events   []DeliveryEvent `json:"events,omitempty"`
+	Run      *RunSummary     `json:"run,omitempty"`
+}
+type PendingWork struct {
+	Available      *bool      `json:"available,omitempty"`
+	Tool           string     `json:"tool,omitempty"`
+	Action         string     `json:"action,omitempty"`
+	RequiresRole   string     `json:"requiresRole,omitempty"`
+	ExternalTaskID string     `json:"externalTaskId,omitempty"`
+	Type           string     `json:"type"`
+	Status         string     `json:"status"`
+	RunID          string     `json:"runId,omitempty"`
+	OperationID    string     `json:"operationId,omitempty"`
+	StepID         string     `json:"stepId,omitempty"`
+	Iteration      int        `json:"iteration,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	Code           string     `json:"code,omitempty"`
+	Digest         string     `json:"digest,omitempty"`
+}
+type DeliveryEvent struct {
+	ExternalTaskID string     `json:"externalTaskId,omitempty"`
+	OperationID    string     `json:"operationId,omitempty"`
+	ID             string     `json:"id"`
+	Sequence       int64      `json:"sequence"`
+	Type           string     `json:"type"`
+	At             time.Time  `json:"at"`
+	RunID          string     `json:"runId,omitempty"`
+	Version        string     `json:"version,omitempty"`
+	Digest         string     `json:"digest,omitempty"`
+	StepID         string     `json:"stepId,omitempty"`
+	Iteration      int        `json:"iteration,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Code           string     `json:"code,omitempty"`
+	Hook           string     `json:"hook,omitempty"`
+}
+type Subscription struct {
+	Subject string   `json:"subject"`
+	Name    string   `json:"name"`
+	Types   []string `json:"types,omitempty"`
+	Ack     int64    `json:"ack"`
+}
+type EventDelivery struct {
+	Ack       int64     `json:"ack,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"`
+	RetryAt   time.Time `json:"retryAt,omitzero"`
+	LastError string    `json:"lastError,omitempty"`
+}
+type EventPage struct {
+	Name string `json:"name"`
+	End  string `json:"end"`
+}
+type EventLog struct {
+	Webhook       WebhookState    `json:"webhook,omitzero"`
+	FloorID       string          `json:"floorId,omitempty"`
+	Sequence      int64           `json:"sequence,omitempty"`
+	Floor         int64           `json:"floor,omitempty"`
+	Pages         []EventPage     `json:"pages,omitempty"`
+	Tail          []DeliveryEvent `json:"tail,omitempty"`
+	Subscriptions []Subscription  `json:"subscriptions,omitempty"`
+	Incidents     WebhookState    `json:"incidents,omitzero"`
+}
+type Difference struct {
+	HealthOnly  bool     `json:"healthOnly,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Resource    Resource `json:"resource"`
+	UID         string   `json:"uid,omitempty"`
+	Field       string   `json:"field"`
+	Expected    string   `json:"expected"`
+	Actual      string   `json:"actual"`
+	Repairable  bool     `json:"repairable"`
+}
+type PodVersion struct {
+	Version   string `json:"version,omitempty"`
+	Image     string `json:"image"`
+	ConfigMap string `json:"configMap,omitempty"`
+	Replicas  int    `json:"replicas"`
+	Ready     int    `json:"ready"`
+}
+type RepairStep struct {
+	Resource  Resource `json:"resource"`
+	Operation string   `json:"operation"`
+	Fields    []string `json:"fields"`
+}
+type Inspection struct {
+	ObservedConfig   string       `json:"observedConfigMap,omitempty"`
+	ObservedReplicas *int         `json:"observedReplicas,omitempty"`
+	Running          []PodVersion `json:"running,omitempty"`
+	RepairSteps      []RepairStep `json:"repairSteps,omitempty"`
+	Health           string       `json:"health"`
+	StableImage      string       `json:"stableImage,omitempty"`
+	ObservedImage    string       `json:"observedImage,omitempty"`
+	ObservedVersion  string       `json:"observedVersion,omitempty"`
+	Generation       int64        `json:"generation,omitempty"`
+	Target           Target       `json:"target"`
+	Mode             string       `json:"mode"`
+	Status           string       `json:"status"`
+	StableVersion    string       `json:"stableVersion,omitempty"`
+	StableRunID      string       `json:"stableRunId,omitempty"`
+	CheckedAt        time.Time    `json:"checkedAt"`
+	Since            time.Time    `json:"since"`
+	Differences      []Difference `json:"differences"`
+	Allowed          bool         `json:"allowed"`
+	PreviewDigest    string       `json:"previewDigest,omitempty"`
+	Blocked          string       `json:"blocked,omitempty"`
+}
+type Repair struct {
+	PolicyVersion     string     `json:"policyVersion"`
+	Preview           Inspection `json:"preview"`
+	Actor             string     `json:"actor"`
+	ApplicationDigest string     `json:"appDigest"`
+	Deadline          time.Time  `json:"deadline"`
+	Error             string     `json:"error,omitempty"`
+}
+type ConfigProof struct {
+	RunID        string    `json:"runId"`
+	Marker       string    `json:"marker"`
+	Digest       string    `json:"digest"`
+	Created      time.Time `json:"createdAt"`
+	CleanupAfter time.Time `json:"cleanupAfter,omitzero"`
+}
 
 func (t Target) String() string                 { return t.Namespace + "/" + t.App }
 func (t Target) ID() string                     { return "target-" + Hash(t.String())[:32] }
 func (r Resource) String() string               { return r.Kind + "/" + r.Name }
 func (r Resource) BindingName(ns string) string { return "binding-" + Hash(ns + "/" + r.String())[:40] }
 func (a Action) Resource() Resource             { return Resource{Kind: actionResource[a.Type], Name: a.Name} }
-func (a Action) ReadOnly() bool {
-	return slices.Contains([]string{"observe", "ready", "endpoints", "wait", "decision", "routeReady", "drain"}, a.Type)
-}
-func (a Action) Exclusive() bool {
-	return a.Type == "job" || a.Type == "rollback" || a.Type == "traffic" || a.Type == "drain"
-}
-func (e *Error) Error() string         { return e.Code + ": " + e.Message }
-func (a Application) PublicPort() int  { return cmp.Or(a.ServicePort, a.Port) }
-func (p ApprovalPolicy) Required() int { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
+func (a Action) ReadOnly() bool                 { return strings.Contains(roAct, " "+a.Type+" ") }
+func (a Action) Exclusive() bool                { return strings.Contains(exAct, " "+a.Type+" ") }
+func (e *Error) Error() string                  { return e.Code + ": " + e.Message }
+func (a Application) PublicPort() int           { return cmp.Or(a.ServicePort, a.Port) }
+func (p ApprovalPolicy) Required() int          { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
 func (p ApprovalPolicy) Open(now time.Time) bool {
-	if p.StartUTC == "" && p.EndUTC == "" {
-		return true
-	}
 	at := now.UTC().Format("15:04")
-	return p.StartUTC > p.EndUTC && (at >= p.StartUTC || at < p.EndUTC) || p.StartUTC <= p.EndUTC && at >= p.StartUTC && at < p.EndUTC
+	return p.StartUTC == "" && p.EndUTC == "" || p.StartUTC > p.EndUTC && (at >= p.StartUTC || at < p.EndUTC) || p.StartUTC <= p.EndUTC && at >= p.StartUTC && at < p.EndUTC
 }
 func (p *Preview) Add(step, severity, code, message string) {
 	p.Findings = append(p.Findings, Finding{StepID: step, Severity: severity, Code: code, Message: message})
 	p.Allowed = p.Allowed && severity != "block"
 }
-func Err(status int, code, format string, args ...any) *Error {
-	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...), Retryable: status == 503 || status == 429}
+func Err(st int, code, f string, a ...any) *Error {
+	return &Error{nil, code, fmt.Sprintf(f, a...), st == 503 || st == 429, "", 0, 0, st}
 }
-func digest(b []byte) string                { d := sha256.Sum256(b); return hex.EncodeToString(d[:]) }
-func Hash(s string) string                  { return digest([]byte(s)) }
-func Digest(v any) string                   { b, _ := json.Marshal(v); return digest(b) }
-func Size(v any) int                        { b, _ := json.Marshal(v); return len(b) }
-func RequestName(subject, id string) string { return "req-" + Hash(subject + "\x00" + id)[:40] }
-func RevisionName(runID string, rev int, d string) string {
-	return fmt.Sprintf("%s-r%d-%s", runID, rev, d[:12])
+func rawJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
-
-func jsonNum(x any) (i int64, f float64, isInt, ok bool) {
-	switch v := x.(type) {
-	case int:
-		return int64(v), 0, true, true
-	case int32:
-		return int64(v), 0, true, true
-	case int64:
-		return v, 0, true, true
-	case float64:
-		return 0, v, false, true
-	case json.Number:
-		if n, err := strconv.ParseInt(string(v), 10, 64); err == nil {
-			return n, 0, true, true
+func Hash(s string) string                          { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func Digest(v any) string                           { return fmt.Sprintf("%x", sha256.Sum256(rawJSON(v))) }
+func Size(v any) int                                { return len(rawJSON(v)) }
+func RequestName(subject, id string) string         { return "req-" + Hash(subject + "\x00" + id)[:40] }
+func RevisionName(r string, n int, d string) string { return fmt.Sprintf("%s-r%d-%s", r, n, d[:12]) }
+func (r *Run) Finished() bool                       { return r.EndedAt != nil }
+func (r *Run) Find(id string) *Attempt {
+	if i := slices.IndexFunc(r.Steps, func(a Attempt) bool { return a.ID == id }); i >= 0 {
+		return &r.Steps[i]
+	}
+	return nil
+}
+func (r *Run) Operation(id string) *Operation {
+	if a := r.Find(id); a != nil {
+		return &a.Operation
+	}
+	return nil
+}
+func (r *Run) Event(now time.Time, actor, event, id, detail string) {
+	if n := len(r.History); n >= 128 {
+		r.HistoryFloor, r.History = r.History[n-128].Sequence, r.History[n-127:]
+	}
+	r.History = append(r.History, Record{Sequence: r.Sequence + 1, At: now, Subject: actor, Event: event, Epoch: r.Control.Epoch, Revision: r.Revision, RequestID: id, Detail: detail})
+}
+func (r *Run) Blockers() (ids []string) {
+	for _, a := range r.Steps {
+		if a.State == Started || a.State == Unknown {
+			ids = append(ids, a.ID)
 		}
-		f, err := strconv.ParseFloat(string(v), 64)
-		return 0, f, false, err == nil
 	}
 	return
 }
-func intEqFloat(i int64, f float64) bool {
-	return !math.IsNaN(f) && math.Trunc(f) == f && f >= -9223372036854775808.0 && f < 9223372036854775808.0 && int64(f) == i
-}
-func jsonNull(x any) (any, bool) {
-	switch v := x.(type) {
-	case nil:
-		return nil, true
-	case Patch:
-		return map[string]any(v), v == nil
-	case map[string]any:
-		return v, v == nil
-	case map[string]string:
-		return v, v == nil
-	case []any:
-		return v, v == nil
-	case []string:
-		return v, v == nil
-	case []int:
-		return v, v == nil
+func unwrap(x any) any {
+	if p, ok := x.(Patch); ok {
+		x = map[string]any(p)
 	}
-	return x, false
+	if rv := reflect.ValueOf(x); !rv.IsValid() || (rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil() {
+		return nil
+	}
+	return x
 }
-
-// JSONEqual compares two values by semantic JSON representation without marshaling common types.
+func jsonNum(x any) (i int64, f float64, k int) {
+	if n, ok := x.(json.Number); ok {
+		if iv, err := n.Int64(); err == nil {
+			return iv, 0, 1
+		}
+		if fv, err := n.Float64(); err == nil {
+			f, k = fv, 2
+		}
+	} else if rv := reflect.ValueOf(x); rv.CanInt() {
+		return rv.Int(), 0, 1
+	} else if rv.CanFloat() {
+		f, k = rv.Float(), 2
+	}
+	if k == 2 && f >= -1<<63 && f < 1<<63 && float64(int64(f)) == f {
+		return int64(f), 0, 1
+	}
+	return
+}
 func JSONEqual(a, b any) bool {
-	a, na := jsonNull(a)
-	b, nb := jsonNull(b)
-	if na || nb {
-		return na && nb
+	a, b = unwrap(a), unwrap(b)
+	if a == nil || b == nil {
+		return a == b
 	}
-	switch b.(type) {
-	case map[string]any, []any:
+	if _, ok := b.(map[string]any); ok {
 		a, b = b, a
 	}
 	switch x := a.(type) {
@@ -620,26 +1015,15 @@ func JSONEqual(a, b any) bool {
 	case map[string]string:
 		y, ok := b.(map[string]string)
 		return ok && maps.Equal(x, y)
-	case []any:
-		if y, ok := b.([]any); ok {
-			return slices.EqualFunc(x, y, JSONEqual)
-		}
-		if y, ok := b.([]string); ok {
-			return slices.EqualFunc(x, y, func(a any, b string) bool { return a == b })
-		}
-		y, ok := b.([]int)
-		return ok && slices.EqualFunc(x, y, func(a any, b int) bool { return JSONEqual(a, b) })
-	case []string:
-		y, ok := b.([]string)
-		return ok && slices.Equal(x, y)
-	case []int:
-		y, ok := b.([]int)
-		return ok && slices.Equal(x, y)
 	}
-	i1, f1, int1, ok1 := jsonNum(a)
-	i2, f2, int2, ok2 := jsonNum(b)
-	if ok1 && ok2 {
-		return int1 && int2 && i1 == i2 || int1 && !int2 && intEqFloat(i1, f2) || !int1 && int2 && intEqFloat(i2, f1) || !int1 && !int2 && f1 == f2
+	if ra, rb := reflect.ValueOf(a), reflect.ValueOf(b); ra.Kind() == reflect.Slice && rb.Kind() == reflect.Slice {
+		eq := ra.Len() == rb.Len()
+		for i := 0; eq && i < ra.Len(); i++ {
+			eq = JSONEqual(ra.Index(i).Interface(), rb.Index(i).Interface())
+		}
+		return eq
 	}
-	return !ok1 && !ok2 && Digest(a) == Digest(b)
+	i1, f1, k1 := jsonNum(a)
+	i2, f2, k2 := jsonNum(b)
+	return k1 == k2 && (k1 == 1 && i1 == i2 || k1 == 2 && f1 == f2 || k1 == 0 && Digest(a) == Digest(b))
 }
