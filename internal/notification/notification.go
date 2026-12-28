@@ -71,44 +71,20 @@ type (
 		url, token, route    string
 		client               *http.Client
 	}
-	failErr struct{ err error }
 )
 
-func catch(err *error) {
-	if r := recover(); r != nil {
-		if f, ok := r.(failErr); ok {
-			*err = f.err
-		} else {
-			panic(r)
-		}
-	}
-}
-func must[T any](x T, err error) T {
-	if err != nil {
-		panic(failErr{err})
-	}
-	return x
-}
-func ensure(ok bool, msg string) {
-	if !ok {
-		panic(failErr{errors.New(msg)})
-	}
-}
 func New(db store.Store, cluster, namespace string, events coretyped.EventInterface, check func(context.Context) error) *Dispatcher {
 	return &Dispatcher{pending: map[string]bool{}, db: db, cluster: cluster, now: time.Now, check: check, event: warningEvents(events, namespace), queue: workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute))}
 }
 func (d *Dispatcher) track(id string, active bool) {
-	if d.Telemetry.HasMetrics() {
+	contract.DoIf(d.Telemetry.HasMetrics(), func() {
 		d.pendingMu.Lock()
-		if active {
-			d.pending[id] = true
-		} else {
-			delete(d.pending, id)
-		}
+		contract.PutIf(d.pending, active, id, true)
+		contract.DoIf(!active, func() { delete(d.pending, id) })
 		n := len(d.pending)
 		d.pendingMu.Unlock()
 		d.Telemetry.PendingNotices(context.Background(), n)
-	}
+	})
 }
 func (d *Dispatcher) Enqueue(id string) {
 	d.track(id, true)
@@ -157,15 +133,15 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	wg.Wait()
 }
 func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	source, rerr := d.db.Get(ctx, store.Runs, id)
 	if errors.Is(rerr, store.NotFound) {
 		return 0, nil
 	}
 	var run v.Run
-	must(0, rerr)
-	must(0, source.Decode(nil, &run))
-	ensure(run.ID == id && run.Release != nil && run.Release.Candidate.RunID == id && run.Release.Incident != nil, "missing committed incident")
+	contract.Check(rerr)
+	contract.Check(source.Decode(nil, &run))
+	contract.Ensuref(run.ID == id && run.Release != nil && run.Release.Candidate.RunID == id && run.Release.Incident != nil, "missing committed incident")
 	i := run.Release.Incident
 	want := Notice{v.Hash(d.cluster + "/" + id + "/circuit"), d.cluster, id, run.Target, i.StepID, i.Code, i.Action, i.At}
 	row, rerr := d.db.Get(ctx, store.Notices, id)
@@ -173,15 +149,15 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 		if cur, gerr := d.db.Get(ctx, store.Runs, id); errors.Is(gerr, store.NotFound) {
 			return 0, nil
 		} else {
-			ensure(must(cur, gerr).UID == source.UID, "notification source changed")
+			contract.Ensuref(contract.Must(cur, gerr).UID == source.UID, "notification source changed")
 		}
-		row = must(store.Ensure(ctx, d.db, store.Notices, id, want))
+		row = contract.Must(store.Ensure(ctx, d.db, store.Notices, id, want))
 	} else {
-		must(0, rerr)
+		contract.Check(rerr)
 	}
-	var n, s = Notice{}, Status{}
-	must(0, row.Decode(&n, &s))
-	ensure(n == want && s.Event.Attempts >= 0, "invalid Warning receipt")
+	n, s := Notice{}, Status{}
+	contract.Check(row.Decode(&n, &s))
+	contract.Ensuref(n == want && s.Event.Attempts >= 0, "invalid Warning receipt")
 	if r := &s.Event; r.Delivered != nil {
 		return 0, nil
 	} else if now := d.now(); r.Next != nil && now.Before(*r.Next) {
@@ -189,23 +165,22 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 	} else {
 		send, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		must(0, d.check(send))
+		contract.Check(d.check(send))
 		send, end := d.Telemetry.Delivery(send, "event", n.RunID)
 		r.Error = d.event(send, n, source.UID)
 		end(r.Error == "")
-		must(0, ctx.Err())
+		contract.Check(ctx.Err())
 		r.Attempts++
 		at := d.now().UTC()
 		if r.Error == "" {
 			r.Delivered, r.Next, s.Phase = &at, nil, "Delivered"
 		} else {
 			delay = min(time.Second<<min(r.Attempts, 9), 5*time.Minute)
-			due := at.Add(delay)
-			r.Next, s.Phase = &due, "Pending"
+			r.Next, s.Phase = new(at.Add(delay)), "Pending"
 			slog.Warn("Kubernetes Warning pending", "run", id, "reason", r.Error, "retryIn", delay)
 		}
 	}
-	must(d.db.Update(ctx, store.Notices, row, s))
+	contract.Must(d.db.Update(ctx, store.Notices, row, s))
 	return delay, nil
 }
 func warningEvents(events coretyped.EventInterface, namespace string) func(context.Context, Notice, string) string {
@@ -228,7 +203,7 @@ func LoadEventWebhook(path string) (w *Webhook, err error) {
 	if path == "" {
 		return nil, nil
 	}
-	defer catch(&err)
+	defer contract.Catch(&err)
 	var c struct {
 		Attempts   *int       `json:"maxAttempts"`
 		MaxPending *int       `json:"maxPendingSeconds"`
@@ -238,29 +213,15 @@ func LoadEventWebhook(path string) (w *Webhook, err error) {
 		Token      string     `json:"token"`
 		CA         string     `json:"caPEM"`
 	}
-	ensure(contract.Strict(must(os.ReadFile(path)), &c) == nil, "invalid webhook JSON")
+	contract.Ensuref(contract.Strict(contract.Must(os.ReadFile(path)), &c) == nil, "invalid webhook JSON")
 	u, uerr := url.Parse(c.URL)
-	roots, attempts, maxPending := x509.NewCertPool(), 0, 0
-	if c.Attempts != nil {
-		attempts = *c.Attempts
-	}
-	if c.MaxPending != nil {
-		maxPending = *c.MaxPending
-	}
-	ensure((c.Attempts == nil || attempts >= 1 && attempts <= 32) && (c.MaxPending == nil || maxPending >= 5 && maxPending <= 86400) && len(c.Targets) > 0 && len(c.Targets) <= 1024 && !slices.ContainsFunc(c.Targets, func(t v.Target) bool { return workflow.Target(t) != nil }) && !slices.ContainsFunc(c.Types, func(k string) bool { return !slices.Contains(v.EventTypes, k) }) && uerr == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.ContainsAny(c.Token, "\r\n") && roots.AppendCertsFromPEM([]byte(c.CA)), "invalid HTTPS webhook configuration")
+	roots, attempts, maxPending := x509.NewCertPool(), contract.Deref(c.Attempts), contract.Deref(c.MaxPending)
+	contract.Ensuref((c.Attempts == nil || attempts >= 1 && attempts <= 32) && (c.MaxPending == nil || maxPending >= 5 && maxPending <= 86400) && len(c.Targets) > 0 && len(c.Targets) <= 1024 && !slices.ContainsFunc(c.Targets, func(t v.Target) bool { return workflow.Target(t) != nil }) && !slices.ContainsFunc(c.Types, func(k string) bool { return !slices.Contains(v.EventTypes, k) }) && uerr == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.ContainsAny(c.Token, "\r\n") && roots.AppendCertsFromPEM([]byte(c.CA)), "invalid HTTPS webhook configuration")
 	return &Webhook{attempts, maxPending, c.Targets, c.Types, c.URL, c.Token, v.Hash(c.URL), &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, IdleConnTimeout: time.Minute}}}, nil
 }
-func wVal[T any](w *Webhook, fn func(*Webhook) T) (z T) {
-	if w != nil {
-		return fn(w)
-	}
-	return z
-}
-func (w *Webhook) Route() string    { return wVal(w, func(w *Webhook) string { return w.route }) }
-func (w *Webhook) MaxAttempts() int { return wVal(w, func(w *Webhook) int { return w.attempts }) }
-func (w *Webhook) MaxPendingSeconds() int {
-	return wVal(w, func(w *Webhook) int { return w.maxPending })
-}
+func (w *Webhook) Route() string          { return contract.Deref(w).route }
+func (w *Webhook) MaxAttempts() int       { return contract.Deref(w).attempts }
+func (w *Webhook) MaxPendingSeconds() int { return contract.Deref(w).maxPending }
 func (w *Webhook) Matches(t v.Target, kind string) bool {
 	return w != nil && slices.Contains(w.targets, t) && (len(w.types) == 0 || slices.Contains(w.types, kind))
 }
@@ -269,24 +230,21 @@ func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, 
 		return "RouteUnavailable"
 	}
 	event.Hook = ""
-	if data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event}); err != nil {
+	data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event})
+	if err != nil {
 		return "EncodeFailed"
-	} else if req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data)); err != nil {
-		return "RequestFailed"
-	} else {
-		req.Header, req.GetBody = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {event.ID}}, nil
-		if w.token != "" {
-			req.Header.Set("Authorization", "Bearer "+w.token)
-		}
-		if resp, err := w.client.Do(req); err != nil {
-			return "TransportError"
-		} else {
-			defer resp.Body.Close()
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			if resp.StatusCode/100 != 2 {
-				return fmt.Sprintf("HTTP_%d", resp.StatusCode)
-			}
-			return ""
-		}
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data))
+	if err != nil {
+		return "RequestFailed"
+	}
+	req.Header, req.GetBody = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {event.ID}}, nil
+	contract.PutIf(req.Header, w.token != "", "Authorization", []string{"Bearer " + w.token})
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return "TransportError"
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return contract.Pick(resp.StatusCode/100 != 2, fmt.Sprintf("HTTP_%d", resp.StatusCode), "")
 }

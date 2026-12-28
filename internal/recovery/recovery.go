@@ -29,8 +29,7 @@ const format = "agentcd.io/management-v2"
 var order = []string{store.Policies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.Targets}
 
 type (
-	failErr struct{ err error }
-	record  struct {
+	record struct {
 		Name   string          `json:"name"`
 		Spec   json.RawMessage `json:"spec"`
 		Status json.RawMessage `json:"status,omitempty"`
@@ -63,26 +62,6 @@ type (
 	}
 )
 
-func catch(err *error) {
-	if r := recover(); r != nil {
-		if f, ok := r.(failErr); ok {
-			*err = f.err
-		} else {
-			panic(r)
-		}
-	}
-}
-func must[T any](x T, err error) T {
-	if err != nil {
-		panic(failErr{err})
-	}
-	return x
-}
-func ensure(ok bool, format string, args ...any) {
-	if !ok {
-		panic(failErr{fmt.Errorf(format, args...)})
-	}
-}
 func isObj(raw json.RawMessage) bool {
 	b := strings.TrimSpace(string(raw))
 	return len(b) > 1 && b[0] == '{' && json.Valid(raw)
@@ -104,160 +83,153 @@ func (s Snapshot) digest() (string, error) {
 	err := json.NewEncoder(h).Encode(s)
 	return fmt.Sprintf("%x", h.Sum(nil)), err
 }
-func (s *Snapshot) verify() (err error) {
-	defer catch(&err)
-	d, derr := s.digest()
-	ensure(s.Format == format && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(order) && len(order) == len(store.Kinds) && derr == nil && d == s.SHA256, "incomplete, unsupported or corrupted management snapshot")
-	cutoff := false
-	for _, kind := range order {
-		rows := s.Records[kind]
-		ensure(rows != nil, "missing collection %s", kind)
-		for i, row := range rows {
-			ensure(len(validation.IsDNS1123Subdomain(row.Name)) == 0 && (i == 0 || rows[i-1].Name < row.Name) && isObj(row.Spec) && (len(row.Status) == 0 || isObj(row.Status)), "invalid or duplicate record in %s at index %d", kind, i)
-			if kind == store.Targets && row.Name == "retention-cutoff" {
-				var t v.TargetState
-				ensure(json.Unmarshal(row.Status, &t) == nil && t.Cutoff != nil, "incomplete request cutoff")
-				cutoff = true
+func (s *Snapshot) verify() error {
+	return contract.Try(func() {
+		d, derr := s.digest()
+		contract.Ensuref(s.Format == format && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(order) && len(order) == len(store.Kinds) && derr == nil && d == s.SHA256, "incomplete, unsupported or corrupted management snapshot")
+		cutoff := false
+		for _, kind := range order {
+			rows := s.Records[kind]
+			contract.Ensuref(rows != nil, "missing collection %s", kind)
+			for i, row := range rows {
+				contract.Ensuref(len(validation.IsDNS1123Subdomain(row.Name)) == 0 && (i == 0 || rows[i-1].Name < row.Name) && isObj(row.Spec) && (len(row.Status) == 0 || isObj(row.Status)), "invalid or duplicate record in %s at index %d", kind, i)
+				if kind == store.Targets && row.Name == "retention-cutoff" {
+					var t v.TargetState
+					contract.Ensuref(json.Unmarshal(row.Status, &t) == nil && t.Cutoff != nil, "incomplete request cutoff")
+					cutoff = true
+				}
 			}
 		}
-	}
-	ensure(cutoff, "snapshot is missing the request cutoff")
-	return nil
+		contract.Ensuref(cutoff, "snapshot is missing the request cutoff")
+	})
 }
 func Load(path string) (s *Snapshot, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	s = &Snapshot{}
-	ensure(contract.Strict(must(os.ReadFile(path)), s) == nil, "invalid snapshot JSON")
+	contract.Ensuref(contract.Strict(contract.Must(os.ReadFile(path)), s) == nil, "invalid snapshot JSON")
 	return s, s.verify()
 }
-func (s *Snapshot) save(path string) (err error) {
-	defer catch(&err)
-	must(0, s.verify())
-	dir := filepath.Dir(path)
-	tmp := must(os.CreateTemp(dir, ".agentcd-snapshot-*"))
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	must(0, json.NewEncoder(tmp).Encode(s))
-	must(0, tmp.Sync())
-	must(0, tmp.Close())
-	must(0, os.Link(tmp.Name(), path))
-	parent := must(os.Open(dir))
-	defer parent.Close()
-	return parent.Sync()
+func (s *Snapshot) save(path string) error {
+	return contract.Try(func() {
+		contract.Check(s.verify())
+		dir := filepath.Dir(path)
+		tmp := contract.Must(os.CreateTemp(dir, ".agentcd-snapshot-*"))
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		contract.Check(json.NewEncoder(tmp).Encode(s))
+		contract.Check(tmp.Sync())
+		contract.Check(tmp.Close())
+		contract.Check(os.Link(tmp.Name(), path))
+		parent := contract.Must(os.Open(dir))
+		defer parent.Close()
+		contract.Check(parent.Sync())
+	})
 }
 func capture(ctx context.Context, db store.Store, cluster, uid, namespace string) (s *Snapshot, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	s, versions := &Snapshot{Format: format, Cluster: cluster, ClusterUID: uid, Namespace: namespace, At: time.Now().UTC(), Records: map[string][]record{}}, map[string]string{}
 	for _, k := range order {
 		s.Records[k] = []record{}
-		must(0, store.Walk(ctx, db, k, func(r store.Record) error {
+		contract.Check(store.Walk(ctx, db, k, func(r store.Record) error {
 			versions[k+"/"+r.Name], s.Records[k] = r.UID+"/"+r.Version, append(s.Records[k], record{r.Name, r.Spec, r.Status})
 			return nil
 		}))
 		slices.SortFunc(s.Records[k], func(a, b record) int { return strings.Compare(a.Name, b.Name) })
 	}
 	for _, k := range order {
-		must(0, store.Walk(ctx, db, k, func(r store.Record) error {
-			ensure(versions[k+"/"+r.Name] == r.UID+"/"+r.Version, "record changed during backup: %s/%s", k, r.Name)
+		contract.Check(store.Walk(ctx, db, k, func(r store.Record) error {
+			contract.Ensuref(versions[k+"/"+r.Name] == r.UID+"/"+r.Version, "record changed during backup: %s/%s", k, r.Name)
 			delete(versions, k+"/"+r.Name)
 			return nil
 		}))
 	}
-	ensure(len(versions) == 0, "record disappeared during backup")
-	s.SHA256 = must(s.digest())
+	contract.Ensuref(len(versions) == 0, "record disappeared during backup")
+	s.SHA256 = contract.Must(s.digest())
 	return s, s.verify()
 }
 func (s *Snapshot) compare(ctx context.Context, db store.Store, resume bool) (plan []repair, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	for _, kind := range order {
 		rows, missing := s.Records[kind], make(map[string]*record, len(s.Records[kind]))
 		for i := range rows {
 			missing[rows[i].Name] = &rows[i]
 		}
-		must(0, store.Walk(ctx, db, kind, func(r store.Record) error {
+		contract.Check(store.Walk(ctx, db, kind, func(r store.Record) error {
 			want := missing[r.Name]
-			ensure(want != nil && same(want.Spec, r.Spec), "refusing conflicting %s/%s", kind, r.Name)
+			contract.Ensuref(want != nil && same(want.Spec, r.Spec), "refusing conflicting %s/%s", kind, r.Name)
 			delete(missing, r.Name)
 			if !same(want.Status, r.Status) {
-				ensure(resume && len(r.Status) == 0, "refusing conflicting %s/%s", kind, r.Name)
+				contract.Ensuref(resume && len(r.Status) == 0, "refusing conflicting %s/%s", kind, r.Name)
 				plan = append(plan, repair{kind, want, r})
 			}
 			return nil
 		}))
 		for i := range rows {
-			if want := missing[rows[i].Name]; want != nil {
-				plan = append(plan, repair{kind: kind, want: want})
-			}
+			contract.AddIf(&plan, missing[rows[i].Name] != nil, repair{kind: kind, want: missing[rows[i].Name]})
 		}
 	}
 	return plan, nil
 }
-func (s *Snapshot) restore(ctx context.Context, db store.Store, plan []repair) (err error) {
-	defer catch(&err)
-	for _, a := range plan {
-		live, row := a.live, a.want
-		if live.Name == "" {
-			live = must(db.Create(ctx, a.kind, row.Name, row.Spec))
+func (s *Snapshot) restore(ctx context.Context, db store.Store, plan []repair) error {
+	return contract.Try(func() {
+		for _, a := range plan {
+			live, row := a.live, a.want
+			contract.DoIf(live.Name == "", func() { live = contract.Must(db.Create(ctx, a.kind, row.Name, row.Spec)) })
+			contract.Ensuref(same(live.Spec, row.Spec), "spec changed for %s/%s", a.kind, row.Name)
+			contract.DoIf(!same(live.Status, row.Status), func() {
+				contract.Ensuref(len(live.Status) == 0 && len(row.Status) > 0, "status changed for %s/%s", a.kind, row.Name)
+				contract.Must(db.Update(ctx, a.kind, live, row.Status))
+			})
 		}
-		ensure(same(live.Spec, row.Spec), "spec changed for %s/%s", a.kind, row.Name)
-		if !same(live.Status, row.Status) {
-			ensure(len(live.Status) == 0 && len(row.Status) > 0, "status changed for %s/%s", a.kind, row.Name)
-			must(db.Update(ctx, a.kind, live, row.Status))
-		}
-	}
-	ensure(len(must(s.compare(ctx, db, false))) == 0, "incomplete collection")
-	return nil
+		contract.Ensuref(len(contract.Must(s.compare(ctx, db, false))) == 0, "incomplete collection")
+	})
 }
 func Open(cfg *rest.Config, cluster, namespace string) (m *management, err error) {
-	defer catch(&err)
-	return &management{must(kubernetes.NewForConfig(cfg)), must(store.NewKube(cfg, namespace)), cluster, namespace}, nil
+	defer contract.Catch(&err)
+	return &management{contract.Must(kubernetes.NewForConfig(cfg)), contract.Must(store.NewKube(cfg, namespace)), cluster, namespace}, nil
 }
 func (m *management) offline(ctx context.Context) (uid string, lease *coordination.Lease) {
 	core := m.client.CoreV1()
-	sys, dep, matched := must(core.Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})), must(m.client.AppsV1().Deployments(m.namespace).Get(ctx, "agentcd", metav1.GetOptions{})), false
+	sys, dep, matched := contract.Must(core.Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})), contract.Must(m.client.AppsV1().Deployments(m.namespace).Get(ctx, "agentcd", metav1.GetOptions{})), false
 	for _, c := range dep.Spec.Template.Spec.Containers {
 		matched = matched || c.Name == "agentcd" && slices.Contains(c.Args, "-cluster-id="+m.cluster)
 	}
-	ensure(dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 && dep.Status.Replicas == 0 && matched && len(must(core.Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=agentcd", Limit: 1})).Items) == 0, "controller must be scaled to zero with matching cluster ID and no Pods")
-	lease = must(m.client.CoordinationV1().Leases(m.namespace).Get(ctx, leadership.Name, metav1.GetOptions{}))
+	contract.Ensuref(dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 && dep.Status.Replicas == 0 && matched && len(contract.Must(core.Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=agentcd", Limit: 1})).Items) == 0, "controller must be scaled to zero with matching cluster ID and no Pods")
+	lease = contract.Must(m.client.CoordinationV1().Leases(m.namespace).Get(ctx, leadership.Name, metav1.GetOptions{}))
 	if id := lease.Spec.HolderIdentity; id != nil && *id != "" && !strings.HasPrefix(*id, leadership.Maintenance) {
 		r, s := lease.Spec.RenewTime, lease.Spec.LeaseDurationSeconds
-		ensure(r != nil && s != nil && !time.Now().Before(r.Add(time.Duration(*s)*time.Second)), "leader lease is still active")
+		contract.Ensuref(r != nil && s != nil && !time.Now().Before(r.Add(time.Duration(*s)*time.Second)), "leader lease is still active")
 	}
 	return string(sys.UID), lease
 }
 func (m *management) unchanged(ctx context.Context, uid string, before *coordination.Lease, msg string) *coordination.Lease {
 	uid2, after := m.offline(ctx)
-	ensure(uid == uid2 && before.UID == after.UID && before.ResourceVersion == after.ResourceVersion, "%s", msg)
+	contract.Ensuref(uid == uid2 && before.UID == after.UID && before.ResourceVersion == after.ResourceVersion, "%s", msg)
 	return after
 }
 func (m *management) Backup(ctx context.Context, path string) (out Summary, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	uid, lease := m.offline(ctx)
-	ensure(lease.Spec.HolderIdentity == nil || !strings.HasPrefix(*lease.Spec.HolderIdentity, leadership.Maintenance), "finish the pending restore before backing up")
-	s := must(capture(ctx, m.db, m.cluster, uid, m.namespace))
+	contract.Ensuref(lease.Spec.HolderIdentity == nil || !strings.HasPrefix(*lease.Spec.HolderIdentity, leadership.Maintenance), "finish the pending restore before backing up")
+	s := contract.Must(capture(ctx, m.db, m.cluster, uid, m.namespace))
 	m.unchanged(ctx, uid, lease, "cluster or controller lease changed during backup")
 	return s.Summary(), s.save(path)
 }
-func (m *management) Restore(ctx context.Context, s *Snapshot) (err error) {
-	defer catch(&err)
-	must(0, s.verify())
-	uid, lease := m.offline(ctx)
-	ensure(m.cluster == s.Cluster && m.namespace == s.Namespace && uid == s.ClusterUID, "backup belongs to a different cluster or namespace")
-	marker, resume := leadership.Maintenance+s.SHA256, lease.Spec.HolderIdentity != nil && strings.HasPrefix(*lease.Spec.HolderIdentity, leadership.Maintenance)
-	ensure(!resume || *lease.Spec.HolderIdentity == marker, "another snapshot owns the incomplete restore")
-	plan, leases := must(s.compare(ctx, m.db, resume)), m.client.CoordinationV1().Leases(m.namespace)
-	lease.Spec.HolderIdentity = &marker
-	held := must(leases.Update(ctx, lease, metav1.UpdateOptions{}))
-	if rerr := s.restore(ctx, m.db, plan); rerr != nil {
-		return fmt.Errorf("restore locked, retry this same snapshot: %w", rerr)
-	}
-	after := m.unchanged(ctx, s.ClusterUID, held, "cluster or lease changed during restore, verify before resuming")
-	after.Spec.HolderIdentity = nil
-	if after.Annotations == nil {
-		after.Annotations = map[string]string{}
-	}
-	after.Annotations[leadership.RestoredAt], after.Annotations["agentcd.io/restored-sha256"] = time.Now().UTC().Format(time.RFC3339Nano), s.SHA256
-	must(leases.Update(ctx, after, metav1.UpdateOptions{}))
-	return nil
+func (m *management) Restore(ctx context.Context, s *Snapshot) error {
+	return contract.Try(func() {
+		contract.Check(s.verify())
+		uid, lease := m.offline(ctx)
+		contract.Ensuref(m.cluster == s.Cluster && m.namespace == s.Namespace && uid == s.ClusterUID, "backup belongs to a different cluster or namespace")
+		marker, resume := leadership.Maintenance+s.SHA256, lease.Spec.HolderIdentity != nil && strings.HasPrefix(*lease.Spec.HolderIdentity, leadership.Maintenance)
+		contract.Ensuref(!resume || *lease.Spec.HolderIdentity == marker, "another snapshot owns the incomplete restore")
+		plan, leases := contract.Must(s.compare(ctx, m.db, resume)), m.client.CoordinationV1().Leases(m.namespace)
+		lease.Spec.HolderIdentity = &marker
+		held := contract.Must(leases.Update(ctx, lease, metav1.UpdateOptions{}))
+		rerr := s.restore(ctx, m.db, plan)
+		contract.Ensuref(rerr == nil, "restore locked, retry this same snapshot: %w", rerr)
+		after := m.unchanged(ctx, s.ClusterUID, held, "cluster or lease changed during restore, verify before resuming")
+		after.Spec.HolderIdentity, after.Annotations = nil, contract.Pick(after.Annotations != nil, after.Annotations, map[string]string{})
+		after.Annotations[leadership.RestoredAt], after.Annotations["agentcd.io/restored-sha256"] = time.Now().UTC().Format(time.RFC3339Nano), s.SHA256
+		contract.Must(leases.Update(ctx, after, metav1.UpdateOptions{}))
+	})
 }

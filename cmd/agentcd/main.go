@@ -60,9 +60,8 @@ func main() {
 		os.Exit(1)
 	}
 }
-func ensure(ok bool, msg string) { contract.Ensure(ok, errors.New(msg)) }
 func kubeConfig(path, ua string, qps float32, burst int, timeout time.Duration, inCluster bool) *rest.Config {
-	cfg := contract.Must(map[bool]func() (*rest.Config, error){true: rest.InClusterConfig, false: func() (*rest.Config, error) { return clientcmd.BuildConfigFromFlags("", path) }}[path == "" && inCluster]())
+	cfg := contract.Must(contract.Pick(path == "" && inCluster, rest.InClusterConfig, func() (*rest.Config, error) { return clientcmd.BuildConfigFromFlags("", path) })())
 	cfg.QPS, cfg.Burst, cfg.Timeout, cfg.UserAgent = qps, burst, timeout, ua
 	return cfg
 }
@@ -79,15 +78,15 @@ func run() (err error) {
 	maint, ret, poll := flag.Duration("maintenance-interval", time.Hour, ""), flag.Duration("request-retention", 30*24*time.Hour, ""), flag.Duration("poll", 500*time.Millisecond, "")
 	flag.Parse()
 	o := serverOptions{*addr, *podIP, *cert, *key, *ns, *kcfg, *cluster, *aud, *regF, *evF, *maint, *ret, *poll, *ttl, *local, *showVer}
-	ensure(flag.NArg() == 0, "expected server flags or backup, verify-backup, restore")
+	contract.Ensuref(flag.NArg() == 0, "expected server flags or backup, verify-backup, restore")
 	if o.showVersion {
 		_, err = os.Stdout.WriteString(version + "\n")
 		return err
 	}
 	host, port, herr := net.SplitHostPort(o.address)
-	ensure(herr == nil && o.maintenance >= 5*time.Second && o.retention >= time.Second && o.ttl >= 0 && o.interval >= 50*time.Millisecond && o.cluster != "" && o.audience != "" && workflow.Name(o.ns), "invalid runtime configuration")
-	ensure(!o.local || net.ParseIP(host).IsLoopback() && o.podIP == "", "local HTTP requires a loopback IP")
-	ensure(o.local || o.cert != "" && o.key != "", "configure -tls-cert and -tls-key")
+	contract.Ensuref(herr == nil && o.maintenance >= 5*time.Second && o.retention >= time.Second && o.ttl >= 0 && o.interval >= 50*time.Millisecond && o.cluster != "" && o.audience != "" && workflow.Name(o.ns), "invalid runtime configuration")
+	contract.Ensuref(!o.local || net.ParseIP(host).IsLoopback() && o.podIP == "", "local HTTP requires a loopback IP")
+	contract.Ensuref(o.local || o.cert != "" && o.key != "", "configure -tls-cert and -tls-key")
 	cfg, pod := kubeConfig(o.config, "agentcd/"+version, 100, 200, 15*time.Second, true), contract.Must(os.Hostname())
 	otel.SetErrorHandler(telemetry.RedactedErrors())
 	signals := contract.Must(telemetry.New(context.Background(), version, o.cluster, o.ns, pod))
@@ -148,7 +147,7 @@ func (s *service) serve(ctx context.Context, stop context.CancelFunc, o serverOp
 		})
 	}()
 	go func() {
-		httpDone <- map[bool]func() error{true: srv.ListenAndServe, false: func() error { return srv.ListenAndServeTLS("", "") }}[o.local]()
+		httpDone <- contract.Pick(o.local, srv.ListenAndServe, func() error { return srv.ListenAndServeTLS("", "") })()
 	}()
 	slog.Info("starting agentcd", "version", version, "listen", o.address, "cluster", o.cluster, "namespace", o.ns)
 	select {
@@ -156,7 +155,7 @@ func (s *service) serve(ctx context.Context, stop context.CancelFunc, o serverOp
 	case err = <-engineDone:
 		engineDone = nil
 	case err = <-httpDone:
-		err = map[bool]error{false: err}[errors.Is(err, http.ErrServerClosed)]
+		err = contract.Pick[error](errors.Is(err, http.ErrServerClosed), nil, err)
 	}
 	s.api.Engine.Ready.Store(false)
 	stop()
@@ -171,35 +170,31 @@ func (s *service) serve(ctx context.Context, stop context.CancelFunc, o serverOp
 			return shutdown.Err()
 		}
 	}
-	if httpErr == nil && s.term.Release(shutdown) != nil {
-		slog.Warn("lease release failed, waiting for expiry")
-	}
+	contract.DoIf(httpErr == nil && s.term.Release(shutdown) != nil, func() { slog.Warn("lease release failed, waiting for expiry") })
 	return errors.Join(err, httpErr)
 }
 func management(ctx context.Context, action string, args []string) (err error) {
 	defer contract.Catch(&err)
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	file, kcfg, cluster, ns, confirm := fs.String("file", "", ""), new(string), new(string), new(string), new(string)
-	if action != "verify-backup" {
+	contract.DoIf(action != "verify-backup", func() {
 		kcfg, cluster, ns = fs.String("kubeconfig", "", ""), fs.String("cluster-id", "", ""), fs.String("namespace", "agentcd", "")
-	}
-	if action == "restore" {
-		confirm = fs.String("confirm-sha256", "", "")
-	}
+	})
+	contract.DoIf(action == "restore", func() { confirm = fs.String("confirm-sha256", "", "") })
 	if err = fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
 	contract.Check(err)
-	ensure(*file != "" && fs.NArg() == 0, "provide -file and no positional arguments")
+	contract.Ensuref(*file != "" && fs.NArg() == 0, "provide -file and no positional arguments")
 	out, snap := json.NewEncoder(os.Stdout), (*recovery.Snapshot)(nil)
 	if action != "backup" {
 		snap = contract.Must(recovery.Load(*file))
 		if action == "verify-backup" {
 			return out.Encode(snap.Summary())
 		}
-		ensure(*confirm == snap.SHA256, "restore requires the verified -confirm-sha256 value")
+		contract.Ensuref(*confirm == snap.SHA256, "restore requires the verified -confirm-sha256 value")
 	}
-	ensure(*kcfg != "" && *cluster != "" && workflow.Name(*ns), "specify -kubeconfig, -cluster-id and a valid namespace")
+	contract.Ensuref(*kcfg != "" && *cluster != "" && workflow.Name(*ns), "specify -kubeconfig, -cluster-id and a valid namespace")
 	m := contract.Must(recovery.Open(kubeConfig(*kcfg, "agentcd-"+action+"/"+version, 100, 150, 30*time.Second, false), *cluster, *ns))
 	if action == "backup" {
 		return out.Encode(contract.Must(m.Backup(ctx, *file)))

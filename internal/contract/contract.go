@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	j2 "encoding/json/v2"
+	"fmt"
 	"io"
 	"maps"
 	"math/bits"
@@ -121,6 +122,7 @@ var (
 		}
 		return s
 	})
+	numSpecs     = map[string][3]string{"waitSeconds": {"30", "INVALID_WAIT", "waitSeconds must be in 1..30"}, "limit": {"100", "INVALID_PAGE", "limit must be in 1..100"}, "revision": {"2147483647", "INVALID_REVISION", "revision must be a positive integer"}}
 	primSchemas  = map[string]schema{"s": {"type": "string"}, "i": {"type": "integer"}, "b": {"type": "boolean"}, "o": {"type": "object"}, "t": {"type": "string", "minLength": 1}, "n": {"type": "integer", "minimum": 0}, "d": {"type": "string", "format": "date-time"}, "as": {"type": "array", "items": schema{"type": "string"}}, "at": {"type": "array", "items": schema{"type": "string", "minLength": 1}}, "ao": {"type": "array", "items": schema{"type": "object"}}, "hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "ver": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"}, "pct": {"type": "integer", "minimum": 0, "maximum": 100}}
 	fieldOverlay = js[map[string]schema](`{"needs":{"type":["array","null"],"description":"Omit to depend on the previous step. [] starts an independent branch. Each dependency must be earlier in the plan."},"percent":{"minimum":0,"maximum":100},"minReady":{"minimum":1,"maximum":10000},"drainSeconds":{"minimum":1,"maximum":240},"strategy":{"enum":["blueGreen","canary"]},"previewDigest":{"pattern":"^[0-9a-f]{64}$"},"approvalDigest":{"pattern":"^[0-9a-f]{64}$"},"reconcileDigest":{"pattern":"^[0-9a-f]{64}$"},"cursor":{"description":"Opaque cursor from the same run. Reload run_context on expiration."},"waitSeconds":{"minimum":1,"maximum":30},"reason":{"maxLength":512},"limit":{"minimum":1,"maximum":100},"revision":{"minimum":1},"iteration":{"minimum":1},"baseRevision":{"minimum":1},"controlEpoch":{"minimum":1},"seconds":{"minimum":1,"maximum":86400},"leaseSeconds":{"minimum":1,"maximum":86400},"timeoutSeconds":{"minimum":1,"maximum":86400},"port":{"minimum":1,"maximum":65535},"replicas":{"minimum":0,"maximum":10000},"resumeAt":{"description":"Exact stepId and iteration. Use $end with iteration 1 after all branches finish, or rollback with cursor + 1 during a restore."},"externalTaskId":{"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$","description":"External correlation key. Does not replace requestId."},"requestId":{"pattern":"^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$","description":"UTC timestamp YYYYMMDDThhmmssZ and unique suffix, separated by a hyphen. Saved before sending. Reuse after any ambiguous response."},"control":{"enum":["pause","resume","takeover","renew","handback","cancel","resolve"]},"businessVerdict":{"enum":["Passed","Failed","Inconclusive"],"description":"Caller assessment of this decision, with reason and evidenceRefs. Never derived from runState."},"decision":{"enum":["continue","takeover","stop"]},"resolution":{"enum":["Succeeded","Failed"]},"template":{"description":"Name of an administrator-registered Job template for this target."},"evidence":{"minLength":4,"maxLength":512,"description":"Reference to confirmed external completion evidence, without credentials."}}`)
 	namedShapes  = map[string][3]string{"err": {"o:code message status retryable", "code:t message:s status:i retryable:b requestId:t"}, "rl": {"a:type reversibility count runId operationId template status receiptRecorded", ""}, "req": {"a:requestId target runId kind digest state createdAt expiresAt", "requestId:t runId:t target:Target kind:t digest:t state:e(Pending|Applied|Rejected)"}, "al": {"a:target", "target:Target error:err", `{"oneOf":[{"required":["state","appDigest","strategy","nextSlot"]},{"required":["error"]}]}`}, "vers": {"o:", "declared:n registered:n limit:n remaining:n archivedIdentities:n", `{"properties":{"protected":{"type":["array","null"],"items":{"type":"string"}}}}`}, "ib": {"a:target", "target:Target cursor:s subscription:s reconciliation:o reconcileDigest:s latestSequence:i floor:i acknowledged:i error:err events:[]DeliveryEvent pending:[]PendingWork", `{"oneOf":[{"required":["events","cursor","acknowledged","latestSequence","floor"]},{"required":["pending"]},{"required":["error"]}],"dependentRequired":{"reconciliation":["reconcileDigest"],"reconcileDigest":["reconciliation"]}}`}, "act": {"a:tool arguments", "tool:t arguments:o required:at choices:at available:b requiresRole:e(approval|collaboration|operations|diagnostics|onboarding|management|artifacts|governance)", `{"properties":{"choiceInputs":{"type":"object","additionalProperties":{"type":"object","required":["required"],"properties":{"required":{"type":"array","items":{"type":"string","minLength":1}}}}}},"allOf":[{"if":{"properties":{"tool":{"const":"run_decide"}},"required":["tool"]},"then":{"required":["choices","required","choiceInputs"]}}]}`}, "rel": {"o:", "approvalPolicy:ApprovalPolicy approval:o(id,status,scope,approvalDigest,subject,deadline) artifactPolicy:ArtifactPolicy protection:Protection incident:o rollbackLimits:rl candidate:o(version;version:t) stable:o(version;version:t) strategy:e(blueGreen|canary) result:e(InProgress|Blocked|Restoring|Adopted|Promoted|Restored|RecoveryRequired|NotPromoted)", `{"properties":{"risk":{"type":"object","properties":{"onBreach":{"type":"string","enum":["rollback","pause"]},"onDecisionTimeout":{"type":"string","enum":["rollback","pause"]},"decisionTimeoutSeconds":{"type":"integer","minimum":1,"maximum":86400}}}}}`}, "out": {"o:durationSeconds resourceVerification businessVerdict deliveryOutcome recovery requiresAction", "@DeliveryOutcome resourceVerification:e(Passed|NotVerified) verdictSource:e(ExternalAgent) businessVerdict:e(Passed|Failed|Inconclusive|NotEvaluated) deliveryOutcome:e(InProgress|Promoted|Adopted|Blocked|Restoring|Restored|NotPromoted|RecoveryRequired|Repaired|Completed|Failed|Cancelled) recovery:e(NotRequired|Required|Running|Succeeded|Failed|Cancelled)", `{"additionalProperties":false,"allOf":[{"if":{"properties":{"deliveryOutcome":{"const":"Promoted"}},"required":["deliveryOutcome"]},"then":{"required":["stableVersion","requestedVersion"]}}]}`}}
@@ -152,33 +154,77 @@ func Catch(err *error) {
 		}
 	}
 }
+func Try(fn func()) (err error) {
+	defer Catch(&err)
+	fn()
+	return nil
+}
 func Ensure(ok bool, err error) {
 	if !ok {
 		panic(failErr{err})
 	}
 }
-func Check(err error) { Ensure(err == nil, err) }
+func Ensuref(ok bool, format string, args ...any) { Ensure(ok, fmt.Errorf(format, args...)) }
+func Check(err error)                             { Ensure(err == nil, err) }
 func Must[T any](x T, err error) T {
 	Check(err)
 	return x
 }
-func Strict(b []byte, out any) error      { return j2.Unmarshal(b, out, j2.RejectUnknownMembers(true)) }
-func oneOf(s string, vals ...string) bool { return slices.Contains(vals, s) }
-func blank(s string) bool                 { return strings.TrimSpace(s) == "" }
-func Core(name string) bool               { return opOf(opIndex, name).role == "core" }
-func ValidUntil(s string) bool            { return strings.Contains(untils, " "+s+" ") }
-func NestedTarget(op Operation) bool      { return strings.Contains(nestedKinds, " "+op.Kind+" ") }
-func CommandFields(kind string) []string  { return slices.Clone(opOf(kindInfo, kind).names) }
-func ToolRole(name string) string         { return opOf(opIndex, name).role }
-func (op Operation) Preview(a Args) bool {
-	return oneOf(op.Kind, "adopt", "repair") && a.Mode == "preview"
+func Must2[A, B any](a A, b B, err error) (A, B) {
+	Check(err)
+	return a, b
 }
-func b2u(ok bool, bit uint) uint64 {
+func Pick[T any](ok bool, a, b T) T {
 	if ok {
-		return 1 << bit
+		return a
 	}
-	return 0
+	return b
 }
+func As[T any](x any) (z T) {
+	z, _ = x.(T)
+	return
+}
+func PutIf[K comparable, V any](m map[K]V, ok bool, k K, v V) {
+	if ok {
+		m[k] = v
+	}
+}
+func Deref[T any](p *T) (z T) {
+	if p != nil {
+		return *p
+	}
+	return
+}
+func SetIf[T any](d *T, ok bool, v T) {
+	if ok {
+		*d = v
+	}
+}
+func AddIf[T any](s *[]T, ok bool, x T) {
+	if ok {
+		*s = append(*s, x)
+	}
+}
+func DoIf(ok bool, fns ...func()) {
+	if ok {
+		for _, f := range fns {
+			f()
+		}
+	}
+}
+func ErrOnly[T any](_ T, err error) error     { return err }
+func OneOf[T comparable](x T, vals ...T) bool { return slices.Contains(vals, x) }
+func Strict(b []byte, out any) error          { return j2.Unmarshal(b, out, j2.RejectUnknownMembers(true)) }
+func blank(s string) bool                     { return strings.TrimSpace(s) == "" }
+func Core(name string) bool                   { return opOf(opIndex, name).role == "core" }
+func ValidUntil(s string) bool                { return strings.Contains(untils, " "+s+" ") }
+func NestedTarget(op Operation) bool          { return strings.Contains(nestedKinds, " "+op.Kind+" ") }
+func CommandFields(kind string) []string      { return slices.Clone(opOf(kindInfo, kind).names) }
+func ToolRole(name string) string             { return opOf(opIndex, name).role }
+func (op Operation) Preview(a Args) bool {
+	return OneOf(op.Kind, "adopt", "repair") && a.Mode == "preview"
+}
+func b2u(ok bool, bit uint) uint64 { return Pick[uint64](ok, 1<<bit, 0) }
 func inputMask(in *v.Input) uint64 {
 	return b2u(in.ExternalTaskID != "", 0) | b2u(in.Lane != "", 1) | b2u(in.ApprovalDigest != "", 2) | b2u(in.Assignee != "", 3) | b2u(in.ReconcileDigest != "", 4) | b2u(in.EventID != "", 5) | b2u(in.FromRoute != "", 6) | b2u(in.ToRoute != "", 7) | b2u(in.Subscription != "", 8) | b2u(len(in.EventTypes) > 0, 9) | b2u(in.Cursor != "", 10) | b2u(in.Image != "", 11) | b2u(in.ReleaseVersion != "", 12) | b2u(in.Mode != "", 13) | b2u(in.AppDigest != "", 14) | b2u(in.BusinessVerdict != "", 15) | b2u(in.PreviewDigest != "", 16) | b2u(in.Reason != "", 17) | b2u(len(in.EvidenceRefs) > 0, 18) | b2u(in.Target != nil, 19) | b2u(in.Action != nil, 20) | b2u(in.RunID != "", 21) | b2u(in.BaseRevision != 0, 22) | b2u(in.Epoch != 0, 23) | b2u(in.StepID != "", 24) | b2u(in.Iteration != 0, 25) | b2u(in.Decision != "", 26) | b2u(in.Control != "", 27) | b2u(in.LeaseSeconds != 0, 28) | b2u(in.ResumeAt != nil, 29) | b2u(in.CancelActive, 30) | b2u(in.OperationID != "", 31) | b2u(in.Resolution != "", 32) | b2u(in.Evidence != "", 33) | b2u(in.Timeout != 0, 34)
 }
@@ -234,7 +280,7 @@ func (op Operation) Command(a Args) v.Command {
 	return cmd
 }
 func Number(name, value string) (int, error) {
-	sp := map[string][3]string{"waitSeconds": {"30", "INVALID_WAIT", "waitSeconds must be in 1..30"}, "limit": {"100", "INVALID_PAGE", "limit must be in 1..100"}, "revision": {"2147483647", "INVALID_REVISION", "revision must be a positive integer"}}[name]
+	sp := numSpecs[name]
 	maxN, _ := strconv.ParseInt(sp[0], 10, 32)
 	if n, err := strconv.ParseInt(value, 10, 32); maxN > 0 && err == nil && n >= 1 && n <= maxN {
 		return int(n), nil
@@ -314,8 +360,8 @@ func (op Operation) Validate(a Args) error {
 		return v.Err(400, "INVALID_ARGUMENT", "unexpected field %s", argBitNames[bits.TrailingZeros64(present&^info.allowed)])
 	case info.required&^present != 0:
 		return v.Err(400, "INVALID_ARGUMENT", "missing %s", argBitNames[bits.TrailingZeros64(info.required&^present)])
-	case a.ExternalTaskID != "" && a.RunID != "" || op.Name == "release_rollback" && (a.SourceRunID != "" && (a.Target == nil || a.RunID != "" || a.Epoch != 0 || a.BaseRevision != 0 || a.StepID != "" || a.Iteration != 0 || a.BusinessVerdict != "" || a.CancelActive) || a.SourceRunID == "" && (a.RunID == "" || a.Target != nil || a.BaseRevision <= 0 || a.Epoch <= 0 || (a.StepID == "") != (a.Iteration == 0) || a.Iteration < 0 || a.StepID != "" && a.CancelActive || a.StepID == "" && a.BusinessVerdict != "")) || oneOf(op.Name, "operation_submit", "run_control", "run_decide") && (a.Control == "rollback" || a.Decision == "rollback" || a.Action != nil && a.Action.Type == "rollback") || (op.Name == "app_repair" || op.Name == "app_adopt") && (op.Preview(a) && (a.RequestID != "" || a.PreviewDigest != "" || a.ApprovalDigest != "" || a.Reason != "" || len(a.EvidenceRefs) > 0) || !op.Preview(a) && (a.Mode != "apply" || a.PreviewDigest == "" || blank(a.Reason) || op.Kind == "adopt" && a.ReleaseVersion == "")) || op.Name == "identity_get" && a.View != "" && a.View != "permissions" ||
-		op.Name == "app_inspect" && !oneOf(a.View, "", "all", "summary", "live", "permissions", "diagnosis") || (op.Name == "run_watch" || op.Name == "run_context") && (!ValidUntil(a.Until) || op.Name == "run_context" && !oneOf(a.View, "", "summary", "full")) || (op.Name == "request_get" || op.Name == "request_list") && (a.RequestID != "" && (a.ExternalTaskID != "" || a.View != "" || a.Namespace != "" || a.App != "" || a.Limit != 0 || a.After != "") || a.RequestID == "" && (!(a.View == "recent" || a.View == "unresolved" || op.Name == "request_list" && a.View == "") || (a.Namespace == "") != (a.App == ""))) || op.Name == "agent_inbox" && (!oneOf(a.View, "", "events", "pending", "actionable") || (a.View == "actionable" || a.View == "pending") && (a.Subscription != "" || a.Namespace != "" && a.After != "" || a.View == "pending" && a.WaitSeconds != 0) || (a.Namespace == "") != (a.App == "")):
+	case a.ExternalTaskID != "" && a.RunID != "" || op.Name == "release_rollback" && (a.SourceRunID != "" && (a.Target == nil || a.RunID != "" || a.Epoch != 0 || a.BaseRevision != 0 || a.StepID != "" || a.Iteration != 0 || a.BusinessVerdict != "" || a.CancelActive) || a.SourceRunID == "" && (a.RunID == "" || a.Target != nil || a.BaseRevision <= 0 || a.Epoch <= 0 || (a.StepID == "") != (a.Iteration == 0) || a.Iteration < 0 || a.StepID != "" && a.CancelActive || a.StepID == "" && a.BusinessVerdict != "")) || OneOf(op.Name, "operation_submit", "run_control", "run_decide") && (a.Control == "rollback" || a.Decision == "rollback" || a.Action != nil && a.Action.Type == "rollback") || (op.Name == "app_repair" || op.Name == "app_adopt") && (op.Preview(a) && (a.RequestID != "" || a.PreviewDigest != "" || a.ApprovalDigest != "" || a.Reason != "" || len(a.EvidenceRefs) > 0) || !op.Preview(a) && (a.Mode != "apply" || a.PreviewDigest == "" || blank(a.Reason) || op.Kind == "adopt" && a.ReleaseVersion == "")) || op.Name == "identity_get" && a.View != "" && a.View != "permissions" ||
+		op.Name == "app_inspect" && !OneOf(a.View, "", "all", "summary", "live", "permissions", "diagnosis") || (op.Name == "run_watch" || op.Name == "run_context") && (!ValidUntil(a.Until) || op.Name == "run_context" && !OneOf(a.View, "", "summary", "full")) || (op.Name == "request_get" || op.Name == "request_list") && (a.RequestID != "" && (a.ExternalTaskID != "" || a.View != "" || a.Namespace != "" || a.App != "" || a.Limit != 0 || a.After != "") || a.RequestID == "" && (!(a.View == "recent" || a.View == "unresolved" || op.Name == "request_list" && a.View == "") || (a.Namespace == "") != (a.App == ""))) || op.Name == "agent_inbox" && (!OneOf(a.View, "", "events", "pending", "actionable") || (a.View == "actionable" || a.View == "pending") && (a.Subscription != "" || a.Namespace != "" && a.After != "" || a.View == "pending" && a.WaitSeconds != 0) || (a.Namespace == "") != (a.App == "")):
 		return v.Err(400, "INVALID_ARGUMENT", "invalid %s arguments", op.Name)
 	}
 	return nil
@@ -345,10 +391,10 @@ func ValidateCommand(c v.Command) error {
 	for i, k := range in.EventTypes {
 		badEv = badEv || !slices.Contains(v.EventTypes, k) || slices.Contains(in.EventTypes[:i], k)
 	}
-	if badEv || in.ExternalTaskID != "" && (!isIdent(in.ExternalTaskID, 128, false, "_.:/-") || in.RunID != "" || c.Kind != "release" && c.Kind != "operation") || len(in.Reason) > 512 || len(in.EvidenceRefs) > 8 || len(in.EvidenceRefs) > 0 && v.Size(in.EvidenceRefs) > 1024 || in.ApprovalDigest != "" && !isHex64(in.ApprovalDigest) || in.BusinessVerdict != "" && (!oneOf(in.BusinessVerdict, "Passed", "Failed", "Inconclusive") || noReason || len(in.EvidenceRefs) == 0 || in.Decision == "" || (in.Decision == "continue") != (in.BusinessVerdict == "Passed") || in.Decision == "takeover") || c.Kind != "coordinate" && (in.LeaseSeconds < 0 || in.LeaseSeconds > 86400 || in.LeaseSeconds != 0 && in.Control != "renew" && in.Control != "takeover" && in.Decision != "takeover") ||
-		c.Kind == "propose" && (noReason || !oneOf(in.Mode, "release", "repair", "adopt") || badPrev || len(in.EvidenceRefs) == 0 || in.Mode == "repair" && in.ReleaseVersion != "" || in.Mode != "repair" && badVer) || (c.Kind == "review" || c.Kind == "vote") && (noReason || !isHex64(in.ApprovalDigest) || in.Mode != "reject" && in.Mode != "approve" && !(c.Kind == "review" && in.Mode == "withdraw") || c.Kind == "vote" && (in.BaseRevision < 1 || in.Epoch < 1 || in.RunID == "" || in.StepID == "" || in.Iteration < 1 || len(in.EvidenceRefs) == 0)) || c.Kind == "coordinate" && (in.RunID == "" || in.BaseRevision < 1 || in.Epoch < 1 || noReason || !oneOf(in.Mode, "claim", "renew", "offer", "accept", "withdraw", "release") || in.Mode == "offer" && (len(in.Assignee) > 253 || blank(in.Assignee) || strings.ContainsAny(in.Assignee, " \r\n\t\x00")) || in.Mode != "offer" && in.Assignee != "" || in.LeaseSeconds != 0 && (in.LeaseSeconds < 5 || in.LeaseSeconds > 3600 || !oneOf(in.Mode, "claim", "renew", "accept"))) ||
-		c.Kind == "delivery" && (!oneOf(in.Lane, "", "standard", "incident") || noReason || len(in.EventID) > 80 || !(in.Mode == "isolate" && in.EventID != "" && in.FromRoute == "" && in.ToRoute == "" || (in.Mode == "replay" || in.Mode == "migrate") && isHex64(in.FromRoute) && isHex64(in.ToRoute) && (in.Mode == "replay" && in.FromRoute == in.ToRoute || in.Mode == "migrate" && in.FromRoute != in.ToRoute && in.EventID == ""))) || (c.Kind == "subscribe" || c.Kind == "unsubscribe") && (!(c.Kind == "unsubscribe" && in.Subscription == "_inbox") && !isIdent(in.Subscription, 63, true, "-") || len(in.Cursor) > 80) || c.Kind == "inboxAck" && (in.Cursor == "" || len(in.Cursor) > 80 || in.Subscription != "" && !isIdent(in.Subscription, 63, true, "-") || in.ReconcileDigest != "" && !isHex64(in.ReconcileDigest)) || c.Kind == "repair" && (badPrev || noReason) || c.Kind == "adopt" && (badVer || badPrev || noReason) || c.Kind == "release" && (badVer || badPrev) || c.Kind == "register" && (badVer || len(in.Image) > 326 || !imgOK || len(imgP) == 0 || !isHex64(imgD) || strings.ContainsFunc(imgP, func(r rune) bool { return !isAlnum(r, false) && !strings.ContainsRune("./_:-", r) })) || c.Kind == "manage" && (!oneOf(in.Mode, "active", "suspended", "archived") || !isHex64(in.AppDigest) || noReason) ||
-		c.Kind == "operation" && (in.Action == nil || in.Timeout < 0 || in.Timeout > 86400 || in.RunID == "" && (in.Epoch != 0 || in.BaseRevision != 0) || in.Action.Type == "rollback" && ((in.RunID == "") == (in.Action.SourceRunID == "") || in.Action.SourceRunID != "" && !isIdent(in.Action.SourceRunID, 63, true, "-")) || in.RunID != "" && oneOf(in.Action.Type, "decision", "wait")) || c.Kind == "control" && (!oneOf(in.Control, "pause", "resume", "takeover", "renew", "handback", "cancel", "rollback", "resolve") || in.ResumeAt != nil && !oneOf(in.Control, "handback", "resume") || in.CancelActive && !oneOf(in.Control, "takeover", "pause", "cancel", "handback", "rollback") || (in.OperationID != "" || in.Resolution != "" || in.Evidence != "") && in.Control != "resolve") || c.Kind == "decide" && (in.StepID == "" || in.Iteration < 1 || !oneOf(in.Decision, "continue", "takeover", "rollback", "stop")) {
+	if badEv || in.ExternalTaskID != "" && (!isIdent(in.ExternalTaskID, 128, false, "_.:/-") || in.RunID != "" || c.Kind != "release" && c.Kind != "operation") || len(in.Reason) > 512 || len(in.EvidenceRefs) > 8 || len(in.EvidenceRefs) > 0 && v.Size(in.EvidenceRefs) > 1024 || in.ApprovalDigest != "" && !isHex64(in.ApprovalDigest) || in.BusinessVerdict != "" && (!OneOf(in.BusinessVerdict, "Passed", "Failed", "Inconclusive") || noReason || len(in.EvidenceRefs) == 0 || in.Decision == "" || (in.Decision == "continue") != (in.BusinessVerdict == "Passed") || in.Decision == "takeover") || c.Kind != "coordinate" && (in.LeaseSeconds < 0 || in.LeaseSeconds > 86400 || in.LeaseSeconds != 0 && in.Control != "renew" && in.Control != "takeover" && in.Decision != "takeover") ||
+		c.Kind == "propose" && (noReason || !OneOf(in.Mode, "release", "repair", "adopt") || badPrev || len(in.EvidenceRefs) == 0 || in.Mode == "repair" && in.ReleaseVersion != "" || in.Mode != "repair" && badVer) || (c.Kind == "review" || c.Kind == "vote") && (noReason || !isHex64(in.ApprovalDigest) || in.Mode != "reject" && in.Mode != "approve" && !(c.Kind == "review" && in.Mode == "withdraw") || c.Kind == "vote" && (in.BaseRevision < 1 || in.Epoch < 1 || in.RunID == "" || in.StepID == "" || in.Iteration < 1 || len(in.EvidenceRefs) == 0)) || c.Kind == "coordinate" && (in.RunID == "" || in.BaseRevision < 1 || in.Epoch < 1 || noReason || !OneOf(in.Mode, "claim", "renew", "offer", "accept", "withdraw", "release") || in.Mode == "offer" && (len(in.Assignee) > 253 || blank(in.Assignee) || strings.ContainsAny(in.Assignee, " \r\n\t\x00")) || in.Mode != "offer" && in.Assignee != "" || in.LeaseSeconds != 0 && (in.LeaseSeconds < 5 || in.LeaseSeconds > 3600 || !OneOf(in.Mode, "claim", "renew", "accept"))) ||
+		c.Kind == "delivery" && (!OneOf(in.Lane, "", "standard", "incident") || noReason || len(in.EventID) > 80 || !(in.Mode == "isolate" && in.EventID != "" && in.FromRoute == "" && in.ToRoute == "" || (in.Mode == "replay" || in.Mode == "migrate") && isHex64(in.FromRoute) && isHex64(in.ToRoute) && (in.Mode == "replay" && in.FromRoute == in.ToRoute || in.Mode == "migrate" && in.FromRoute != in.ToRoute && in.EventID == ""))) || (c.Kind == "subscribe" || c.Kind == "unsubscribe") && (!(c.Kind == "unsubscribe" && in.Subscription == "_inbox") && !isIdent(in.Subscription, 63, true, "-") || len(in.Cursor) > 80) || c.Kind == "inboxAck" && (in.Cursor == "" || len(in.Cursor) > 80 || in.Subscription != "" && !isIdent(in.Subscription, 63, true, "-") || in.ReconcileDigest != "" && !isHex64(in.ReconcileDigest)) || c.Kind == "repair" && (badPrev || noReason) || c.Kind == "adopt" && (badVer || badPrev || noReason) || c.Kind == "release" && (badVer || badPrev) || c.Kind == "register" && (badVer || len(in.Image) > 326 || !imgOK || len(imgP) == 0 || !isHex64(imgD) || strings.ContainsFunc(imgP, func(r rune) bool { return !isAlnum(r, false) && !strings.ContainsRune("./_:-", r) })) || c.Kind == "manage" && (!OneOf(in.Mode, "active", "suspended", "archived") || !isHex64(in.AppDigest) || noReason) ||
+		c.Kind == "operation" && (in.Action == nil || in.Timeout < 0 || in.Timeout > 86400 || in.RunID == "" && (in.Epoch != 0 || in.BaseRevision != 0) || in.Action.Type == "rollback" && ((in.RunID == "") == (in.Action.SourceRunID == "") || in.Action.SourceRunID != "" && !isIdent(in.Action.SourceRunID, 63, true, "-")) || in.RunID != "" && OneOf(in.Action.Type, "decision", "wait")) || c.Kind == "control" && (!OneOf(in.Control, "pause", "resume", "takeover", "renew", "handback", "cancel", "rollback", "resolve") || in.ResumeAt != nil && !OneOf(in.Control, "handback", "resume") || in.CancelActive && !OneOf(in.Control, "takeover", "pause", "cancel", "handback", "rollback") || (in.OperationID != "" || in.Resolution != "" || in.Evidence != "") && in.Control != "resolve") || c.Kind == "decide" && (in.StepID == "" || in.Iteration < 1 || !OneOf(in.Decision, "continue", "takeover", "rollback", "stop")) {
 		return v.Err(422, "INVALID_PLAN", "invalid %s arguments", c.Kind)
 	}
 	return nil
@@ -365,7 +411,7 @@ func (op Operation) ValidateReply(raw json.RawMessage, args Args, mutationID str
 	var val map[string]any
 	Check(json.Unmarshal(raw, &val))
 	Check(Must(compile.(func() (*jsonschema.Resolved, error))()).Validate(val))
-	expectedID := map[bool]string{false: mutationID, true: args.RequestID}[op.Name == "request_get"]
+	expectedID := Pick(op.Name == "request_get", args.RequestID, mutationID)
 	Ensure(!(expectedID != "" && val["requestId"] != expectedID || op.Name == "request_get" && expectedID == "" && val["items"] == nil || op.Preview(args) && val["allowed"] == nil || args.RunID != "" && (mutationID != "" || op.Name == "run_context" || op.Name == "run_watch") && val["runId"] != args.RunID), io.ErrUnexpectedEOF)
 	return nil
 }
@@ -382,11 +428,6 @@ func errorShape() schema {
 func (op Operation) Schema() schema        { return cachedSchemas()[0][op.Name] }
 func (op Operation) successSchema() schema { return cachedSchemas()[1][op.Name] }
 func (op Operation) OutputSchema() schema  { return cachedSchemas()[2][op.Name] }
-func setIf(m schema, k string, ok bool, val any) {
-	if ok {
-		m[k] = val
-	}
-}
 func OpenAPI(version string) map[string]any {
 	b := maps.Clone(openAPIBase())
 	b["info"] = schema{"title": "AgentCD", "version": version}
@@ -394,8 +435,8 @@ func OpenAPI(version string) map[string]any {
 }
 func objects(req string, p schema) schema {
 	s := schema{"type": "object"}
-	setIf(s, "required", req != "", strings.Fields(req))
-	setIf(s, "properties", len(p) > 0, p)
+	PutIf(s, req != "", "required", any(strings.Fields(req)))
+	PutIf(s, len(p) > 0, "properties", any(p))
 	return s
 }
 func mergeJS(s schema, raw string) schema {
@@ -423,9 +464,9 @@ func parseType(k string) schema {
 	case namedShapes[k][0] != "":
 		d := namedShapes[k]
 		s := mergeJS(objects(d[0][2:], props(d[1])), d[2])
-		return map[bool]schema{false: s, true: arrayOf(s)}[d[0][0] == 'a']
+		return Pick(d[0][0] == 'a', arrayOf(s), s)
 	case k == "relP" || k == "relC":
-		return mergeJS(parseType("rel"), `{"required":["candidate","`+map[string]string{"relP": "risk", "relC": "result"}[k]+`","strategy"]}`)
+		return mergeJS(parseType("rel"), `{"required":["candidate","`+Pick(k == "relP", "risk", "result")+`","strategy"]}`)
 	case k == "arch":
 		return arrayOf(schema{"oneOf": []schema{objects("runId digest kind runState endedAt", props("runId:s kind:s digest:s runState:s endedAt:s release:rel")), of[v.Registration]()}})
 	case k[0] == 'e' && k[1] == '(':
@@ -435,7 +476,7 @@ func parseType(k string) schema {
 	case k[0] == '[' || k[0] == 'o' && k[1] == '(':
 		req, decl, _ := strings.Cut(strings.TrimPrefix(k[1:len(k)-1], "("), ";")
 		s := objects(strings.ReplaceAll(req, ",", " "), props(decl))
-		return map[bool]schema{false: s, true: arrayOf(s)}[k[0] == '[']
+		return Pick(k[0] == '[', arrayOf(s), s)
 	}
 	return infer(refTypes[k])
 }
@@ -458,31 +499,29 @@ func props(decl string) schema {
 func buildOpenAPIBase() schema {
 	paths, argsP, ct := map[string]schema{}, of[Args]()["properties"].(schema), func(s schema) schema { return schema{"application/json": schema{"schema": s}} }
 	for _, op := range Operations {
-		if op.Method != "LOCAL" {
-			spec, params := op.buildSchema(argsP), []schema(nil)
-			p := spec["properties"].(schema)
-			req, _ := spec["required"].([]string)
-			for _, name := range map[bool][]string{false: opIndex[op.Name].names, true: {"requestId"}}[op.Name == "request_get"] {
-				hdr := name == "requestId" && op.Method != "GET"
-				if in := map[bool]string{true: "path", false: map[bool]string{true: "header", false: "query"}[hdr]}[strings.Contains(op.Path, "{"+name+"}")]; in != "query" || op.Method == "GET" {
-					params = append(params, schema{"in": in, "name": map[bool]string{false: name, true: "Idempotency-Key"}[hdr], "required": in == "path" || hdr && !oneOf(op.Kind, "adopt", "repair") || slices.Contains(req, name), "schema": p[name]})
-					delete(p, name)
-					req = slices.DeleteFunc(req, func(f string) bool { return f == name })
-				}
-			}
-			delete(spec, "required")
-			setIf(spec, "required", len(req) > 0, req)
-			shape := asReceipt(op.successSchema(), op.Name == "request_get")
-			resps := schema{"200": schema{"description": "Observed state or the result of a replay", "content": ct(shape)}, "default": schema{"description": "Structured command or transport error", "content": ct(schema{"$ref": "#/components/schemas/Error"})}}
-			setIf(resps, "202", op.Kind != "", schema{"description": "Persisted request. Check runState and commandState before advancing.", "headers": schema{"Location": schema{"schema": schema{"type": "string"}}}, "content": ct(asReceipt(shape, oneOf(op.Kind, "repair", "adopt")))})
-			method := schema{"operationId": op.Name, "description": op.Description, "responses": resps}
-			setIf(method, "parameters", len(params) > 0, params)
-			setIf(method, "requestBody", op.Method != "GET", schema{"required": true, "content": ct(spec)})
-			if paths[op.Path] == nil {
-				paths[op.Path] = schema{}
-			}
-			paths[op.Path][strings.ToLower(op.Method)] = method
+		if op.Method == "LOCAL" {
+			continue
 		}
+		spec, params := op.buildSchema(argsP), []schema(nil)
+		p, req := spec["properties"].(schema), As[[]string](spec["required"])
+		for _, name := range Pick(op.Name == "request_get", []string{"requestId"}, opIndex[op.Name].names) {
+			hdr := name == "requestId" && op.Method != "GET"
+			if in := Pick(strings.Contains(op.Path, "{"+name+"}"), "path", Pick(hdr, "header", "query")); in != "query" || op.Method == "GET" {
+				params = append(params, schema{"in": in, "name": Pick(hdr, "Idempotency-Key", name), "required": in == "path" || hdr && !OneOf(op.Kind, "adopt", "repair") || slices.Contains(req, name), "schema": p[name]})
+				delete(p, name)
+				req = slices.DeleteFunc(req, func(f string) bool { return f == name })
+			}
+		}
+		delete(spec, "required")
+		PutIf(spec, len(req) > 0, "required", any(req))
+		shape := asReceipt(op.successSchema(), op.Name == "request_get")
+		resps := schema{"200": schema{"description": "Observed state or the result of a replay", "content": ct(shape)}, "default": schema{"description": "Structured command or transport error", "content": ct(schema{"$ref": "#/components/schemas/Error"})}}
+		PutIf(resps, op.Kind != "", "202", any(schema{"description": "Persisted request. Check runState and commandState before advancing.", "headers": schema{"Location": schema{"schema": schema{"type": "string"}}}, "content": ct(asReceipt(shape, OneOf(op.Kind, "repair", "adopt")))}))
+		method := schema{"operationId": op.Name, "description": op.Description, "responses": resps}
+		PutIf(method, len(params) > 0, "parameters", any(params))
+		PutIf(method, op.Method != "GET", "requestBody", any(schema{"required": true, "content": ct(spec)}))
+		PutIf(paths, paths[op.Path] == nil, op.Path, schema{})
+		paths[op.Path][strings.ToLower(op.Method)] = method
 	}
 	base := js[schema](`{"openapi":"3.1.0","security":[{"agentToken":[]}],"components":{"securitySchemes":{"agentToken":{"type":"http","scheme":"bearer","description":"Kubernetes token for the configured AgentCD audience"}}}}`)
 	base["paths"], base["components"].(schema)["schemas"] = paths, schema{"Error": errorShape()}
@@ -499,7 +538,7 @@ func infer(t reflect.Type) schema {
 	case k == reflect.Slice:
 		return arrayOf(infer(t.Elem()))
 	case k != reflect.Struct:
-		return schema{"type": cmp.Or(map[reflect.Kind]string{reflect.Int: "integer", reflect.Int64: "integer", reflect.Bool: "boolean"}[k], "string")}
+		return schema{"type": Pick(k == reflect.Int || k == reflect.Int64, "integer", Pick(k == reflect.Bool, "boolean", "string"))}
 	}
 	p, req := schema{}, []string(nil)
 	for i := range t.NumField() {
@@ -515,13 +554,13 @@ func infer(t reflect.Type) schema {
 		}
 	}
 	res := schema{"type": "object", "properties": p, "additionalProperties": false}
-	setIf(res, "required", len(req) > 0, req)
+	PutIf(res, len(req) > 0, "required", any(req))
 	if t == reflect.TypeFor[v.Action]() {
 		names, variants := slices.DeleteFunc(slices.Sorted(maps.Keys(v.Actions)), func(n string) bool { return n == "rollback" }), []schema(nil)
 		for _, n := range names {
 			af := v.Actions[n]
-			vnt := mergeJS(schema{"properties": schema{"type": schema{"const": n}}, "propertyNames": schema{"enum": strings.Fields("type " + af.Required + " " + af.Optional)}}, map[string]string{"drain": `{"properties":{"track":{"type":"string","enum":["stable","candidate"]},"seconds":{"type":"integer","minimum":1,"maximum":240}}}`, "configure": `{"anyOf":[{"required":["configMap"]},{"required":["secret"]}]}`}[n])
-			setIf(vnt, "required", af.Required != "", strings.Fields(af.Required))
+			vnt := mergeJS(schema{"properties": schema{"type": schema{"const": n}}, "propertyNames": schema{"enum": strings.Fields("type " + af.Required + " " + af.Optional)}}, Pick(n == "drain", `{"properties":{"track":{"type":"string","enum":["stable","candidate"]},"seconds":{"type":"integer","minimum":1,"maximum":240}}}`, Pick(n == "configure", `{"anyOf":[{"required":["configMap"]},{"required":["secret"]}]}`, "")))
+			PutIf(vnt, af.Required != "", "required", any(strings.Fields(af.Required)))
 			variants = append(variants, vnt)
 		}
 		res["oneOf"], p["type"].(schema)["enum"] = variants, names
@@ -535,7 +574,7 @@ func (op Operation) buildSchema(all schema) schema {
 		p[field] = all[field]
 	}
 	maps.Copy(p, props(sp.inP))
-	setIf(p, "eventTypes", op.Name == "event_subscribe", schema{"type": "array", "items": schema{"type": "string", "enum": v.EventTypes}, "uniqueItems": true, "maxItems": len(v.EventTypes)})
+	PutIf(p, op.Name == "event_subscribe", "eventTypes", any(schema{"type": "array", "items": schema{"type": "string", "enum": v.EventTypes}, "uniqueItems": true, "maxItems": len(v.EventTypes)}))
 	res := mergeJS(objects(sp.req, p), sp.inX)
 	res["additionalProperties"] = false
 	return res

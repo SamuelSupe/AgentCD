@@ -84,70 +84,44 @@ type (
 		Layers    []descriptor `json:"layers"`
 		Manifests []descriptor `json:"manifests"`
 	}
-	failErr struct{ err error }
 )
 
 var nextPage = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="?next"?`)
 
-func catch(err *error) {
-	if r := recover(); r != nil {
-		if f, ok := r.(failErr); ok {
-			*err = f.err
-		} else {
-			panic(r)
-		}
-	}
-}
-func ensure(ok bool, format string, args ...any) {
-	if !ok {
-		panic(failErr{fmt.Errorf(format, args...)})
-	}
-}
-func pick[T any](c bool, a, b T) T {
-	if c {
-		return a
-	}
-	return b
-}
-func putIf[K comparable, V any](m map[K]V, c bool, k K, v V) {
-	if c {
-		m[k] = v
-	}
-}
 func isImg(m string) bool { return m == ociManifest || m == dockerManifest }
 func isIdx(m string) bool { return m == ociIndex || m == dockerList }
 func headerOK(h http.Header, k, w string) bool {
 	return len(h.Values(k)) == 0 || len(h.Values(k)) == 1 && h.Get(k) == w
 }
 func newClient(s Source) (out *client, err error) {
-	defer catch(&err)
-	s.Interval = pick(s.VerifyOnly && s.Interval == 0, 60, s.Interval)
-	ensure(workflow.Target(s.Target) == nil && workflow.Repository(s.Repository) && s.Interval >= 5 && s.Interval <= 86400 && (s.Username == "") == (s.Password == "") && (s.Username == "" || s.BearerToken == "") && !strings.ContainsAny(s.BearerToken, "\r\n") && !strings.Contains(s.Username, ":") && (!s.PlainHTTP || s.BearerToken == "" && s.Username == "" && s.CAFile == ""), "invalid registry source configuration")
+	defer contract.Catch(&err)
+	s.Interval = contract.Pick(s.VerifyOnly && s.Interval == 0, 60, s.Interval)
+	contract.Ensuref(workflow.Target(s.Target) == nil && workflow.Repository(s.Repository) && s.Interval >= 5 && s.Interval <= 86400 && (s.Username == "") == (s.Password == "") && (s.Username == "" || s.BearerToken == "") && !strings.ContainsAny(s.BearerToken, "\r\n") && !strings.Contains(s.Username, ":") && (!s.PlainHTTP || s.BearerToken == "" && s.Username == "" && s.CAFile == ""), "invalid registry source configuration")
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig, tr.MaxIdleConnsPerHost = &tls.Config{MinVersion: tls.VersionTLS12}, maxConcurrentReads
 	if s.CAFile != "" {
 		ca, rerr := os.ReadFile(s.CAFile)
 		tr.TLSClientConfig.RootCAs = x509.NewCertPool()
-		ensure(rerr == nil && tr.TLSClientConfig.RootCAs.AppendCertsFromPEM(ca), "cannot load registry CA")
+		contract.Ensuref(rerr == nil && tr.TLSClientConfig.RootCAs.AppendCertsFromPEM(ca), "cannot load registry CA")
 	}
 	host, name, _ := strings.Cut(s.Repository, "/")
-	return &client{source: s, base: pick(s.PlainHTTP, "http", "https") + "://" + host + "/v2/" + name, name: name, http: &http.Client{Timeout: 8 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &client{source: s, base: contract.Pick(s.PlainHTTP, "http", "https") + "://" + host + "/v2/" + name, name: name, http: &http.Client{Timeout: 8 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func Load(path string) (p *Poller, err error) {
 	if path == "" {
 		return nil, nil
 	}
-	defer catch(&err)
+	defer contract.Catch(&err)
 	data, rerr := os.ReadFile(path)
 	var cfg struct {
 		Sources []Source `json:"sources"`
 	}
-	ensure(rerr == nil && contract.Strict(data, &cfg) == nil && len(cfg.Sources) > 0 && len(cfg.Sources) <= 1024, "expected 1..1024 readable registry sources")
+	contract.Ensuref(rerr == nil && contract.Strict(data, &cfg) == nil && len(cfg.Sources) > 0 && len(cfg.Sources) <= 1024, "expected 1..1024 readable registry sources")
 	p, reqs, seen, repos := &Poller{status: map[v.Target]Status{}}, make(chan struct{}, maxConcurrentReads), map[v.Target]bool{}, map[[2]string]bool{}
 	for i, s := range cfg.Sources {
 		c, cerr := newClient(s)
 		key := [2]string{s.Target.String(), s.Repository}
-		ensure(cerr == nil && !repos[key] && (s.VerifyOnly || !seen[s.Target]), "invalid or duplicate registry source %d", i)
+		contract.Ensuref(cerr == nil && !repos[key] && (s.VerifyOnly || !seen[s.Target]), "invalid or duplicate registry source %d", i)
 		repos[key], seen[s.Target], c.requests, p.clients = true, seen[s.Target] || !s.VerifyOnly, reqs, append(p.clients, c)
 	}
 	return p, nil
@@ -192,9 +166,9 @@ func (p *Poller) Run(ctx context.Context, catalog Catalog, signals *telemetry.Si
 					prev := p.status[c.source.Target]
 					p.status[c.source.Target] = status
 					p.mu.Unlock()
-					if status.Error != "" && status.Error != prev.Error {
+					contract.DoIf(status.Error != "" && status.Error != prev.Error, func() {
 						slog.Warn("registry sync incomplete", "target", c.source.Target, "reason", status.Error, "rejected", status.Rejected)
-					}
+					})
 				}
 			})
 		}
@@ -212,15 +186,13 @@ func (p *Poller) CheckImage(ctx context.Context, t v.Target, image string) strin
 	return "REGISTRY_NOT_CONFIGURED"
 }
 func (c *client) request(ctx context.Context, method, path, media, known string) (data []byte, h http.Header, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	req, rerr := http.NewRequestWithContext(ctx, method, c.base+path, nil)
-	ensure(rerr == nil, "invalid registry URL")
+	contract.Ensuref(rerr == nil, "invalid registry URL")
 	req.Header.Set("Accept", media)
-	putIf(req.Header, known != "", "If-None-Match", []string{`"` + known + `"`})
-	putIf(req.Header, c.source.BearerToken != "", "Authorization", []string{"Bearer " + c.source.BearerToken})
-	if c.source.Username != "" {
-		req.SetBasicAuth(c.source.Username, c.source.Password)
-	}
+	contract.PutIf(req.Header, known != "", "If-None-Match", []string{`"` + known + `"`})
+	contract.PutIf(req.Header, c.source.BearerToken != "", "Authorization", []string{"Bearer " + c.source.BearerToken})
+	contract.DoIf(c.source.Username != "", func() { req.SetBasicAuth(c.source.Username, c.source.Password) })
 	if c.requests != nil {
 		select {
 		case c.requests <- struct{}{}:
@@ -230,27 +202,27 @@ func (c *client) request(ctx context.Context, method, path, media, known string)
 		}
 	}
 	resp, derr := c.http.Do(req)
-	ensure(derr == nil, "registry unavailable")
+	contract.Ensuref(derr == nil, "registry unavailable")
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && known != "" {
-		ensure(headerOK(resp.Header, "ETag", req.Header.Get("If-None-Match")) && headerOK(resp.Header, "Docker-Content-Digest", known), "inconsistent registry validator")
+		contract.Ensuref(headerOK(resp.Header, "ETag", req.Header.Get("If-None-Match")) && headerOK(resp.Header, "Docker-Content-Digest", known), "inconsistent registry validator")
 		return nil, resp.Header, nil
-	} else if ensure(resp.StatusCode == http.StatusOK, "registry HTTP %d", resp.StatusCode); method == http.MethodHead {
+	} else if contract.Ensuref(resp.StatusCode == http.StatusOK, "registry HTTP %d", resp.StatusCode); method == http.MethodHead {
 		return nil, resp.Header, nil
 	}
 	data, rerr = io.ReadAll(io.LimitReader(resp.Body, 2<<20+1))
-	ensure(rerr == nil && len(data) > 0 && len(data) <= 2<<20, "invalid or oversized registry response")
+	contract.Ensuref(rerr == nil && len(data) > 0 && len(data) <= 2<<20, "invalid or oversized registry response")
 	return data, resp.Header, nil
 }
 func parseManifest(data []byte, h http.Header) (digest string, m manifest, err error) {
-	defer catch(&err)
-	ensure(json.Unmarshal(data, &m) == nil && m.Schema == 2 && m.Type == "", "expected an OCI image manifest")
+	defer contract.Catch(&err)
+	contract.Ensuref(json.Unmarshal(data, &m) == nil && m.Schema == 2 && m.Type == "", "expected an OCI image manifest")
 	ct, _, _ := strings.Cut(h.Get("Content-Type"), ";")
 	m.Media = cmp.Or(m.Media, ct)
-	ensure(isImg(m.Media) && m.Layers != nil && workflow.SHA256Digest(m.Config.Digest) && (m.Config.Media == "application/vnd.oci.image.config.v1+json" || m.Config.Media == "application/vnd.docker.container.image.v1+json") && !slices.ContainsFunc(m.Layers, func(d descriptor) bool { return !workflow.SHA256Digest(d.Digest) }) ||
+	contract.Ensuref(isImg(m.Media) && m.Layers != nil && workflow.SHA256Digest(m.Config.Digest) && (m.Config.Media == "application/vnd.oci.image.config.v1+json" || m.Config.Media == "application/vnd.docker.container.image.v1+json") && !slices.ContainsFunc(m.Layers, func(d descriptor) bool { return !workflow.SHA256Digest(d.Digest) }) ||
 		isIdx(m.Media) && !slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return !workflow.SHA256Digest(e.Digest) }) && slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return e.Type == "" && isImg(e.Media) }), "invalid image manifest or index")
 	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
-	ensure(headerOK(h, "Docker-Content-Digest", digest), "registry digest mismatch")
+	contract.Ensuref(headerOK(h, "Docker-Content-Digest", digest), "registry digest mismatch")
 	return digest, m, nil
 }
 func runParallel(ctx context.Context, n int, fn func(int)) {
@@ -268,11 +240,15 @@ func runParallel(ctx context.Context, n int, fn func(int)) {
 	wg.Wait()
 }
 func (c *client) checkManifest(ctx context.Context, pin string, child bool, seen map[string]bool) string {
-	if data, h, err := c.request(ctx, http.MethodGet, "/manifests/"+pin, accept, ""); err != nil {
+	data, h, err := c.request(ctx, http.MethodGet, "/manifests/"+pin, accept, "")
+	if err != nil {
 		return "MANIFEST_UNAVAILABLE"
-	} else if got, m, err := parseManifest(data, h); err != nil || got != pin {
+	}
+	got, m, err := parseManifest(data, h)
+	if err != nil || got != pin {
 		return "MANIFEST_MISMATCH"
-	} else if isIdx(m.Media) {
+	}
+	if isIdx(m.Media) {
 		if child || len(m.Manifests) > 128 {
 			return "UNSUPPORTED_IMAGE_INDEX"
 		}
@@ -285,58 +261,55 @@ func (c *client) checkManifest(ctx context.Context, pin string, child bool, seen
 				}
 			}
 		}
-		return pick(images == 0, "UNSUPPORTED_IMAGE_INDEX", "")
-	} else {
-		var pending []string
-		for _, blob := range append(m.Layers, m.Config) {
-			if !seen[blob.Digest] {
-				if len(seen) >= 1024 {
-					return "TOO_MANY_BLOBS"
-				}
-				seen[blob.Digest], pending = true, append(pending, blob.Digest)
-			}
-		}
-		checkCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var failed atomic.Bool
-		runParallel(checkCtx, len(pending), func(i int) {
-			if _, headers, err := c.request(checkCtx, http.MethodHead, "/blobs/"+pending[i], "application/octet-stream", ""); err != nil || !headerOK(headers, "Docker-Content-Digest", pending[i]) {
-				failed.Store(true)
-				cancel()
-			}
-		})
-		return pick(failed.Load(), "BLOB_UNAVAILABLE", "")
+		return contract.Pick(images == 0, "UNSUPPORTED_IMAGE_INDEX", "")
 	}
+	var pending []string
+	for _, blob := range append(m.Layers, m.Config) {
+		if !seen[blob.Digest] {
+			if len(seen) >= 1024 {
+				return "TOO_MANY_BLOBS"
+			}
+			seen[blob.Digest], pending = true, append(pending, blob.Digest)
+		}
+	}
+	checkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var failed atomic.Bool
+	runParallel(checkCtx, len(pending), func(i int) {
+		if _, headers, err := c.request(checkCtx, http.MethodHead, "/blobs/"+pending[i], "application/octet-stream", ""); err != nil || !headerOK(headers, "Docker-Content-Digest", pending[i]) {
+			failed.Store(true)
+			cancel()
+		}
+	})
+	return contract.Pick(failed.Load(), "BLOB_UNAVAILABLE", "")
 }
 func (c *client) tags(ctx context.Context, filter *regexp.Regexp) (tags []string, err error) {
-	defer catch(&err)
+	defer contract.Catch(&err)
 	path, visited, seen := cmp.Or(c.startPage, "/tags/list?n=100"), map[string]bool{}, map[string]bool{}
 	c.follow = ""
 	for range 50 {
 		visited[path] = true
 		data, h, rerr := c.request(ctx, http.MethodGet, path, "application/json", "")
-		if rerr != nil {
-			return nil, rerr
-		}
+		contract.Check(rerr)
 		var page struct {
 			Name string
 			Tags []string
 		}
-		ensure(json.Unmarshal(data, &page) == nil && page.Name == c.name, "invalid tag page")
+		contract.Ensuref(json.Unmarshal(data, &page) == nil && page.Name == c.name, "invalid tag page")
 		for _, tag := range page.Tags {
-			if workflow.Version(tag) && filter.MatchString(tag) && !seen[tag] {
-				seen[tag], tags = true, append(tags, tag)
-			}
+			contract.DoIf(workflow.Version(tag) && filter.MatchString(tag) && !seen[tag], func() { seen[tag], tags = true, append(tags, tag) })
 		}
-		if link := h.Get("Link"); link == "" {
+		link := h.Get("Link")
+		if link == "" {
 			return tags, nil
-		} else if match := nextPage.FindStringSubmatch(link); len(match) != 2 {
-			ensure(false, "invalid registry pagination link")
-		} else if u, uerr := url.Parse(match[1]); uerr != nil || u.Query().Get("last") == "" {
-			ensure(false, "invalid registry pagination cursor")
-		} else if path = "/tags/list?n=100&last=" + url.QueryEscape(u.Query().Get("last")); visited[path] || len(path) > 2048 {
-			ensure(false, "registry pagination stalled")
-		} else if len(tags) >= 4096 {
+		}
+		match := nextPage.FindStringSubmatch(link)
+		contract.Ensuref(len(match) == 2, "invalid registry pagination link")
+		u, uerr := url.Parse(match[1])
+		contract.Ensuref(uerr == nil && u.Query().Get("last") != "", "invalid registry pagination cursor")
+		path = "/tags/list?n=100&last=" + url.QueryEscape(u.Query().Get("last"))
+		contract.Ensuref(!visited[path] && len(path) <= 2048, "registry pagination stalled")
+		if len(tags) >= 4096 {
 			break
 		}
 	}
@@ -361,10 +334,10 @@ func (c *client) poll(ctx context.Context, catalog Catalog) Status {
 		start, _ := slices.BinarySearch(tags, c.nextTag)
 		c.nextTag = ""
 		if len(tags) > maxManifestBatch || c.follow != "" {
-			start = pick(start == len(tags), 0, start)
+			start = contract.Pick(start == len(tags), 0, start)
 			end := min(start+maxManifestBatch, len(tags))
 			for i, tag := range tags {
-				putIf(validators, (i < start || i >= end) && c.validators[tag] != "", tag, c.validators[tag])
+				contract.PutIf(validators, (i < start || i >= end) && c.validators[tag] != "", tag, c.validators[tag])
 			}
 			if end < len(tags) {
 				c.nextTag = tags[end]
@@ -380,22 +353,22 @@ func (c *client) poll(ctx context.Context, catalog Catalog) Status {
 				if data == nil && known != "" {
 					digests[i], flags[i] = known, 3
 				} else if d, _, perr := parseManifest(data, h); perr == nil {
-					digests[i], flags[i] = d, 1|pick[uint8](len(h.Values("ETag")) == 1 && h.Get("ETag") == `"`+d+`"`, 2, 0)
+					digests[i], flags[i] = d, 1|contract.Pick[uint8](len(h.Values("ETag")) == 1 && h.Get("ETag") == `"`+d+`"`, 2, 0)
 				}
 			}
-			flags[i] |= pick[uint8](digests[i] != "" || reads.Err() == nil, 1, 0)
+			flags[i] |= contract.Pick[uint8](digests[i] != "" || reads.Err() == nil, 1, 0)
 		})
 		pins := make(map[string]string, len(tags))
 		for i, tag := range tags {
 			if flags[i]&1 == 0 {
-				status.Error, c.nextTag = "SYNC_TIMEOUT", pick(status.Error == "SYNC_TIMEOUT", c.nextTag, tag)
-				putIf(validators, c.validators[tag] != "", tag, c.validators[tag])
+				status.Error, c.nextTag = "SYNC_TIMEOUT", contract.Pick(status.Error == "SYNC_TIMEOUT", c.nextTag, tag)
+				contract.PutIf(validators, c.validators[tag] != "", tag, c.validators[tag])
 			} else if status.Scanned++; digests[i] == "" {
 				status.Rejected++
-				status.Error = pick(status.Error == "SYNC_TIMEOUT", status.Error, "MANIFEST_REJECTED")
+				status.Error = contract.Pick(status.Error == "SYNC_TIMEOUT", status.Error, "MANIFEST_REJECTED")
 			} else {
 				pins[tag] = digests[i]
-				putIf(validators, flags[i]&2 != 0, tag, digests[i])
+				contract.PutIf(validators, flags[i]&2 != 0, tag, digests[i])
 			}
 		}
 		c.validators = validators
@@ -408,7 +381,7 @@ func (c *client) poll(ctx context.Context, catalog Catalog) Status {
 		if err != nil {
 			status.Error, c.nextTag = "SYNC_FAILED", previous
 		} else {
-			status.Error, c.startPage = pick(rejected > 0 && status.Error != "SYNC_TIMEOUT", "REGISTRATION_REJECTED", status.Error), pick(c.nextTag == "", c.follow, c.startPage)
+			status.Error, c.startPage = contract.Pick(rejected > 0 && status.Error != "SYNC_TIMEOUT", "REGISTRATION_REJECTED", status.Error), contract.Pick(c.nextTag == "", c.follow, c.startPage)
 		}
 		status.More = c.nextTag != "" || c.follow != ""
 		return status

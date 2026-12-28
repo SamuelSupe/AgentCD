@@ -17,6 +17,7 @@ import (
 	"time"
 
 	v "agentcd/api/v1alpha1"
+	c "agentcd/internal/contract"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -67,8 +68,9 @@ type (
 )
 
 var (
-	methodIdx, b2i, capturePool = map[string]int{"GET": 1, "HEAD": 2, "PATCH": 3, "POST": 4, "PUT": 5, "DELETE": 6}, map[bool]int64{true: 1}, sync.Pool{New: func() any { return new(capture) }}
-	ks, kb, ki, kf              = attribute.String, attribute.Bool, attribute.Int, attribute.Float64
+	methodIdx, capturePool = map[string]int{"GET": 1, "HEAD": 2, "PATCH": 3, "POST": 4, "PUT": 5, "DELETE": 6}, sync.Pool{New: func() any { return new(capture) }}
+	histKinds              = map[string]string{"artifactRegistered": "registration", "alreadyRegistered": "registration", "subscribe": "subscription", "ack": "subscription", "unsubscribe": "subscription"}
+	ks, kb, ki, kf         = attribute.String, attribute.Bool, attribute.Int, attribute.Float64
 )
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -97,44 +99,41 @@ func signalProtocol(sig string) (string, error) {
 	}
 	return proto, nil
 }
-func dial[A, B, GO, HO any](c ctx, p, name string, err *error, g func(ctx, ...GO) (A, error), h func(ctx, ...HO) (B, error)) (e any) {
-	if *err == nil && p != "" {
+func dial[A, B, GO, HO any](x ctx, p, name string, err *error, g func(ctx, ...GO) (A, error), h func(ctx, ...HO) (B, error)) (e any) {
+	c.DoIf(*err == nil && p != "", func() {
 		if p == "grpc" {
-			e, *err = g(c)
+			e, *err = g(x)
 		} else {
-			e, *err = h(c)
+			e, *err = h(x)
 		}
-		if *err != nil {
-			e, *err = nil, errors.New("could not initialize OTLP "+name+" exporter")
-		}
-	}
+		c.DoIf(*err != nil, func() { e, *err = nil, errors.New("could not initialize OTLP "+name+" exporter") })
+	})
 	return
 }
-func New(c ctx, version, cluster, namespace, pod string) (*Signals, error) {
+func New(x ctx, version, cluster, namespace, pod string) (*Signals, error) {
 	p0, e0 := signalProtocol("TRACES")
 	p1, e1 := signalProtocol("METRICS")
 	p2, e2 := signalProtocol("LOGS")
 	if err := cmp.Or(e0, e1, e2); err != nil || p0+p1+p2 == "" {
 		return nil, err
 	}
-	res, err := resource.New(c, resource.WithTelemetrySDK(), resource.WithAttributes(ks("service.name", "agentcd"), ks("service.instance.id", uuid.NewString())), resource.WithFromEnv(),
+	res, err := resource.New(x, resource.WithTelemetrySDK(), resource.WithAttributes(ks("service.name", "agentcd"), ks("service.instance.id", uuid.NewString())), resource.WithFromEnv(),
 		resource.WithAttributes(ks("service.version", version), ks("k8s.cluster.name", cluster), ks("k8s.namespace.name", namespace), ks("k8s.pod.name", pod)))
 	if err != nil {
 		return nil, errors.New("invalid OpenTelemetry resource attributes")
 	}
 	t := new(Signals)
-	if e := dial(c, p0, "traces", &err, otlptracegrpc.New, otlptracehttp.New); e != nil {
+	if e := dial(x, p0, "traces", &err, otlptracegrpc.New, otlptracehttp.New); e != nil {
 		tp := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(e.(sdktrace.SpanExporter)))
 		t.tracer, t.stops = tp.Tracer(scope), append(t.stops, tp.Shutdown)
 	}
-	if e := dial(c, p1, "metrics", &err, otlpmetricgrpc.New, otlpmetrichttp.New); e != nil {
+	if e := dial(x, p1, "metrics", &err, otlpmetricgrpc.New, otlpmetrichttp.New); e != nil {
 		mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(sdkmetric.NewPeriodicReader(e.(sdkmetric.Exporter))))
 		t.stops = append(t.stops, mp.Shutdown)
-		if t.metrics, err = newInstruments(mp.Meter(scope)); err != nil {
-			err = errors.New("could not initialize OTLP metrics exporter")
-		}
+		t.metrics, err = newInstruments(mp.Meter(scope))
+		c.SetIf(&err, err != nil, errors.New("could not initialize OTLP metrics exporter"))
 	}
-	if e := dial(c, p2, "logs", &err, otlploggrpc.New, otlploghttp.New); e != nil {
+	if e := dial(x, p2, "logs", &err, otlploggrpc.New, otlploghttp.New); e != nil {
 		lp := sdklog.NewLoggerProvider(sdklog.WithResource(res), sdklog.WithProcessor(sdklog.NewBatchProcessor(e.(sdklog.Exporter))))
 		t.logger, t.stops = lp.Logger(scope), append(t.stops, lp.Shutdown)
 	}
@@ -145,19 +144,15 @@ func New(c ctx, version, cluster, namespace, pod string) (*Signals, error) {
 	return t, nil
 }
 func (t *Signals) Close() {
-	if t != nil {
-		c, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	c.DoIf(t != nil, func() {
+		x, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		var wg sync.WaitGroup
 		for _, stop := range t.stops {
-			wg.Go(func() {
-				if stop(c) != nil {
-					slog.Warn("OpenTelemetry shutdown incomplete")
-				}
-			})
+			wg.Go(func() { c.DoIf(stop(x) != nil, func() { slog.Warn("OpenTelemetry shutdown incomplete") }) })
 		}
 		wg.Wait()
-	}
+	})
 }
 func newInstruments(m metric.Meter) (*instruments, error) {
 	i, err, gs, obs := &instruments{c: map[string]metric.Int64Counter{}, h: map[string]metric.Float64Histogram{}}, error(nil), []metric.Int64ObservableGauge(nil), []metric.Observable(nil)
@@ -186,7 +181,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		p, f, age, now := int64(0), int64(0), int64(0), time.Now().Unix()
 		i.backlogs.Range(func(_, val any) bool {
 			x := val.([3]int64)
-			p, f, age = p+x[0], f+x[1], max(age, map[bool]int64{true: now - x[2]}[x[0] > 0 && x[2] > 0])
+			p, f, age = p+x[0], f+x[1], max(age, c.Pick(x[0] > 0 && x[2] > 0, now-x[2], int64(0)))
 			return true
 		})
 		smp := [2]metrics.Sample{{Name: "/sched/goroutines:goroutines"}, {Name: "/memory/classes/heap/objects:bytes"}}
@@ -203,49 +198,39 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 }
 func (t *Signals) HasMetrics() bool { return t != nil && t.metrics != nil }
 func (t *Signals) set(i int, v int64) {
-	if t.HasMetrics() {
-		t.metrics.vals[i].Store(v)
-	}
+	c.DoIf(t.HasMetrics(), func() { t.metrics.vals[i].Store(v) })
 }
-func (t *Signals) inc(c ctx, k string, n int64, a ...kv) {
-	if t.HasMetrics() && k != "" && n > 0 {
-		t.metrics.c[k].Add(c, n, metric.WithAttributes(a...))
-	}
+func (t *Signals) inc(x ctx, k string, n int64, a ...kv) {
+	c.DoIf(t.HasMetrics() && k != "" && n > 0, func() { t.metrics.c[k].Add(x, n, metric.WithAttributes(a...)) })
 }
-func (t *Signals) dur(c ctx, k string, d float64, a ...kv) {
-	if t.HasMetrics() {
-		t.metrics.h[k].Record(c, max(0, d), metric.WithAttributes(a...))
-	}
+func (t *Signals) dur(x ctx, k string, d float64, a ...kv) {
+	c.DoIf(t.HasMetrics(), func() { t.metrics.h[k].Record(x, max(0, d), metric.WithAttributes(a...)) })
 }
-func (t *Signals) one(c ctx, k string, a ...kv)                { t.inc(c, k, 1, a...) }
-func (t *Signals) since(c ctx, k string, s time.Time, a ...kv) { t.dur(c, k, sec(s), a...) }
-func (t *Signals) Published(c ctx, n int64)                    { t.inc(c, "events.published", n) }
-func (t *Signals) EventLag(c ctx, a time.Duration)             { t.dur(c, "events.delivery_lag", a.Seconds()) }
-func (t *Signals) Reconcile(c ctx, s time.Time, f bool)        { t.since(c, "reconcile", s, kb("full", f)) }
-func (t *Signals) ReconcileError(c ctx, s string)              { t.one(c, "reconcile.errors", ks("stage", s)) }
-func (t *Signals) Patrol(c ctx, m, s string) {
-	t.one(c, "patrol.checks", ks("mode", m), ks("status", s))
+func (t *Signals) one(x ctx, k string, a ...kv)                { t.inc(x, k, 1, a...) }
+func (t *Signals) since(x ctx, k string, s time.Time, a ...kv) { t.dur(x, k, sec(s), a...) }
+func (t *Signals) Published(x ctx, n int64)                    { t.inc(x, "events.published", n) }
+func (t *Signals) EventLag(x ctx, a time.Duration)             { t.dur(x, "events.delivery_lag", a.Seconds()) }
+func (t *Signals) Reconcile(x ctx, s time.Time, f bool)        { t.since(x, "reconcile", s, kb("full", f)) }
+func (t *Signals) ReconcileError(x ctx, s string)              { t.one(x, "reconcile.errors", ks("stage", s)) }
+func (t *Signals) Patrol(x ctx, m, s string) {
+	t.one(x, "patrol.checks", ks("mode", m), ks("status", s))
 }
-func (t *Signals) Removed(c ctx, k string) { t.one(c, "retention.removed", ks("kind", k)) }
-func (t *Signals) Sweep(c ctx, s time.Time, ok bool) {
-	t.since(c, "retention.sweep", s, kb("success", ok))
+func (t *Signals) Removed(x ctx, k string) { t.one(x, "retention.removed", ks("kind", k)) }
+func (t *Signals) Sweep(x ctx, s time.Time, ok bool) {
+	t.since(x, "retention.sweep", s, kb("success", ok))
 }
 func (t *Signals) PendingNotices(_ ctx, n int) { t.set(7, int64(n)) }
 func (t *Signals) EventBacklog(id string, p, d int64, old time.Time) {
-	if t.HasMetrics() {
-		if p|d == 0 {
-			t.metrics.backlogs.Delete(id)
-		} else {
-			t.metrics.backlogs.Store(id, [3]int64{p, d, map[bool]int64{false: old.Unix()}[old.IsZero()]})
-		}
+	if t.HasMetrics() && p|d == 0 {
+		t.metrics.backlogs.Delete(id)
+	} else if t.HasMetrics() {
+		t.metrics.backlogs.Store(id, [3]int64{p, d, c.Pick(old.IsZero(), int64(0), old.Unix())})
 	}
 }
 func (t *Signals) Leadership(_ ctx, active, ready bool) {
-	if t.HasMetrics() && !active {
-		t.metrics.backlogs.Clear()
-	}
-	t.set(5, b2i[active])
-	t.set(6, b2i[ready])
+	c.DoIf(t.HasMetrics() && !active, func() { t.metrics.backlogs.Clear() })
+	t.set(5, c.Pick[int64](active, 1, 0))
+	t.set(6, c.Pick[int64](ready, 1, 0))
 }
 func (t *Signals) Queues(_ ctx, a, p, w, wr, d int) {
 	for n, c := range [5]int{a, p, w, wr, d} {
@@ -335,140 +320,121 @@ func (t *Signals) Handler(pattern string, next http.HandlerFunc) http.HandlerFun
 		next(out, r)
 	}
 }
-func (t *Signals) event(c ctx, name string, warn bool, a ...kv) {
-	if t != nil && t.logger != nil && name != "" {
+func (t *Signals) event(x ctx, name string, warn bool, a ...kv) {
+	c.DoIf(t != nil && t.logger != nil && name != "", func() {
 		var r log.Record
 		r.SetTimestamp(time.Now())
 		r.SetEventName(name)
 		r.SetBody(attribute.StringValue(name))
-		r.SetSeverity(map[bool]log.Severity{false: log.SeverityInfo, true: log.SeverityWarn}[warn])
-		r.SetSeverityText(map[bool]string{false: "INFO", true: "WARN"}[warn])
+		r.SetSeverity(c.Pick(warn, log.SeverityWarn, log.SeverityInfo))
+		r.SetSeverityText(c.Pick(warn, "WARN", "INFO"))
 		r.AddAttributes(a...)
-		t.logger.Emit(c, r)
-	}
+		t.logger.Emit(x, r)
+	})
 }
-func (t *Signals) start(c ctx, name string, kind trace.SpanKind, a ...kv) ctx {
-	if t != nil && t.tracer != nil {
-		c, _ = t.tracer.Start(c, name, trace.WithSpanKind(kind), trace.WithAttributes(a...))
-	}
-	return c
+func (t *Signals) start(x ctx, name string, kind trace.SpanKind, a ...kv) ctx {
+	c.DoIf(t != nil && t.tracer != nil, func() { x, _ = t.tracer.Start(x, name, trace.WithSpanKind(kind), trace.WithAttributes(a...)) })
+	return x
 }
-func (t *Signals) finish(c ctx, failed bool, a ...kv) {
-	if t != nil && t.tracer != nil {
-		span := trace.SpanFromContext(c)
+func (t *Signals) finish(x ctx, failed bool, a ...kv) {
+	c.DoIf(t != nil && t.tracer != nil, func() {
+		span := trace.SpanFromContext(x)
 		span.SetAttributes(a...)
-		if failed {
-			span.SetStatus(codes.Error, "")
-		}
+		c.DoIf(failed, func() { span.SetStatus(codes.Error, "") })
 		span.End()
-	}
+	})
 }
-func (t *Signals) Parent(c ctx) string {
+func (t *Signals) Parent(x ctx) string {
 	h := propagation.MapCarrier{}
-	if t != nil && t.tracer != nil {
-		propagation.TraceContext{}.Inject(c, h)
-	}
+	c.DoIf(t != nil && t.tracer != nil, func() { propagation.TraceContext{}.Inject(x, h) })
 	return h["traceparent"]
 }
-func (t *Signals) Resume(c ctx, p string) ctx {
-	if t != nil && t.tracer != nil && p != "" {
-		return propagation.TraceContext{}.Extract(c, propagation.MapCarrier{"traceparent": p})
-	}
-	return c
+func (t *Signals) Resume(x ctx, p string) ctx {
+	c.DoIf(t != nil && t.tracer != nil && p != "", func() { x = propagation.TraceContext{}.Extract(x, propagation.MapCarrier{"traceparent": p}) })
+	return x
 }
-func (t *Signals) traceOp(c ctx, span, ev, cKey, hKey string, kind trace.SpanKind, a ...kv) (ctx, func(bool, bool, kvs, ...kv)) {
-	start, c := time.Now(), t.start(c, span, kind, a...)
-	return c, func(failed, emit bool, mA kvs, extra ...kv) {
-		t.one(c, cKey, mA...)
-		t.since(c, hKey, start, mA...)
+func (t *Signals) traceOp(x ctx, span, ev, cKey, hKey string, kind trace.SpanKind, a ...kv) (ctx, func(bool, bool, kvs, ...kv)) {
+	start, x := time.Now(), t.start(x, span, kind, a...)
+	return x, func(failed, emit bool, mA kvs, extra ...kv) {
+		t.one(x, cKey, mA...)
+		t.since(x, hKey, start, mA...)
 		all := append(mA, extra...)
-		if emit {
-			t.event(c, ev, failed, all...)
-		}
-		t.finish(c, failed, all...)
+		c.DoIf(emit, func() { t.event(x, ev, failed, all...) })
+		t.finish(x, failed, all...)
 	}
 }
-func (t *Signals) Controller(c ctx, leader bool) {
-	t.Leadership(c, leader, false)
-	t.inc(c, "leadership.acquisitions", b2i[leader])
-	t.event(c, "agentcd.leadership.changed", false, kb("leader", leader))
+func (t *Signals) Controller(x ctx, leader bool) {
+	t.Leadership(x, leader, false)
+	t.inc(x, "leadership.acquisitions", c.Pick[int64](leader, 1, 0))
+	t.event(x, "agentcd.leadership.changed", false, kb("leader", leader))
 }
-func (t *Signals) Recovery(c ctx) (ctx, func(error)) {
-	c, end := t.traceOp(c, "agentcd.controller.recovery", "agentcd.controller.recovery", "", "controller.recovery", trace.SpanKindInternal)
-	return c, func(err error) { end(err != nil, true, kvs{kb("success", err == nil)}) }
+func (t *Signals) Recovery(x ctx) (ctx, func(error)) {
+	x, end := t.traceOp(x, "agentcd.controller.recovery", "agentcd.controller.recovery", "", "controller.recovery", trace.SpanKindInternal)
+	return x, func(err error) { end(err != nil, true, kvs{kb("success", err == nil)}) }
 }
-func (t *Signals) Command(c ctx, kind string) (ctx, func(v.Response, error)) {
+func (t *Signals) Command(x ctx, kind string) (ctx, func(v.Response, error)) {
 	cmd := ks("command", kind)
-	c, end := t.traceOp(c, "agentcd.command", "agentcd.command", "commands", "command", trace.SpanKindInternal, cmd)
-	return c, func(reply v.Response, err error) {
-		ex := kvs{ks("agentcd.run.id", reply.RunID)}
-		if p := (*v.Error)(nil); errors.As(err, &p) {
-			ex = append(ex, ks("error.type", p.Code))
-		}
-		end(err != nil, true, kvs{cmd, ks("outcome", map[bool]string{false: map[bool]string{false: "accepted", true: "replayed"}[reply.Replayed], true: "rejected"}[err != nil])}, ex...)
+	x, end := t.traceOp(x, "agentcd.command", "agentcd.command", "commands", "command", trace.SpanKindInternal, cmd)
+	return x, func(reply v.Response, err error) {
+		ex, p := kvs{ks("agentcd.run.id", reply.RunID)}, (*v.Error)(nil)
+		c.AddIf(&ex, errors.As(err, &p), ks("error.type", c.Deref(p).Code))
+		end(err != nil, true, kvs{cmd, ks("outcome", c.Pick(err != nil, "rejected", c.Pick(reply.Replayed, "replayed", "accepted")))}, ex...)
 	}
 }
-func (t *Signals) Operation(c ctx, run, kind string, rec bool) (ctx, func(string)) {
+func (t *Signals) Operation(x ctx, run, kind string, rec bool) (ctx, func(string)) {
 	op, rA, id := ks("operation", kind), kb("recovering", rec), ks("agentcd.run.id", run)
-	c, end := t.traceOp(c, "agentcd.operation "+kind, "agentcd.operation", "operations", "operation", trace.SpanKindInternal, op, rA, id)
-	return c, func(state string) {
-		state = map[bool]string{false: state, true: "Interrupted"}[c.Err() != nil]
-		end(state == v.Failed || state == v.Unknown || state == "Interrupted", true, kvs{op, ks("state", state), rA}, id)
+	x, end := t.traceOp(x, "agentcd.operation "+kind, "agentcd.operation", "operations", "operation", trace.SpanKindInternal, op, rA, id)
+	return x, func(state string) {
+		state = c.Pick(x.Err() != nil, "Interrupted", state)
+		end(c.OneOf(state, v.Failed, v.Unknown, "Interrupted"), true, kvs{op, ks("state", state), rA}, id)
 	}
 }
-func (t *Signals) Delivery(c ctx, sink, run string) (ctx, func(bool)) {
+func (t *Signals) Delivery(x ctx, sink, run string) (ctx, func(bool)) {
 	dest, id := ks("sink", sink), ks("agentcd.run.id", run)
-	c, end := t.traceOp(c, "agentcd.notification", "agentcd.notification", "notification.attempts", "notification.attempt", trace.SpanKindClient, id, dest)
-	return c, func(ok bool) { end(!ok, true, kvs{dest, kb("success", ok)}, id) }
+	x, end := t.traceOp(x, "agentcd.notification", "agentcd.notification", "notification.attempts", "notification.attempt", trace.SpanKindClient, id, dest)
+	return x, func(ok bool) { end(!ok, true, kvs{dest, kb("success", ok)}, id) }
 }
-func (t *Signals) Registry(c ctx) (ctx, func(string, int, int)) {
-	c, end := t.traceOp(c, "agentcd.registry.sync", "agentcd.registry.sync", "registry.syncs", "registry.sync", trace.SpanKindClient)
-	return c, func(code string, added, rejected int) {
-		t.inc(c, "registry.versions", int64(added), ks("outcome", "added"))
-		t.inc(c, "registry.versions", int64(rejected), ks("outcome", "rejected"))
+func (t *Signals) Registry(x ctx) (ctx, func(string, int, int)) {
+	x, end := t.traceOp(x, "agentcd.registry.sync", "agentcd.registry.sync", "registry.syncs", "registry.sync", trace.SpanKindClient)
+	return x, func(code string, added, rejected int) {
+		t.inc(x, "registry.versions", int64(added), ks("outcome", "added"))
+		t.inc(x, "registry.versions", int64(rejected), ks("outcome", "rejected"))
 		ex := kvs{ki("added", added), ki("rejected", rejected)}
-		if code != "" {
-			ex = append(ex, ks("error.type", code))
-		}
+		c.AddIf(&ex, code != "", ks("error.type", code))
 		end(code != "", code != "" || added > 0, kvs{kb("success", code == "")}, ex...)
 	}
 }
-func (t *Signals) Committed(c ctx, prev, r *v.Run) {
-	if t != nil && r != nil && (prev == nil || prev.ID != r.ID || !prev.Finished()) {
-		first, run, kind, res := prev == nil || prev.ID != r.ID, ks("agentcd.run.id", r.ID), cmp.Or(map[bool]string{true: "repair"}[r.Repair != nil], map[bool]string{true: "management"}[r.AppMode != ""], "workflow"), r.State
-		hasInc := r.Release != nil && r.Release.Incident != nil && r.Release.Candidate.RunID == r.ID
-		if r.Release != nil {
-			kind, res = r.Release.Strategy, r.Release.Result
-			if hasInc && (first || prev.Release == nil || prev.Release.Incident == nil) {
-				code, act := ks("reason", r.Release.Incident.Code), ks("action", r.Release.Incident.Action)
-				t.one(c, "incidents", code, act)
-				t.event(c, "agentcd.release.incident", true, run, code, act)
-			}
-		} else if kind == "workflow" && len(r.History) > 0 {
-			kind = cmp.Or(map[string]string{"artifactRegistered": "registration", "alreadyRegistered": "registration", "subscribe": "subscription", "ack": "subscription", "unsubscribe": "subscription"}[r.History[0].Event], kind)
-		}
-		if first {
-			t.event(c, "agentcd.run.started", false, run, ks("strategy", kind))
-		}
-		if r.Restore != nil && (first || prev.Restore == nil || prev.Restore.State != r.Restore.State) {
-			st, auto := ks("state", r.Restore.State), kb("automatic", hasInc && r.Release.Incident.Action == "rollback")
-			t.event(c, "agentcd.rollback", r.Restore.State == v.Failed, run, st, auto)
-			if r.EndedAt != nil && !r.Restore.StartedAt.IsZero() {
-				t.dur(c, "rollback", r.EndedAt.Sub(r.Restore.StartedAt).Seconds(), st, auto)
-			}
-		}
-		if first || prev.State != r.State || prev.Control.Mode != r.Control.Mode {
-			st, mode := ks("state", r.State), ks("control", r.Control.Mode)
-			t.one(c, "run.transitions", st, mode)
-			if !r.Finished() && !first {
-				t.event(c, "agentcd.run.changed", r.State == v.Paused, run, st, mode)
-			}
-		}
-		if r.Finished() {
-			elapsed, attrs := max(0, r.EndedAt.Sub(r.Created).Seconds()), kvs{ks("strategy", kind), ks("result", map[bool]string{false: res, true: "Restored"}[r.Restore != nil && r.Restore.State == v.Completed])}
-			t.one(c, "runs", attrs...)
-			t.dur(c, "run", elapsed, attrs...)
-			t.event(c, "agentcd.run.finished", r.State != v.Completed, append(attrs, run, kf("duration", elapsed))...)
-		}
+func (t *Signals) Committed(x ctx, prev, r *v.Run) {
+	if t == nil || r == nil || prev != nil && prev.ID == r.ID && prev.Finished() {
+		return
 	}
+	first, run, kind, res := prev == nil || prev.ID != r.ID, ks("agentcd.run.id", r.ID), c.Pick(r.Repair != nil, "repair", c.Pick(r.AppMode != "", "management", "workflow")), r.State
+	hasInc := r.Release != nil && r.Release.Incident != nil && r.Release.Candidate.RunID == r.ID
+	if r.Release != nil {
+		kind, res = r.Release.Strategy, r.Release.Result
+		c.DoIf(hasInc && (first || prev.Release == nil || prev.Release.Incident == nil), func() {
+			code, act := ks("reason", r.Release.Incident.Code), ks("action", r.Release.Incident.Action)
+			t.one(x, "incidents", code, act)
+			t.event(x, "agentcd.release.incident", true, run, code, act)
+		})
+	} else if kind == "workflow" && len(r.History) > 0 {
+		kind = cmp.Or(histKinds[r.History[0].Event], kind)
+	}
+	c.DoIf(first, func() { t.event(x, "agentcd.run.started", false, run, ks("strategy", kind)) })
+	c.DoIf(r.Restore != nil && (first || prev.Restore == nil || prev.Restore.State != r.Restore.State), func() {
+		st, auto := ks("state", r.Restore.State), kb("automatic", hasInc && r.Release.Incident.Action == "rollback")
+		t.event(x, "agentcd.rollback", r.Restore.State == v.Failed, run, st, auto)
+		c.DoIf(r.EndedAt != nil && !r.Restore.StartedAt.IsZero(), func() { t.dur(x, "rollback", r.EndedAt.Sub(r.Restore.StartedAt).Seconds(), st, auto) })
+	})
+	c.DoIf(first || prev.State != r.State || prev.Control.Mode != r.Control.Mode, func() {
+		st, mode := ks("state", r.State), ks("control", r.Control.Mode)
+		t.one(x, "run.transitions", st, mode)
+		c.DoIf(!r.Finished() && !first, func() { t.event(x, "agentcd.run.changed", r.State == v.Paused, run, st, mode) })
+	})
+	c.DoIf(r.Finished(), func() {
+		elapsed, attrs := max(0, r.EndedAt.Sub(r.Created).Seconds()), kvs{ks("strategy", kind), ks("result", c.Pick(r.Restore != nil && r.Restore.State == v.Completed, "Restored", res))}
+		t.one(x, "runs", attrs...)
+		t.dur(x, "run", elapsed, attrs...)
+		t.event(x, "agentcd.run.finished", r.State != v.Completed, append(attrs, run, kf("duration", elapsed))...)
+	})
 }

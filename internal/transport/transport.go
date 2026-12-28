@@ -66,7 +66,7 @@ func PeerTransport(leaf *x509.Certificate, name string) (*http.Transport, error)
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 	return &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: roots, VerifyConnection: func(s tls.ConnectionState) error {
-		return map[bool]error{false: errors.New("peer serving certificate mismatch")}[bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw)]
+		return contract.Pick[error](bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw), nil, errors.New("peer serving certificate mismatch"))
 	}}, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 16, ResponseHeaderTimeout: 55 * time.Second}, nil
 }
 func bearerToken(r *http.Request) (string, bool) {
@@ -77,11 +77,7 @@ func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTr
 	local, hop, cachedHost, cachedExp := s.Handler(), "X-Agentcd-Relayed", "", time.Time{}
 	var mu sync.Mutex
 	unavail := func(w http.ResponseWriter, r *http.Request, reset bool) {
-		if reset {
-			mu.Lock()
-			cachedHost, cachedExp = "", time.Time{}
-			mu.Unlock()
-		}
+		contract.DoIf(reset, func() { mu.Lock() }, func() { cachedHost, cachedExp = "", time.Time{} }, func() { mu.Unlock() })
 		w.Header().Set("Retry-After", "2")
 		failure(w, r, v.Err(503, "RECOVERING", "leader unavailable, retry with the original request ID"))
 	}
@@ -144,7 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { send(w, 200, map[string]bool{"alive": true}) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		ok := s.Engine.Ready.Load()
-		send(w, map[bool]int{false: 503, true: 200}[ok], map[string]bool{"ready": ok})
+		send(w, contract.Pick(ok, 200, 503), map[string]bool{"ready": ok})
 	})
 	for _, op := range contract.Operations {
 		if op.Method != "LOCAL" {
@@ -168,7 +164,7 @@ func (s *Server) handle(op contract.Operation) http.HandlerFunc {
 		if reply, ok := val.(v.Response); ok {
 			val = s.Engine.CompactReceipt(reply)
 			if r.Method != http.MethodGet {
-				status = map[bool]int{false: http.StatusAccepted, true: http.StatusOK}[reply.Replayed]
+				status = contract.Pick(reply.Replayed, http.StatusOK, http.StatusAccepted)
 				w.Header().Set("Location", "/v1/requests/"+reply.RequestID)
 			}
 		}
@@ -199,10 +195,7 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 	contract.Check(op.Validate(args))
 	if op.Preview(args) {
 		contract.Ensure(len(keys) == 0, v.Err(400, "INVALID_ARGUMENT", "omit Idempotency-Key for read-only previews"))
-		if op.Kind == "adopt" {
-			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
-		}
-		return s.Engine.Inspect(r.Context(), who, *args.Target)
+		return contract.Pick(op.Kind == "adopt", func() (any, error) { return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion) }, func() (any, error) { return s.Engine.Inspect(r.Context(), who, *args.Target) })()
 	}
 	contract.Ensure(len(keys) == 1 && keys[0] != "", v.Err(400, "REQUEST_ID_REQUIRED", "supply one Idempotency-Key"))
 	return s.Engine.Submit(r.Context(), who, keys[0], op.Command(args))
@@ -210,8 +203,7 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 func parseReadQuery(r *http.Request, allowed []string) (q url.Values, limit int, wait time.Duration, err error) {
 	if r.URL.RawQuery == "" {
 		return nil, 0, 0, nil
-	}
-	if q, err = url.ParseQuery(r.URL.RawQuery); err != nil {
+	} else if q, err = url.ParseQuery(r.URL.RawQuery); err != nil {
 		return nil, 0, 0, v.Err(400, "INVALID_ARGUMENT", "malformed query string")
 	}
 	for k, vals := range q {
@@ -219,9 +211,7 @@ func parseReadQuery(r *http.Request, allowed []string) (q url.Values, limit int,
 			return nil, 0, 0, v.Err(400, "INVALID_ARGUMENT", "unexpected or repeated query parameter %s", k)
 		}
 	}
-	if q.Has("limit") {
-		limit, err = contract.Number("limit", q.Get("limit"))
-	}
+	contract.DoIf(q.Has("limit"), func() { limit, err = contract.Number("limit", q.Get("limit")) })
 	if err == nil && q.Has("waitSeconds") {
 		w, e := contract.Number("waitSeconds", q.Get("waitSeconds"))
 		wait, err = time.Duration(w)*time.Second, e
@@ -232,17 +222,15 @@ func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, 
 	q, limit, wait, qerr := parseReadQuery(r, allowed)
 	contract.Check(qerr)
 	ctx, e, t, runID, after, view := r.Context(), s.Engine, v.Target{Namespace: r.PathValue("namespace"), App: r.PathValue("app")}, r.PathValue("runId"), q.Get("after"), q.Get("view")
-	qt := map[bool]*v.Target{true: {Namespace: q.Get("namespace"), App: q.Get("app")}}[q.Has("namespace") || q.Has("app")]
+	qt := contract.Pick(q.Has("namespace") || q.Has("app"), &v.Target{Namespace: q.Get("namespace"), App: q.Get("app")}, nil)
 	switch op.Name {
 	case "run_revision":
 		return e.Revision(ctx, who, runID, contract.Must(contract.Number("revision", r.PathValue("revision"))))
 	case "target_get":
 		return e.Target(ctx, who, t)
 	case "run_list", "request_list":
-		if qt != nil {
-			contract.Check(workflow.Target(*qt))
-		}
-		return e.ListByTask(ctx, who, map[string]string{"run_list": store.Runs, "request_list": store.Requests}[op.Name], after, limit, qt, view, q.Get("externalTaskId"))
+		contract.DoIf(qt != nil, func() { contract.Check(workflow.Target(*qt)) })
+		return e.ListByTask(ctx, who, contract.Pick(op.Name == "run_list", store.Runs, store.Requests), after, limit, qt, view, q.Get("externalTaskId"))
 	case "app_list":
 		return e.Applications(ctx, who, after, limit)
 	case "approval_get":
@@ -306,12 +294,9 @@ func failure(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Warn("backend request failed", "method", r.Method, "route", r.Pattern, "category", http.StatusText(503))
 		fault = v.Err(503, "UNAVAILABLE", "service temporarily unavailable, query with the original ID")
 	}
-	if id := cmp.Or(r.Header.Get("Idempotency-Key"), r.PathValue("requestId")); fault.RequestID == "" && id != "" && len(id) <= 128 {
-		fault.RequestID = id
-	}
-	if fault.Status == 401 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="agentcd"`)
-	}
+	id := cmp.Or(r.Header.Get("Idempotency-Key"), r.PathValue("requestId"))
+	contract.SetIf(&fault.RequestID, fault.RequestID == "" && id != "" && len(id) <= 128, id)
+	contract.DoIf(fault.Status == 401, func() { w.Header().Set("WWW-Authenticate", `Bearer realm="agentcd"`) })
 	send(w, fault.Status, map[string]any{"error": fault})
 }
 func send(w http.ResponseWriter, status int, value any) {

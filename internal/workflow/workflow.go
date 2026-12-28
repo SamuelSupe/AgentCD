@@ -14,6 +14,7 @@ import (
 	"time"
 
 	v "agentcd/api/v1alpha1"
+	c "agentcd/internal/contract"
 )
 
 const (
@@ -43,11 +44,11 @@ var (
 )
 
 func init() {
-	for c := ' '; c <= '~'; c++ {
-		ascii[c] = cPrint | pick(c >= 'a' && c <= 'z', cLow, 0) | pick(c >= 'A' && c <= 'Z', cUp, 0) | pick(c >= '0' && c <= '9', cDig|cHex, 0) | pick(c >= 'a' && c <= 'f', cHex, 0)
+	for ch := ' '; ch <= '~'; ch++ {
+		ascii[ch] = cPrint | c.Pick(ch >= 'a' && ch <= 'z', cLow, 0) | c.Pick(ch >= 'A' && ch <= 'Z', cUp, 0) | c.Pick(ch >= '0' && ch <= '9', cDig|cHex, 0) | c.Pick(ch >= 'a' && ch <= 'f', cHex, 0)
 	}
-	for i, c := range []byte("-._/:@") {
-		ascii[c] |= 1 << (4 + i)
+	for i, ch := range []byte("-._/:@") {
+		ascii[ch] |= 1 << (4 + i)
 	}
 	for kind, spec := range v.Actions {
 		actionAllowed[kind] = 0
@@ -55,12 +56,6 @@ func init() {
 			actionAllowed[kind] |= 1 << slices.Index(fieldNames, f)
 		}
 	}
-}
-func pick[T any](c bool, a, b T) T {
-	if c {
-		return a
-	}
-	return b
 }
 func Invalid(format string, args ...any) *v.Error { return v.Err(422, "INVALID_PLAN", format, args...) }
 func outRange(n, lo, hi int) bool                 { return n < lo || n > hi }
@@ -82,8 +77,8 @@ func matchBytes(s string, maxLen int, first, rest uint16) bool {
 func isDNS(s string, maxLen int, dots bool) bool {
 	ok := len(s) > 0 && len(s) <= maxLen && ascii[s[0]]&cLoAn != 0 && ascii[s[len(s)-1]]&cLoAn != 0
 	for i := 1; ok && i < len(s)-1; i++ {
-		c := s[i]
-		ok = c == '.' && dots && s[i-1] != '.' && s[i-1] != '-' && s[i+1] != '-' || ascii[c]&(cLoAn|cDash) != 0
+		ch := s[i]
+		ok = ch == '.' && dots && s[i-1] != '.' && s[i-1] != '-' && s[i+1] != '-' || ascii[ch]&(cLoAn|cDash) != 0
 	}
 	return ok
 }
@@ -99,11 +94,11 @@ func Repository(s string) bool {
 	host, name, ok := strings.Cut(s, "/")
 	ok = ok && len(s) <= 255 && len(name) > 0 && ascii[name[0]]&cLoAn != 0 && ascii[name[len(name)-1]]&cLoAn != 0
 	for i := 1; ok && i < len(name)-1; i++ {
-		c := name[i]
-		ok = ascii[c]&(cLoAn|cSlash|cDot|cUnd|cDash) != 0 && (ascii[c]&cLoAn != 0 || ascii[name[i-1]]&cLoAn != 0 || c == name[i-1] && (c == '-' || c == '_' && (i <= 1 || name[i-2] != '_')))
+		ch := name[i]
+		ok = ascii[ch]&(cLoAn|cSlash|cDot|cUnd|cDash) != 0 && (ascii[ch]&cLoAn != 0 || ascii[name[i-1]]&cLoAn != 0 || ch == name[i-1] && (ch == '-' || ch == '_' && (i <= 1 || name[i-2] != '_')))
 	}
 	hostname, port, hasPort := strings.Cut(host, ":")
-	n, err := strconv.ParseUint(pick(hasPort, port, "1"), 10, 16)
+	n, err := strconv.ParseUint(c.Pick(hasPort, port, "1"), 10, 16)
 	return ok && isDNS(hostname, 253, true) && (hasPort && err == nil && n > 0 && port[0] != '0' || !hasPort && (strings.Contains(hostname, ".") || hostname == "localhost"))
 }
 func TagFilter(pattern string) (*regexp.Regexp, error) {
@@ -128,13 +123,13 @@ func Action(a v.Action) error {
 	}
 	var present uint32
 	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != ""} {
-		present |= pick(set, uint32(1)<<i, 0)
+		present |= c.Pick(set, uint32(1)<<i, 0)
 	}
 	if bad := present &^ allowed; bad != 0 {
 		return Invalid("%s does not accept %s", a.Type, fieldNames[bits.TrailingZeros32(bad)])
 	}
 	badCfg := a.Type == "config" && (len(a.Data) == 0 || v.Size(a.Data) > 8192)
-	for k := range pick(a.Type == "config" && !badCfg, a.Data, nil) {
+	for k := range c.Pick(a.Type == "config" && !badCfg, a.Data, nil) {
 		badCfg = badCfg || k == "." || k == ".." || !matchBytes(k, 253, cAlnum|cDash|cUnd|cDot, cAlnum|cDash|cUnd|cDot)
 	}
 	tr := a.Traffic
@@ -143,7 +138,7 @@ func Action(a v.Action) error {
 		rule{allowed&fName != 0 && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
 		rule{allowed&fImage != 0 && !matchBytes(a.Image, 512, cAlnum, cAlnum|cUnd|cDot|cSlash|cColon|cAt|cDash) || allowed&fTrack != 0 && !Name(a.Track), "image or track is required"},
 		rule{outRange(a.TargetPort, 0, 65535) || allowed&fPort != 0 && outRange(a.Port, 1, 65535) || allowed&fReplicas != 0 && (a.Replicas == nil || outRange(*a.Replicas, 0, 10000)) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240), "invalid port, replicas, minReady or drainSeconds"},
-		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || len(a.Path) > 512 || !strings.HasPrefix(a.Path, "/") || strings.ContainsAny(a.Path, "?# \r\n") || strings.Contains(a.Path, "//") || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || slices.Contains([]string{"host", "authorization", "cookie", "proxy-authorization"}, strings.ToLower(tr.Header.Name)))), "invalid traffic route or header"},
+		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || len(a.Path) > 512 || !strings.HasPrefix(a.Path, "/") || strings.ContainsAny(a.Path, "?# \r\n") || strings.Contains(a.Path, "//") || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
 		rule{a.Type == "configure" && a.ConfigMap == "" && a.Secret == "" || a.Type == "job" && !Name(a.Template), "missing configure reference or job template"},
 		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !strings.HasPrefix(a.Path, "/") || len(a.Path) > 512), "invalid service, host or path"},
@@ -171,8 +166,8 @@ func Plan(plan v.Plan) error {
 		seen[s.ID], total = true, total+1+s.Retries
 		if err := cmp.Or(check(
 			rule{dup || !matchBytes(s.ID, 48, cAlpha, cAlnum|cUnd|cDash) || !okDeps, "invalid step ID or dependencies"},
-			rule{outRange(s.Retries, 0, v.MaxRetries) || outRange(s.Backoff, 0, 3600) || outRange(s.Timeout, 0, 86400) || !slices.Contains([]string{"", "stop", "pause", "rollback"}, s.OnFailure) || s.Action.SourceRunID != "" || len(s.RetryOn) > 0 && s.Retries == 0 || s.Action.Type == "rollback" && i != len(plan.Steps)-1 || slices.ContainsFunc(s.RetryOn, func(c string) bool {
-				return !slices.Contains([]string{"NOT_FOUND", "TIMEOUT", "EXECUTOR_UNAVAILABLE", "JOB_FAILED"}, c)
+			rule{outRange(s.Retries, 0, v.MaxRetries) || outRange(s.Backoff, 0, 3600) || outRange(s.Timeout, 0, 86400) || !c.OneOf(s.OnFailure, "", "stop", "pause", "rollback") || s.Action.SourceRunID != "" || len(s.RetryOn) > 0 && s.Retries == 0 || s.Action.Type == "rollback" && i != len(plan.Steps)-1 || slices.ContainsFunc(s.RetryOn, func(code string) bool {
+				return !c.OneOf(code, "NOT_FOUND", "TIMEOUT", "EXECUTOR_UNAVAILABLE", "JOB_FAILED")
 			}), "invalid step configuration"},
 		), Action(s.Action)); err != nil {
 			return Invalid("step %s: %s", s.ID, err)
@@ -209,7 +204,7 @@ func EffectivePatrol(p v.PatrolPolicy) v.PatrolPolicy {
 }
 func Maintenance(app v.Application) error {
 	r, p := EffectiveRetention(app.Retention), EffectivePatrol(app.Patrol)
-	return check(rule{outRange(r.KeepVersions, 1, MaxVersions) || outRange(r.VersionDays, 0, 3650) || outRange(r.WarnPercent, 1, 100) || outRange(r.KeepRuns, 1, 10000) || outRange(r.HistoryDays, 1, 3650) || outRange(r.ArchiveDays, r.HistoryDays, 3650) || !slices.Contains([]string{"ignore", "notify", "approval", "auto"}, p.Mode) || outRange(p.IntervalSeconds, 5, 86400) || outRange(p.GraceSeconds, 5, 86400), "invalid retention or patrol policy"})
+	return check(rule{outRange(r.KeepVersions, 1, MaxVersions) || outRange(r.VersionDays, 0, 3650) || outRange(r.WarnPercent, 1, 100) || outRange(r.KeepRuns, 1, 10000) || outRange(r.HistoryDays, 1, 3650) || outRange(r.ArchiveDays, r.HistoryDays, 3650) || !c.OneOf(p.Mode, "ignore", "notify", "approval", "auto") || outRange(p.IntervalSeconds, 5, 86400) || outRange(p.GraceSeconds, 5, 86400), "invalid retention or patrol policy"})
 }
 func configured(app v.Application) bool {
 	return len(app.Versions) > 0 && app.Versions[0].ConfigMap != "" || len(app.Versions) == 0 && app.ArtifactSource != nil && app.ArtifactSource.ConfigMap != ""
@@ -232,21 +227,18 @@ func Template(s *v.ArtifactSource) (ArtifactTemplate, error) {
 	return ArtifactTemplate{s, re}, err
 }
 func (t ArtifactTemplate) Expand(version, digest string) (v.Artifact, error) {
-	if s := t.source; s == nil || t.filter == nil || !Version(version) || !t.filter.MatchString(version) || !SHA256Digest(digest) {
+	s := t.source
+	if s == nil || t.filter == nil || !Version(version) || !t.filter.MatchString(version) || !SHA256Digest(digest) {
 		return v.Artifact{}, v.Err(422, "ARTIFACT_REJECTED", "version must match tagPattern and have a SHA-256 digest")
-	} else {
-		art := v.Artifact{Version: version, Image: s.Repository + "@" + digest, Replicas: s.Replicas, ConfigMap: strings.ReplaceAll(s.ConfigMap, "{version}", version)}
-		if s.Config != nil {
-			art.Config = make(map[string]string, len(s.Config))
-			for k, val := range s.Config {
-				art.Config[k] = strings.ReplaceAll(val, "{version}", version)
-			}
-		}
-		if art.ConfigMap != "" {
-			return art, Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config})
-		}
-		return art, nil
 	}
+	art := v.Artifact{Version: version, Image: s.Repository + "@" + digest, Replicas: s.Replicas, ConfigMap: strings.ReplaceAll(s.ConfigMap, "{version}", version)}
+	if s.Config != nil {
+		art.Config = make(map[string]string, len(s.Config))
+		for k, val := range s.Config {
+			art.Config[k] = strings.ReplaceAll(val, "{version}", version)
+		}
+	}
+	return art, c.Pick(art.ConfigMap != "", func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()
 }
 func validateStrategy(app v.Application) error {
 	if app.Strategy != "canary" {
@@ -256,10 +248,7 @@ func validateStrategy(app v.Application) error {
 	for i, w := range app.Percentages {
 		ok = ok && w > 0 && w <= 100 && (i == 0 || w > app.Percentages[i-1])
 	}
-	if !ok {
-		return Invalid("canary requires a Gateway route and 1..7 increasing stages ending at 100")
-	}
-	return Action(officialRoute(app))
+	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })())
 }
 func Application(app v.Application) error {
 	a, p, r := app.Approval, app.ArtifactPolicy, EffectiveRisk(app)
@@ -268,7 +257,7 @@ func Application(app v.Application) error {
 		return err != nil || len(s) != 5
 	}))
 	if err := cmp.Or(check(
-		rule{!slices.Contains([]string{"", "autonomous", "evidence", "independent", "dual"}, a.Mode) || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || badWin || p.Mode != "" && p.Mode != "monitor" && p.Mode != "enforce" || p.IntervalSeconds != 0 && (p.Mode == "" || outRange(p.IntervalSeconds, 5, 86400)), "invalid approval or artifactPolicy"},
+		rule{!c.OneOf(a.Mode, "", "autonomous", "evidence", "independent", "dual") || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || badWin || !c.OneOf(p.Mode, "", "monitor", "enforce") || p.IntervalSeconds != 0 && (p.Mode == "" || outRange(p.IntervalSeconds, 5, 86400)), "invalid approval or artifactPolicy"},
 		rule{Target(app.Target) != nil || !Name(app.Container) || !Name(app.Service) || !Name(app.PreviewService) || app.Service == app.PreviewService || outRange(app.Port, 1, 65535) || outRange(app.PublicPort(), 1, 65535) || len(app.Slots) != 2 || app.Slots[0].Deployment == app.Slots[1].Deployment || app.Slots[0].Track == app.Slots[1].Track || !Name(app.Slots[0].Deployment) || !Name(app.Slots[0].Track) || !Name(app.Slots[1].Deployment) || !Name(app.Slots[1].Track), "invalid target, container, Service, port or slots"},
 		rule{app.MinReady < 1 || outRange(app.DrainSeconds, 1, 240) || outRange(r.DecisionTimeoutSeconds, 1, 86400) || r.OnDecisionTimeout != "rollback" && r.OnDecisionTimeout != "pause" || r.OnBreach != "rollback" && r.OnBreach != "pause" || outRange(r.MaxStepPercent, 1, 100) || outRange(r.MaxReplicas, 1, 10000) || outRange(r.MaxScaleDelta, 0, 10000) || outRange(r.MaxChangedResources, 1, v.MaxSteps) || len(app.Versions) == 0 && app.ArtifactSource == nil || len(app.Versions) > 2*MaxVersions, "invalid readiness, drain, risk limits or version catalog"},
 	), Maintenance(app), validateStrategy(app), ValidateSource(app, app.ArtifactSource)); err != nil {
@@ -281,7 +270,7 @@ func Application(app v.Application) error {
 		if err := cmp.Or(check(
 			rule{!Version(art.Version) || versions[art.Version] || art.Replicas < app.MinReady || p.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)) || (art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{hasCfg && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version"},
-		), Action(deployVersion(app, app.Slots[0], art)), pick(hasCfg, Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}), nil)); err != nil {
+		), Action(deployVersion(app, app.Slots[0], art)), c.Pick(hasCfg, Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}), nil)); err != nil {
 			return err
 		}
 		versions[art.Version], configs[art.ConfigMap] = true, hasCfg
@@ -295,8 +284,7 @@ func deployVersion(app v.Application, slot v.Slot, art v.Artifact) v.Action {
 	return v.Action{Type: "deploy", Name: slot.Deployment, Container: app.Container, Track: slot.Track, Port: app.Port, Image: art.Image, Replicas: &art.Replicas, ConfigMap: art.ConfigMap, Secret: app.Secret}
 }
 func officialRoute(app v.Application) v.Action {
-	zero := 0
-	return v.Action{Type: "traffic", Name: app.Route.Name, Host: app.Route.Host, Path: app.Route.Path, Port: app.PublicPort(), MinReady: app.MinReady, Traffic: &v.Traffic{StableService: app.Service, CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: &zero}}
+	return v.Action{Type: "traffic", Name: app.Route.Name, Host: app.Route.Host, Path: app.Route.Path, Port: app.PublicPort(), MinReady: app.MinReady, Traffic: &v.Traffic{StableService: app.Service, CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: new(0)}}
 }
 func StableActions(app v.Application, ref v.VersionRef) []v.Action {
 	actions := []v.Action{deployVersion(app, ref.Slot, v.Artifact{Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap}), {Type: "service", Name: app.Service, Track: ref.Slot.Track, Port: app.PublicPort(), TargetPort: app.Port}}
@@ -311,17 +299,15 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 	}
 	risk := EffectiveRisk(app)
 	add := func(ok bool, id string, a v.Action) {
-		if ok {
-			p.Steps = append(p.Steps, v.Step{ID: id, Action: a, OnFailure: pick(!bootstrap && a.Type == "decision", "", "pause"), Timeout: pick(a.Type == "decision", risk.DecisionTimeoutSeconds, pick(a.Type == "drain", a.Seconds+30, 0))})
-		}
+		c.AddIf(&p.Steps, ok, v.Step{ID: id, Action: a, OnFailure: c.Pick(!bootstrap && a.Type == "decision", "", "pause"), Timeout: c.Pick(a.Type == "decision", risk.DecisionTimeoutSeconds, c.Pick(a.Type == "drain", a.Seconds+30, 0))})
 	}
 	addSvc := func(id, epID, name string, drain bool) {
-		add(true, id, v.Action{Type: "service", Name: name, Port: app.PublicPort(), TargetPort: pick(app.PublicPort() != app.Port, app.Port, 0), Track: slot.Track, MinReady: app.MinReady, DrainSeconds: pick(drain, app.DrainSeconds, 0)})
+		add(true, id, v.Action{Type: "service", Name: name, Port: app.PublicPort(), TargetPort: c.Pick(app.PublicPort() != app.Port, app.Port, 0), Track: slot.Track, MinReady: app.MinReady, DrainSeconds: c.Pick(drain, app.DrainSeconds, 0)})
 		add(true, epID, v.Action{Type: "endpoints", Name: name, MinReady: app.MinReady})
 	}
 	addRoute := func(id, accID string, w int, drain bool) {
 		rt := officialRoute(app)
-		rt.Traffic.Percent, rt.DrainSeconds = &w, pick(drain, app.DrainSeconds, 0)
+		rt.Traffic.Percent, rt.DrainSeconds = &w, c.Pick(drain, app.DrainSeconds, 0)
 		add(true, id, rt)
 		add(true, accID, v.Action{Type: "routeReady", Name: app.Route.Name})
 	}
@@ -360,22 +346,18 @@ func Latest(r *v.Run, step string) *v.Attempt {
 }
 func Done(a *v.Attempt) bool { return a != nil && a.State == v.Succeeded }
 func stepDeadline(step v.Step, now time.Time) *time.Time {
-	if t := cmp.Or(step.Timeout, pick(step.Action.Type == "decision" || step.Action.Type == "wait", 0, pick(step.Action.Type == "drain", step.Action.Seconds+30, pick(step.Action.Type == "job" || step.Action.Type == "ready" || step.Action.Type == "routeReady" || step.Action.Type == "endpoints", 300, 30)))); t > 0 {
-		d := now.Add(time.Duration(t) * time.Second)
-		return &d
-	}
-	return nil
+	t := cmp.Or(step.Timeout, c.Pick(c.OneOf(step.Action.Type, "decision", "wait"), 0, c.Pick(step.Action.Type == "drain", step.Action.Seconds+30, c.Pick(c.OneOf(step.Action.Type, "job", "ready", "routeReady", "endpoints"), 300, 30))))
+	return c.Pick(t > 0, new(now.Add(time.Duration(t)*time.Second)), nil)
 }
 func Start(r *v.Run, step v.Step, it, number, rev int, actor string, now time.Time) v.Attempt {
-	return v.Attempt{Operation: v.Operation{ID: "op-" + v.Hash(fmt.Sprintf("%s/%s/%d/%d", r.ID, step.ID, it, number))[:36], Type: step.Action.Type, TemplateDigest: step.TemplateDigest, State: pick(step.Action.Type == "decision" || step.Action.Type == "wait", v.Waiting, v.Started), StartedAt: now, Deadline: stepDeadline(step, now)}, StepID: step.ID, Iteration: it, Number: number, Revision: rev, Epoch: r.Control.Epoch, Actor: actor, OnFailure: step.OnFailure}
+	return v.Attempt{Operation: v.Operation{ID: "op-" + v.Hash(fmt.Sprintf("%s/%s/%d/%d", r.ID, step.ID, it, number))[:36], Type: step.Action.Type, TemplateDigest: step.TemplateDigest, State: c.Pick(c.OneOf(step.Action.Type, "decision", "wait"), v.Waiting, v.Started), StartedAt: now, Deadline: stepDeadline(step, now)}, StepID: step.ID, Iteration: it, Number: number, Revision: rev, Epoch: r.Control.Epoch, Actor: actor, OnFailure: step.OnFailure}
 }
 func Finish(a *v.Attempt, step v.Step, now time.Time) {
 	a.EndedAt, a.RetryAt = &now, nil
 	if a.State == v.Failed {
-		a.Retryable = a.Retryable && len(step.RetryOn) == 0 || len(step.RetryOn) > 0 && slices.Contains(step.RetryOn, a.Code) && (a.Retryable || a.Job != nil && a.Job.Stopped && !a.Job.RequireEvidence && (a.Code == "JOB_FAILED" || a.Code == "TIMEOUT"))
+		a.Retryable = a.Retryable && len(step.RetryOn) == 0 || len(step.RetryOn) > 0 && slices.Contains(step.RetryOn, a.Code) && (a.Retryable || a.Job != nil && a.Job.Stopped && !a.Job.RequireEvidence && c.OneOf(a.Code, "JOB_FAILED", "TIMEOUT"))
 		if a.Retryable && a.Number <= step.Retries {
-			retryAt := now.Add(time.Duration(max(1, step.Backoff)) * time.Second << (a.Number - 1))
-			a.RetryAt = &retryAt
+			a.RetryAt = new(now.Add(time.Duration(max(1, step.Backoff)) * time.Second << (a.Number - 1)))
 		}
 	}
 }
@@ -430,7 +412,7 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 			return true
 		}
 		timed, waiting = timed || a.State == v.Waiting && a.Type != "decision" || a.RetryAt != nil, waiting || a.State == v.Waiting && a.Type == "decision"
-		complete, active, stop = complete+pick(Done(a), 1, 0), active+pick(a.State == v.Started, 1, 0), pick(stop == nil && (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil, a, stop)
+		complete, active, stop = complete+c.Pick(Done(a), 1, 0), active+c.Pick(a.State == v.Started, 1, 0), c.Pick(stop == nil && (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil, a, stop)
 	}
 	if stop != nil && active != 0 {
 		return changed
@@ -441,13 +423,13 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 		Drain(r, "rollback", r.Control.Holder, "step failed: "+stop.StepID)
 		return true
 	} else if stop != nil || complete == n {
-		End(r, pick(stop != nil, v.Failed, v.Completed), now)
+		End(r, c.Pick(stop != nil, v.Failed, v.Completed), now)
 		return true
 	}
 	if active < MaxParallel {
 		var actSliceBuf [MaxParallel]v.Action
 		activeActs := actSliceBuf[:0]
-		for _, a := range pick(!nonManaged, activeOps, nil) {
+		for _, a := range c.Pick(!nonManaged, activeOps, nil) {
 			activeActs = append(activeActs, lookup(a).Action)
 		}
 		for i, s := range r.Plan.Steps {
@@ -462,7 +444,7 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 				if Done(cur) || cur.State != v.Ready && (cur.RetryAt == nil || now.Before(*cur.RetryAt)) {
 					continue
 				}
-				rev, it, num, s = pick(cur.State == v.Ready, r.Revision, cur.Revision), pick(cur.State == v.Ready, 1, cur.Iteration), pick(cur.State == v.Ready, 1, cur.Number+1), lookup(cur)
+				rev, it, num, s = c.Pick(cur.State == v.Ready, r.Revision, cur.Revision), c.Pick(cur.State == v.Ready, 1, cur.Iteration), c.Pick(cur.State == v.Ready, 1, cur.Number+1), lookup(cur)
 			}
 			if act := s.Action; act.Type != "wait" && act.Type != "decision" && (nonManaged || slices.ContainsFunc(activeActs, func(o v.Action) bool {
 				return act.Exclusive() || o.Exclusive() || act.Resource() == o.Resource() && (!act.ReadOnly() || !o.ReadOnly())
@@ -484,7 +466,7 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 			return true
 		}
 	}
-	state := pick(waiting && active == 0 && !timed, v.WaitingDecision, v.Running)
+	state := c.Pick(waiting && active == 0 && !timed, v.WaitingDecision, v.Running)
 	r.State, changed = state, changed || r.State != state
 	return changed
 }
@@ -494,16 +476,14 @@ func Drain(r *v.Run, to, actor, reason string) {
 func RouteReadiness(r *v.Run, stepID string) (checks []v.Attempt) {
 	parents, seen := map[string]bool{stepID: true}, map[string]bool{}
 	for i := Index(r.Plan, stepID); i >= 0; i-- {
-		for _, dep := range pick(parents[r.Plan.Steps[i].ID], Needs(r.Plan, i), nil) {
+		for _, dep := range c.Pick(parents[r.Plan.Steps[i].ID], Needs(r.Plan, i), nil) {
 			parents[dep] = true
 		}
 	}
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; a.State == v.Succeeded {
-			if a.Change != nil && a.Change.Resource.Kind == "Deployment" {
-				seen[a.Change.Resource.Name] = true
-			}
-			if name, _ := a.Result["name"].(string); a.Type == "ready" && parents[a.StepID] && Latest(r, a.StepID) == a && !seen[name] {
+			c.PutIf(seen, a.Change != nil && a.Change.Resource.Kind == "Deployment", c.Deref(a.Change).Resource.Name, true)
+			if name := c.As[string](a.Result["name"]); a.Type == "ready" && parents[a.StepID] && Latest(r, a.StepID) == a && !seen[name] {
 				checks, seen[name] = append(checks, *a), true
 			}
 		}
@@ -512,7 +492,7 @@ func RouteReadiness(r *v.Run, stepID string) (checks []v.Attempt) {
 }
 func HasRestorableWrite(r *v.Run) bool {
 	return r != nil && slices.ContainsFunc(r.Steps, func(a v.Attempt) bool {
-		return a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil && (a.Change.Resource.Kind == "ConfigMap" || a.Change.Resource.Kind == "Deployment" || a.Change.Resource.Kind == "HTTPRoute" || a.Change.Resource.Kind == "Service" || a.Change.Resource.Kind == "Ingress")
+		return a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil && c.OneOf(a.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
 	})
 }
 func RestoreOrder(r *v.Run) (result []string) {
@@ -520,8 +500,8 @@ func RestoreOrder(r *v.Run) (result []string) {
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil {
 			ops = append(ops, &a.Operation)
-			if c := a.Change; c.Resource.Kind == "Deployment" {
-				created[c.UID], candidate[c.UID] = created[c.UID] || c.Created, candidate[c.UID] || r.Plan.Protect != nil && a.Type == "deploy"
+			if ch := a.Change; ch.Resource.Kind == "Deployment" {
+				created[ch.UID], candidate[ch.UID] = created[ch.UID] || ch.Created, candidate[ch.UID] || r.Plan.Protect != nil && a.Type == "deploy"
 			}
 		}
 	}
@@ -531,20 +511,17 @@ func RestoreOrder(r *v.Run) (result []string) {
 	for i, kind := range []string{"ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "Deployment", "HTTPRoute", "Ingress", "Service", "Deployment"} {
 		checked, ready := map[string]bool{}, []string(nil)
 		for _, op := range ops {
-			if c := op.Change; c.Resource.Kind != kind {
+			if ch := op.Change; ch.Resource.Kind != kind {
 				continue
-			} else if (i == 1 || i == 5) && !c.Created && candidate[c.UID] == (i == 5) {
+			} else if (i == 1 || i == 5) && !ch.Created && candidate[ch.UID] == (i == 5) {
 				result = append(result, op.ID)
-				if !created[c.UID] && !checked[c.UID] {
-					checked[c.UID], ready = true, append(ready, "ready:"+op.ID)
-				}
-			} else if i > 5 && c.Created {
+				c.AddIf(&ready, !created[ch.UID] && !checked[ch.UID], "ready:"+op.ID)
+				checked[ch.UID] = checked[ch.UID] || !created[ch.UID]
+			} else if i > 5 && ch.Created {
 				result = append(result, op.ID)
-			} else if i < 5 && i != 1 && op.ID != promoted && (!c.Created || kind == "ConfigMap") && (kind != "HTTPRoute" || !routed[c.UID]) {
-				routed[c.UID], result = routed[c.UID] || kind == "HTTPRoute", append(result, op.ID)
-				if c.Drain != nil {
-					result = append(result, "drain:"+op.ID)
-				}
+			} else if i < 5 && i != 1 && op.ID != promoted && (!ch.Created || kind == "ConfigMap") && (kind != "HTTPRoute" || !routed[ch.UID]) {
+				routed[ch.UID], result = routed[ch.UID] || kind == "HTTPRoute", append(result, op.ID)
+				c.AddIf(&result, ch.Drain != nil, "drain:"+op.ID)
 			}
 		}
 		result = append(result, ready...)
@@ -554,25 +531,26 @@ func RestoreOrder(r *v.Run) (result []string) {
 func RouteUndo(r *v.Run, op *v.Operation) (*v.Change, error) {
 	if op == nil || op.Change == nil {
 		return nil, Invalid("missing route change")
-	} else if undo := *op.Change; undo.Resource.Kind != "HTTPRoute" || undo.Created {
-		return &undo, nil
-	} else {
-		var first, last *v.Change
-		for i := range r.Steps {
-			if a, c := &r.Steps[i], r.Steps[i].Change; a.UndoOf == "" && c != nil && a.State == v.Succeeded && c.Resource == undo.Resource && c.UID == undo.UID {
-				if last != nil && !v.JSONEqual(last.After, c.Before) {
-					return nil, v.Err(409, "RESOURCE_DRIFT", "non-contiguous HTTPRoute history")
-				}
-				first, last = pick(first == nil && !c.Created, c, first), c
-				if a.ID == op.ID {
-					break
-				}
-			}
-		}
-		if first == nil {
-			return nil, Invalid("unknown route preimage")
-		}
-		undo.Before = first.Before
+	}
+	undo := *op.Change
+	if undo.Resource.Kind != "HTTPRoute" || undo.Created {
 		return &undo, nil
 	}
+	var first, last *v.Change
+	for i := range r.Steps {
+		if a, ch := &r.Steps[i], r.Steps[i].Change; a.UndoOf == "" && ch != nil && a.State == v.Succeeded && ch.Resource == undo.Resource && ch.UID == undo.UID {
+			if last != nil && !v.JSONEqual(last.After, ch.Before) {
+				return nil, v.Err(409, "RESOURCE_DRIFT", "non-contiguous HTTPRoute history")
+			}
+			first, last = c.Pick(first == nil && !ch.Created, ch, first), ch
+			if a.ID == op.ID {
+				break
+			}
+		}
+	}
+	if first == nil {
+		return nil, Invalid("unknown route preimage")
+	}
+	undo.Before = first.Before
+	return &undo, nil
 }

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	c "agentcd/internal/contract"
 	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coordination "k8s.io/client-go/kubernetes/typed/coordination/v1"
@@ -40,9 +41,7 @@ type (
 
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func (l *lock) retire() error {
-	if !l.stopped.Swap(true) && l.cancel != nil {
-		l.cancel()
-	}
+	c.DoIf(!l.stopped.Swap(true) && l.cancel != nil, func() { l.cancel() })
 	return ErrLost
 }
 func (*lock) Create(context.Context, resourcelock.LeaderElectionRecord) error {
@@ -84,17 +83,12 @@ func (t *Term) Run(ctx context.Context, start func(context.Context) error) (err 
 	}()
 	select {
 	case lead := <-t.started:
-		if lead.Err() == nil && t.Active() {
-			err = start(lead)
-		}
+		c.DoIf(lead.Err() == nil && t.Active(), func() { err = start(lead) })
 		cancel()
 		<-done
 	case <-done:
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
-	return cmp.Or(err, ErrLost)
+	return c.Pick[error](ctx.Err() != nil, nil, cmp.Or(err, ErrLost))
 }
 func (t *Term) Active() bool {
 	at := t.lock.renewed.Load()
@@ -135,9 +129,7 @@ func (t *Term) Wrap(next http.RoundTripper) http.RoundTripper {
 	return rtFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet && req.Method != http.MethodHead {
 			if err := t.Check(req.Context()); err != nil {
-				if req.Body != nil {
-					_ = req.Body.Close()
-				}
+				c.DoIf(req.Body != nil, func() { _ = req.Body.Close() })
 				return nil, err
 			}
 		}

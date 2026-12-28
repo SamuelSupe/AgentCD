@@ -65,15 +65,13 @@ func New(cfg Config) (_ *Client, err error) {
 	u, uerr := url.Parse(cfg.Server)
 	contract.Ensure(uerr == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()), v.Err(400, "CLIENT_CONFIG", "AGENTCD_SERVER must be an HTTPS URL or loopback HTTP URL"))
 	contract.Ensure(cfg.TokenFile != "", v.Err(400, "CLIENT_CONFIG", "AGENTCD_TOKEN_FILE is required"))
-	if cfg.StateDir == "" {
-		cfg.StateDir = filepath.Join(contract.Must(os.UserHomeDir()), ".agentcd", "requests")
-	}
+	contract.DoIf(cfg.StateDir == "", func() { cfg.StateDir = filepath.Join(contract.Must(os.UserHomeDir()), ".agentcd", "requests") })
 	cfg.Timeout = cmp.Or(cfg.Timeout, 45*time.Second)
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAFile != "" {
+	contract.DoIf(cfg.CAFile != "", func() {
 		tlsCfg.RootCAs = x509.NewCertPool()
 		contract.Ensure(tlsCfg.RootCAs.AppendCertsFromPEM(contract.Must(os.ReadFile(cfg.CAFile))), v.Err(400, "CLIENT_CONFIG", "could not read CA certificates"))
-	}
+	})
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig, tr.TLSHandshakeTimeout, tr.DialContext = tlsCfg, 2*time.Second, (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	return &Client{cfg, &http.Client{Transport: tr, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
@@ -91,19 +89,12 @@ func (c *Client) send(ctx context.Context, token, method, path, id string, body 
 	defer cancel()
 	req := contract.Must(http.NewRequestWithContext(ctx, method, c.cfg.Server+path, bytes.NewReader(body)))
 	req.Header = http.Header{"Authorization": {"Bearer " + token}, "Accept": {"application/json"}}
-	if id != "" {
-		req.Header.Set("Idempotency-Key", id)
-		req.GetBody = nil
-	}
-	if len(body) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	contract.DoIf(id != "", func() { req.Header.Set("Idempotency-Key", id) }, func() { req.GetBody = nil })
+	contract.PutIf(req.Header, len(body) > 0, "Content-Type", []string{"application/json"})
 	wait, _ := strconv.Atoi(req.URL.Query().Get("waitSeconds"))
 	for attempt := 0; ; attempt++ {
 		round, stop := ctx, func() {}
-		if method == http.MethodGet {
-			round, stop = context.WithTimeout(ctx, (12+time.Duration(wait))*time.Second)
-		}
+		contract.DoIf(method == http.MethodGet, func() { round, stop = context.WithTimeout(ctx, (12+time.Duration(wait))*time.Second) })
 		res, sendErr := c.http.Do(req.WithContext(round))
 		retry, sec, fault, ne := false, 0, (*v.Error)(nil), net.Error(nil)
 		if sendErr != nil {
@@ -145,7 +136,7 @@ func (c *Client) identity(ctx context.Context, token string) (who contract.Ident
 	contract.Ensure(json.Unmarshal(contract.Must(c.send(ctx, token, "GET", "/v1/whoami", "", nil)), &who) == nil && who.Subject != "" && who.Cluster != "", v.Err(503, "IDENTITY_UNAVAILABLE", "identity is missing"))
 	return who, nil
 }
-func posInt(n int) string { return map[bool]string{false: strconv.Itoa(n)}[n == 0] }
+func posInt(n int) string { return contract.Pick(n == 0, "", strconv.Itoa(n)) }
 func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.Args) (res json.RawMessage, err error) {
 	defer contract.Catch(&err)
 	contract.Check(op.Validate(args))
@@ -153,7 +144,7 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 	if op.Method == "LOCAL" {
 		return json.Marshal(contract.Must(c.journalPage(ctx, args.After, args.Limit)))
 	}
-	token, path, q := contract.Must(c.token()), map[bool]string{false: op.Path, true: "/v1/requests"}[op.Name == "request_get" && args.RequestID == ""], url.Values{}
+	token, path, q := contract.Must(c.token()), contract.Pick(op.Name == "request_get" && args.RequestID == "", "/v1/requests", op.Path), url.Values{}
 	for _, kv := range [...][2]string{
 		{"runId", args.RunID}, {"requestId", args.RequestID}, {"namespace", args.Namespace}, {"app", args.App}, {"revision", posInt(args.Revision)}, {"until", args.Until}, {"view", args.View}, {"lane", args.Lane},
 		{"after", args.After}, {"subscription", args.Subscription}, {"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion}, {"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
@@ -165,7 +156,7 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 			q.Set(kv[0], kv[1])
 		}
 	}
-	path += map[bool]string{true: "?" + q.Encode()}[len(q) > 0]
+	path += contract.Pick(len(q) > 0, "?"+q.Encode(), "")
 	id, body, data := "", args, []byte(nil)
 	if op.Kind != "" && !op.Preview(args) {
 		who := contract.Must(c.identity(ctx, token))
@@ -175,17 +166,14 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 			id = time.Now().UTC().Format(v.TimeLayout) + "-" + who.RequestIDTag + hex.EncodeToString(b[:])
 		}
 		contract.Check(c.save(who, id, v.Digest(op.Command(args)), op.Name))
-		body.RequestID, body.RunID = "", map[bool]string{false: body.RunID}[strings.Contains(op.Path, "{runId}")]
+		body.RequestID, body.RunID = "", contract.Pick(strings.Contains(op.Path, "{runId}"), "", body.RunID)
 	}
-	if op.Method == "POST" {
-		data = contract.Must(json.Marshal(body))
-	}
-	res, err = c.send(ctx, token, op.Method, path, id, data)
-	if err == nil && op.ValidateReply(res, args, id) != nil {
+	contract.DoIf(op.Method == "POST", func() { data = contract.Must(json.Marshal(body)) })
+	if res, err = c.send(ctx, token, op.Method, path, id, data); err == nil && op.ValidateReply(res, args, id) != nil {
 		res, err = nil, v.Err(503, "INVALID_RESPONSE", "incomplete %s response. Check the original request before retrying", op.Name)
 	}
 	if fault, ok := err.(*v.Error); ok {
-		fault.RequestID = cmp.Or(id, map[bool]string{true: args.RequestID}[op.Name == "request_get"])
+		fault.RequestID = cmp.Or(id, contract.Pick(op.Name == "request_get", args.RequestID, ""))
 	}
 	return res, err
 }
@@ -236,12 +224,12 @@ func (c *Client) journalPage(ctx context.Context, after string, limit int) (page
 	contract.Check(ctx.Err())
 	dir := c.directory(who)
 	entries, rerr := os.ReadDir(dir)
-	contract.Check(map[bool]error{false: rerr}[os.IsNotExist(rerr)])
+	contract.Check(contract.Pick[error](os.IsNotExist(rerr), nil, rerr))
 	seen, last := 0, ""
 	for _, f := range entries {
 		if key, ok := strings.CutSuffix(f.Name(), ".json"); !ok || !f.Type().IsRegular() {
 		} else if !journalKey(key) {
-			page.Skipped += map[bool]int{true: 1}[after == ""]
+			page.Skipped += contract.Pick(after == "", 1, 0)
 		} else if key > after && seen == limit {
 			page.Next, seen = last, seen+1
 		} else if key > after && seen < limit {
@@ -303,9 +291,7 @@ func (c *Client) MCP(version, roles string) (_ *mcp.Server, err error) {
 				defer contract.Catch(&err)
 				contract.Ensure(contract.Core(op.Name) || slices.Contains(contract.Must(c.extensions(ctx)), op.Name), v.Err(403, "FORBIDDEN", "tool unavailable for this identity"))
 				var args contract.Args
-				if len(req.Params.Arguments) > 0 {
-					contract.Check(op.Decode(req.Params.Arguments, &args))
-				}
+				contract.DoIf(len(req.Params.Arguments) > 0, func() { contract.Check(op.Decode(req.Params.Arguments, &args)) })
 				data = contract.Must(c.Call(ctx, op, args))
 				if op.Name == "run_context" || op.Name == "app_inspect" || op.Name == "agent_inbox" && args.View == "actionable" {
 					return c.actionAvailability(ctx, catalog, data)
@@ -323,16 +309,12 @@ func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Oper
 	contract.Check(dec.Decode(&obj))
 	enabled, checked, changed := []string(nil), false, false
 	mark := func(list any) {
-		entries, _ := list.([]any)
-		for _, entry := range entries {
-			action, _ := entry.(map[string]any)
-			if tool, _ := action["tool"].(string); tool != "" {
+		for _, entry := range contract.As[[]any](list) {
+			if action := contract.As[map[string]any](entry); contract.As[string](action["tool"]) != "" {
+				tool := contract.As[string](action["tool"])
 				vis := contract.Core(tool)
 				if !vis && slices.ContainsFunc(catalog, func(op contract.Operation) bool { return op.Name == tool }) {
-					if !checked {
-						enabled, _ = c.extensions(ctx)
-						checked = true
-					}
+					contract.DoIf(!checked, func() { enabled, _ = c.extensions(ctx) }, func() { checked = true })
 					vis = slices.Contains(enabled, tool)
 				}
 				action["available"], changed = vis, true
@@ -340,12 +322,9 @@ func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Oper
 		}
 	}
 	mark(obj["actions"])
-	diag, _ := obj["diagnosis"].(map[string]any)
-	mark(diag["actions"])
-	items, _ := obj["items"].([]any)
-	for _, item := range items {
-		m, _ := item.(map[string]any)
-		mark(m["pending"])
+	mark(contract.As[map[string]any](obj["diagnosis"])["actions"])
+	for _, item := range contract.As[[]any](obj["items"]) {
+		mark(contract.As[map[string]any](item)["pending"])
 	}
 	if !changed {
 		return raw, nil

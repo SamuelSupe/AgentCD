@@ -25,7 +25,7 @@ import (
 	"unsafe"
 
 	v "agentcd/api/v1alpha1"
-	"agentcd/internal/contract"
+	ct "agentcd/internal/contract"
 	"agentcd/internal/executor"
 	"agentcd/internal/notification"
 	"agentcd/internal/policy"
@@ -47,7 +47,7 @@ const (
 var (
 	staleWorker, errRescan, errTargetMismatch, errRunMismatch, errArchiveVerify, errArchivePage = errors.New("attempt is no longer active"), errors.New("target changed during retention scan"), errors.New("target identity mismatch"), errors.New("current run target mismatch"), errors.New("archive write verification failed"), errors.New("archive page integrity mismatch")
 	metaCache                                                                                   = boundCache[v.Target, *targetMeta]{cap: 512}
-	externalTaskPattern, previewPattern, keyPattern                                             = regexp.MustCompile(contract.ExternalTaskPattern), regexp.MustCompile("^[0-9a-f]{64}$"), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
+	externalTaskPattern, previewPattern, keyPattern                                             = regexp.MustCompile(ct.ExternalTaskPattern), regexp.MustCompile("^[0-9a-f]{64}$"), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
 	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "repair": "app_repair"}
 	workPri, gateDiagMap                                                                        = map[string]int{"resolution": 0, "recovery": 0, "intervention": 1, "offer": 1, "drift": 3}, map[string][2]string{"Pending": {"APPROVAL_REQUIRED", "Inspect run_context.reviews and collect independent votes on this gate before continuing."}, "Rejected": {"APPROVAL_REJECTED", "Read the review reason. Keep traffic unchanged and consider rollback before the deadline."}}
 	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
@@ -64,7 +64,7 @@ func init() {
 			in := map[string]choiceInput{}
 			for i, c := range [3]string{"continue", "takeover", "stop"} {
 				if mask&(1<<i) != 0 {
-					decideTbl[rel][mask].ch, in[c] = append(decideTbl[rel][mask].ch, c), choiceInput{Required: pick(i == 0 && rel == 1, reqContRelease, reqEmpty)}
+					decideTbl[rel][mask].ch, in[c] = append(decideTbl[rel][mask].ch, c), choiceInput{Required: ct.Pick(i == 0 && rel == 1, reqContRelease, reqEmpty)}
 				}
 			}
 			decideTbl[rel][mask].in = in
@@ -77,7 +77,6 @@ type (
 	deliveryLane    uint8
 	catRev          [3]string
 	configConsumers map[string]v.Target
-	bail            struct{ err error }
 	decideEnt       struct {
 		ch []string
 		in map[string]choiceInput
@@ -441,48 +440,17 @@ func putVer[T any](c *boundCache[string, verVal[T]], row store.Record, val T) {
 		c.put(row.Name, verVal[T]{row.UID, row.Version, len(row.Spec), len(row.Status), val})
 	}
 }
-func catch(err *error) {
-	if r := recover(); r != nil {
-		b, ok := r.(bail)
-		ifElse(ok, func() { *err = b.err }, func() { panic(r) })
-	}
-}
-func try(fn func()) (err error) {
-	defer catch(&err)
-	fn()
-	return nil
-}
-func errOnly[T any](_ T, err error) error { return err }
-func check(err error)                     { req(err != nil, err) }
-func checks(errs ...error) {
-	for _, err := range errs {
-		check(err)
-	}
-}
-func must[T any](val T, err error) T {
-	check(err)
-	return val
-}
-func must2[A, B any](a A, b B, err error) (A, B) {
-	check(err)
-	return a, b
-}
-func req(bad bool, err error) {
-	if bad {
-		panic(bail{err})
-	}
-}
+func req(bad bool, err error) { ct.Ensure(!bad, err) }
 func reqAny(kv ...any) {
 	for i := 0; i < len(kv); i += 2 {
-		req(kv[i].(bool), as[error](kv[i+1]))
+		req(kv[i].(bool), ct.As[error](kv[i+1]))
 	}
 }
-func need(ok bool, err error)         { req(!ok, err) }
 func ret[T any](ok bool, dst *T, v T) { retIf(ok, func() { *dst = v }) }
-func retIf(ok bool, fns ...func())    { doIf(ok, append(fns, func() { panic(bail{nil}) })...) }
+func retIf(ok bool, fns ...func())    { ct.DoIf(ok, append(fns, func() { ct.Ensure(false, nil) })...) }
 func fail(b bool, s int, c, f string, a ...any) {
 	if b {
-		panic(bail{v.Err(s, c, pick(len(a) == 0, "%s", f), pick(len(a) == 0, []any{f}, a)...)})
+		ct.Ensure(false, v.Err(s, c, ct.Pick(len(a) == 0, "%s", f), ct.Pick(len(a) == 0, []any{f}, a)...))
 	}
 }
 func failAny(kv ...any) {
@@ -497,7 +465,7 @@ func confAny(r *v.Run, kv ...any) {
 }
 func checkNF(err error, st int, c, f string, args ...any) {
 	fail(errors.Is(err, store.NotFound), st, c, f, args...)
-	check(err)
+	ct.Check(err)
 }
 func clientFault(err error) *v.Error {
 	f := errClient(err)
@@ -505,11 +473,11 @@ func clientFault(err error) *v.Error {
 	return f
 }
 func delMap[K comparable, V any](m map[K]V, ok bool, ks ...K) {
-	doIf(ok, func() { each(ks, func(k K) { delete(m, k) }) })
+	ct.DoIf(ok, func() { each(ks, func(k K) { delete(m, k) }) })
 }
 func conf(b bool, r *v.Run, c, m string) {
 	if b {
-		panic(bail{conflict(r, c, m)})
+		ct.Ensure(false, conflict(r, c, m))
 	}
 }
 func inv(b bool, m string) { fail(b, 422, "INVALID_PLAN", m) }
@@ -517,50 +485,19 @@ func noNF(err error) bool {
 	req(err != nil && !errors.Is(err, store.NotFound), err)
 	return err == nil
 }
-func pick[T any](cond bool, a, b T) T {
-	if cond {
-		return a
-	}
-	return b
-}
 func ptr[T any](p *T) *T {
 	if p == nil {
 		return nil
 	}
-	cp := *p
-	return &cp
+	return new(*p)
 }
-func as[T any](x any) (z T) {
-	z, _ = x.(T)
-	return
-}
-func ptrOrZero[T any](p *T) (z T) {
-	if p != nil {
-		return *p
-	}
-	return
-}
-func valPtr[T any](x T) *T             { return &x }
 func ptrEq[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 func sameStr(a, b string) bool {
 	return len(a) == len(b) && (unsafe.StringData(a) == unsafe.StringData(b) || a == b)
 }
-func in(s string, xs ...string) bool { return slices.Contains(xs, s) }
-func blank(s string) bool            { return strings.TrimSpace(s) == "" }
-func do(fns ...func())               { doIf(true, fns...) }
-func doIf(ok bool, fns ...func()) {
-	if ok {
-		for _, f := range fns {
-			f()
-		}
-	}
-}
-func ifElse(ok bool, a, b func()) { pick(ok, a, b)() }
-func setIf[T any](d *T, ok bool, v T) {
-	if ok {
-		*d = v
-	}
-}
+func blank(s string) bool         { return strings.TrimSpace(s) == "" }
+func do(fns ...func())            { ct.DoIf(true, fns...) }
+func ifElse(ok bool, a, b func()) { ct.Pick(ok, a, b)() }
 func setIf2[A, B any](da *A, db *B, ok bool, a A, b B) {
 	if ok {
 		*da, *db = a, b
@@ -576,22 +513,12 @@ func call2[A, B any](ok bool, fn func(A, B), a A, b B) {
 		fn(a, b)
 	}
 }
-func putMap[K comparable, V any](m map[K]V, ok bool, k K, v V) {
-	if ok {
-		m[k] = v
-	}
-}
-func put(m M, ok bool, k string, v any)           { putMap(m, ok, k, v) }
-func putStr(m M, k, v string)                     { put(m, v != "", k, v) }
-func setStr[V any](m map[string]V, k string, v V) { putMap(m, k != "", k, v) }
+func put(m M, ok bool, k string, v any)           { ct.PutIf(m, ok, k, v) }
+func putStr(m M, k, v string)                     { ct.PutIf(m, v != "", k, any(v)) }
+func setStr[V any](m map[string]V, k string, v V) { ct.PutIf(m, k != "", k, v) }
 func mark(m map[string]bool, ks ...string)        { each(ks, func(k string) { setStr(m, k, true) }) }
-func addIf[T any](s *[]T, ok bool, x T) {
-	if ok {
-		*s = append(*s, x)
-	}
-}
 func logErr(ctx context.Context, err error, msg string, kv ...any) {
-	doIf(err != nil && ctx.Err() == nil, func() { slog.Warn(msg, append(kv, "error", safe(err))...) })
+	ct.DoIf(err != nil && ctx.Err() == nil, func() { slog.Warn(msg, append(kv, "error", safe(err))...) })
 }
 func putIf(m M, kv ...any) {
 	for i := 0; i < len(kv); i += 3 {
@@ -611,7 +538,7 @@ func putOpt(m M, kv ...any) {
 }
 func addFindings(p *v.Preview, kv ...any) {
 	for i := 0; i < len(kv); i += 5 {
-		doIf(kv[i].(bool), func() { p.Add(kv[i+1].(string), kv[i+2].(string), kv[i+3].(string), kv[i+4].(string)) })
+		ct.DoIf(kv[i].(bool), func() { p.Add(kv[i+1].(string), kv[i+2].(string), kv[i+3].(string), kv[i+4].(string)) })
 	}
 }
 func each[T any](s []T, fn func(T)) {
@@ -638,28 +565,28 @@ func firstCode(kv ...any) string {
 	return ""
 }
 func decSpec[S any](r store.Record) (s S) {
-	check(r.Decode(&s, nil))
+	ct.Check(r.Decode(&s, nil))
 	return
 }
 func decStat[T any](r store.Record) (t T) {
-	check(r.Decode(nil, &t))
+	ct.Check(r.Decode(nil, &t))
 	return
 }
 func decSpecOK[S any](r store.Record, e error) (s S) {
-	need(r.Decode(&s, nil) == nil, e)
+	ct.Ensure(r.Decode(&s, nil) == nil, e)
 	return
 }
 func dec[S, T any](r store.Record) (s S, t T) {
-	check(r.Decode(&s, &t))
+	ct.Check(r.Decode(&s, &t))
 	return
 }
 func decOK[S, T any](r store.Record, e error) (s S, t T) {
-	need(r.Decode(&s, &t) == nil, e)
+	ct.Ensure(r.Decode(&s, &t) == nil, e)
 	return
 }
 func errClient(err error) *v.Error {
 	var f *v.Error
-	return pick(errors.As(err, &f) && f.Status < 500 && f.Status != 429, f, nil)
+	return ct.Pick(errors.As(err, &f) && f.Status < 500 && f.Status != 429, f, nil)
 }
 func checkPerms(ctx context.Context, auth policy.Access, who string, t v.Target, actions ...string) (g policy.Grant, err error) {
 	for _, a := range actions {
@@ -686,7 +613,7 @@ func lastStep(steps []v.Attempt, match func(*v.Attempt) bool) *v.Attempt {
 }
 func safe(err error) string {
 	var p *v.Error
-	return pick(errors.As(err, &p), ptrOrZero(p).Code, cmp.Or(firstCode(errors.Is(err, store.Conflict), "VERSION_CONFLICT", errors.Is(err, store.NotFound), "NOT_FOUND"), fmt.Sprintf("%T", err)))
+	return ct.Pick(errors.As(err, &p), ct.Deref(p).Code, cmp.Or(firstCode(errors.Is(err, store.Conflict), "VERSION_CONFLICT", errors.Is(err, store.NotFound), "NOT_FOUND"), fmt.Sprintf("%T", err)))
 }
 
 func New(db store.Store, p policy.Access, d executor.Driver) *Engine {
@@ -695,8 +622,8 @@ func New(db store.Store, p policy.Access, d executor.Driver) *Engine {
 func (e *Engine) setActive(id string, slot targetSchedule, del bool) {
 	prev, had := e.active[id]
 	delMap(e.active, del, id)
-	putMap(e.active, !del, id, slot)
-	doIf((had && prev != (targetSchedule{})) != (!del && slot != (targetSchedule{})), func() { e.nonZeroActive.Add(pick[int32](!del && slot != (targetSchedule{}), 1, -1)) })
+	ct.PutIf(e.active, !del, id, slot)
+	ct.DoIf((had && prev != (targetSchedule{})) != (!del && slot != (targetSchedule{})), func() { e.nonZeroActive.Add(ct.Pick[int32](!del && slot != (targetSchedule{}), 1, -1)) })
 }
 func (e *Engine) now() time.Time { return e.Clock().UTC().Truncate(time.Millisecond) }
 func (e *Engine) notify() {
@@ -725,58 +652,52 @@ func (e *Engine) unlockTarget(mu *sync.Mutex) {
 	e.globalMu.RUnlock()
 }
 func (e *Engine) lockTarget(t v.Target) *sync.Mutex { return e.lockTargetID(tMeta(t).id) }
-func (e *Engine) locked(t v.Target, fn func()) {
-	defer e.unlockTarget(e.lockTarget(t))
-	fn()
-}
 func (e *Engine) queueTarget(id string) {
 	e.withMu(func() {
 		_, ok := e.active[id]
-		putMap(e.dirty, ok, id, true)
-		doIf(ok, e.notify)
+		ct.PutIf(e.dirty, ok, id, true)
+		ct.DoIf(ok, e.notify)
 	})
 }
 func (e *Engine) authorize(c context.Context, w string, t v.Target, a string) (policy.Grant, error) {
 	return e.Policy.Check(c, w, t, v.Action{Type: a})
 }
 func (e *Engine) readable(c context.Context, w string, t v.Target) error {
-	return errOnly(e.authorize(c, w, t, "read"))
+	return ct.ErrOnly(e.authorize(c, w, t, "read"))
 }
 func (e *Engine) readAccess(ctx context.Context, who string, t v.Target) (policy.Access, error) {
 	auth, err := policy.Snapshot(ctx, e.Policy)
-	if err == nil {
-		_, err = auth.Check(ctx, who, t, v.Action{Type: "read"})
-	}
+	ct.DoIf(err == nil, func() { _, err = auth.Check(ctx, who, t, v.Action{Type: "read"}) })
 	return auth, err
 }
 func (e *Engine) getOpt(ctx context.Context, kind, name string) (store.Record, bool, error) {
 	row, err := e.DB.Get(ctx, kind, name)
-	return pick(errors.Is(err, store.NotFound), store.Record{}, row), err == nil, pick[error](errors.Is(err, store.NotFound), nil, err)
+	return ct.Pick(errors.Is(err, store.NotFound), store.Record{}, row), err == nil, ct.Pick[error](errors.Is(err, store.NotFound), nil, err)
 }
 func (e *Engine) spawn(id, targetID string, nextProbe time.Time, run func() (bool, time.Time)) {
 	ok := false
-	e.withMu(func() { ok = !e.running[id] }, func() { putMap(e.running, ok, id, true) }, func() { putMap(e.nextProbe, ok && !nextProbe.IsZero(), id, nextProbe) })
-	doIf(ok, func() {
+	e.withMu(func() { ok = !e.running[id] }, func() { ct.PutIf(e.running, ok, id, true) }, func() { ct.PutIf(e.nextProbe, ok && !nextProbe.IsZero(), id, nextProbe) })
+	ct.DoIf(ok, func() {
 		e.workers.Go(func() {
 			requeue, next := run()
-			e.withMu(func() { delete(e.running, id) }, func() { delete(e.cancels, id) }, func() { putMap(e.nextProbe, !next.IsZero(), id, next) })
+			e.withMu(func() { delete(e.running, id) }, func() { delete(e.cancels, id) }, func() { ct.PutIf(e.nextProbe, !next.IsZero(), id, next) })
 			call1(requeue, e.queueTarget, targetID)
 		})
 	})
 }
 func (e *Engine) lockedRun(ctx context.Context, t v.Target, runID string, fn func(store.Record, *v.TargetState, *v.Run)) error {
-	return try(func() {
+	return ct.Try(func() {
 		defer e.unlockTarget(e.lockTarget(t))
-		rec, state := must2(e.target(ctx, t, false))
-		fn(rec, &state, pick(state.Run != nil && state.Run.ID == runID, state.Run, nil))
+		rec, state := ct.Must2(e.target(ctx, t, false))
+		fn(rec, &state, ct.Pick(state.Run != nil && state.Run.ID == runID, state.Run, nil))
 	})
 }
 func (e *Engine) revEntry(ctx context.Context, name string) cachedRev {
 	if r, ok := e.revisions.get(name); ok {
 		return r
 	}
-	r := decSpec[v.Revision](must(e.DB.Get(ctx, store.Revisions, name)))
-	need(v.RevisionName(r.RunID, r.Number, v.Digest(r)) == name, errors.New("revision integrity mismatch"))
+	r := decSpec[v.Revision](ct.Must(e.DB.Get(ctx, store.Revisions, name)))
+	ct.Ensure(v.RevisionName(r.RunID, r.Number, v.Digest(r)) == name, errors.New("revision integrity mismatch"))
 	idx := make(map[string]int, len(r.Plan.Steps))
 	for i, s := range r.Plan.Steps {
 		idx[s.ID] = i
@@ -785,25 +706,25 @@ func (e *Engine) revEntry(ctx context.Context, name string) cachedRev {
 	return cachedRev{r, idx}
 }
 func (e *Engine) setPlan(ctx context.Context, r *v.Run, plan v.Plan, who string) error {
-	return try(func() {
+	return ct.Try(func() {
 		rev := v.Revision{RunID: r.ID, Number: r.Revision + 1, Plan: plan, Author: who}
 		name := v.RevisionName(r.ID, rev.Number, v.Digest(rev))
-		must(store.Ensure(ctx, e.DB, store.Revisions, name, rev))
+		ct.Must(store.Ensure(ctx, e.DB, store.Revisions, name, rev))
 		r.Plan, r.Revision, r.Revisions = plan, rev.Number, append(r.Revisions, name)
 	})
 }
 func (e *Engine) step(ctx context.Context, r *v.Run, a *v.Attempt) (s v.Step, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	ret(a.UndoOf != "", &s, v.Step{ID: a.StepID, Action: v.Action{Type: "rollback"}, Timeout: 300})
 	retIf(a.RequestName != "", func() {
-		info := decSpec[v.Request](must(e.DB.Get(ctx, store.Requests, a.RequestName)))
+		info := decSpec[v.Request](ct.Must(e.DB.Get(ctx, store.Requests, a.RequestName)))
 		req(info.RunID != r.ID || info.Command.Input.Action == nil, errors.New("manual action reference mismatch"))
 		s = v.Step{ID: a.StepID, Action: *info.Command.Input.Action, Timeout: info.Command.Input.Timeout, TemplateDigest: info.TemplateDigest}
 	})
 	req(a.Revision < 1 || a.Revision > len(r.Revisions), errors.New("missing revision reference"))
 	entry := e.revEntry(ctx, r.Revisions[a.Revision-1])
 	i, ok := entry.idx[a.StepID]
-	need(ok, fmt.Errorf("step %s missing in revision %d", a.StepID, a.Revision))
+	ct.Ensure(ok, fmt.Errorf("step %s missing in revision %d", a.StepID, a.Revision))
 	return entry.rev.Plan.Steps[i], nil
 }
 func (e *Engine) Start(ctx context.Context) error {
@@ -813,44 +734,45 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	rec, done := e.Telemetry.Recovery(ctx)
 	err := e.Recover(rec)
-	doIf(err == nil, func() { err = e.Collect(rec) })
+	ct.DoIf(err == nil, func() { err = e.Collect(rec) })
 	if done(err); err != nil {
 		return err
 	}
 	e.Ready.Store(true)
 	e.Telemetry.Leadership(ctx, true, true)
-	leadOff := func(bool) { e.Telemetry.Leadership(context.Background(), true, false) }
-	defer do(func() { call1(e.Ready.Swap(false), leadOff, true) }, e.workers.Wait)
+	defer do(func() {
+		ct.DoIf(e.Ready.Swap(false), func() { e.Telemetry.Leadership(context.Background(), true, false) })
+	}, e.workers.Wait)
 	every := func(iv time.Duration, fn func()) {
-		for t := time.NewTimer(0); ; t.Reset(iv) {
+		t := time.NewTimer(0)
+		defer t.Stop()
+		for ; ; t.Reset(iv) {
 			select {
 			case <-ctx.Done():
-				t.Stop()
 				return
 			case <-t.C:
 				fn()
 			}
 		}
 	}
-	due, pctx, maint := map[[3]string]time.Time{}, store.Polling(ctx), func() { logErr(ctx, e.Compact(ctx), "history maintenance deferred") }
-	for _, l := range []deliveryLane{0, 0, 1, 1} {
+	due, pctx := map[[3]string]time.Time{}, store.Polling(ctx)
+	for _, l := range [4]deliveryLane{0, 0, 1, 1} {
 		e.workers.Go(func() {
-			for q := e.eventQueues[l]; ; {
-				t, closed := q.Get()
-				if closed {
-					return
-				}
+			q := e.eventQueues[l]
+			for t, closed := q.Get(); !closed; t, closed = q.Get() {
 				delay, derr := e.deliverEvent(ctx, t, l)
 				logErr(ctx, derr, "event delivery will retry", "target", t)
-				setIf(&delay, ctx.Err() == nil && derr != nil, time.Second)
+				ct.SetIf(&delay, ctx.Err() == nil && derr != nil, time.Second)
 				call2(ctx.Err() == nil && delay >= 0, q.AddAfter, t, delay)
 				q.Done(t)
 			}
 		})
 	}
-	e.workers.Go(func() { every(pick(e.MaintenanceInterval > 0, e.MaintenanceInterval, time.Hour), maint) })
+	e.workers.Go(func() {
+		every(cmp.Or(e.MaintenanceInterval, time.Hour), func() { logErr(ctx, e.Compact(ctx), "history maintenance deferred") })
+	})
 	call1(e.Registry != nil, e.workers.Go, func() { e.Registry.Run(ctx, e, e.Telemetry) })
-	call1(as[patrolDriver](e.Driver) != nil, e.workers.Go, func() {
+	call1(ct.As[patrolDriver](e.Driver) != nil, e.workers.Go, func() {
 		every(5*time.Second, func() {
 			now, next, slots, wg := e.now(), map[[3]string]time.Time{}, make(chan struct{}, 4), sync.WaitGroup{}
 			werr := store.Walk(pctx, e.DB, store.Applications, func(row store.Record) error {
@@ -860,12 +782,12 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				p, fns := workflow.EffectivePatrol(app.Patrol), []func(context.Context, v.Target) error(nil)
 				sched := func(ok bool, k string, iv int, fn func(context.Context, v.Target) error) {
-					if ok {
+					ct.DoIf(ok, func() {
 						key := [3]string{row.Name, row.Version, k}
 						hit := now.Before(due[key])
-						next[key] = pick(hit, due[key], now.Add(seconds(min(86400, max(5, iv)))))
-						addIf(&fns, !hit, fn)
-					}
+						next[key] = ct.Pick(hit, due[key], now.Add(seconds(min(86400, max(5, iv)))))
+						ct.AddIf(&fns, !hit, fn)
+					})
 				}
 				sched(p.Mode != "ignore", "p", p.IntervalSeconds, e.Patrol)
 				sched(app.ArtifactPolicy.Mode != "", "a", cmp.Or(app.ArtifactPolicy.IntervalSeconds, 300), e.monitorReadiness)
@@ -879,18 +801,18 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				wg.Go(func() {
 					defer func() { <-slots }()
-					for _, fn := range fns {
-						if pctx.Err() == nil {
+					each(fns, func(fn func(context.Context, v.Target) error) {
+						ct.DoIf(pctx.Err() == nil, func() {
 							c, cancel := context.WithTimeout(pctx, 20*time.Second)
 							logErr(pctx, fn(c, app.Target), "application check deferred", "target", app.Target)
 							cancel()
-						}
-					}
+						})
+					})
 				})
 				return nil
 			})
 			wg.Wait()
-			setIf(&due, werr == nil, next)
+			ct.SetIf(&due, werr == nil, next)
 			logErr(pctx, werr, "application patrol inventory failed")
 		})
 	})
@@ -910,7 +832,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 }
 func clone[T any](item T) (cp T) {
-	check(json.Unmarshal(must(json.Marshal(item)), &cp))
+	ct.Check(json.Unmarshal(ct.Must(json.Marshal(item)), &cp))
 	return cp
 }
 func (s targetSchedule) parked(r store.Record, now time.Time) bool {
@@ -924,22 +846,22 @@ func (e *Engine) reconcile(ctx context.Context, full bool) {
 	now, pending, targets, idle := e.now(), []string(nil), []string(nil), []string(nil)
 	e.withMu(func() {
 		e.Telemetry.Queues(ctx, len(e.active), len(e.pending), len(e.waiting), len(e.running), len(e.dirty))
-		pending, targets = slices.Sorted(maps.Keys(e.pending)), pick(!full, slices.Sorted(maps.Keys(e.dirty)), nil)
-		for _, id := range pick(full, slices.Sorted(maps.Keys(e.active)), nil) {
+		pending, targets = slices.Sorted(maps.Keys(e.pending)), ct.Pick(!full, slices.Sorted(maps.Keys(e.dirty)), nil)
+		for _, id := range ct.Pick(full, slices.Sorted(maps.Keys(e.active)), nil) {
 			s := e.active[id]
-			addIf(pick(s.version != "" && !e.dirty[id] && (s.deadline.IsZero() || now.Before(s.deadline)), &idle, &targets), true, id)
+			ct.AddIf(ct.Pick(s.version != "" && !e.dirty[id] && (s.deadline.IsZero() || now.Before(s.deadline)), &idle, &targets), true, id)
 		}
 		clear(e.dirty)
 	})
 	recErr := func(kind, msg, k, val string, err error) {
-		doIf(err != nil && ctx.Err() == nil, func() { e.Telemetry.ReconcileError(ctx, kind) }, func() { slog.Warn(msg, k, val, "error", safe(err)) })
+		ct.DoIf(err != nil && ctx.Err() == nil, func() { e.Telemetry.ReconcileError(ctx, kind) }, func() { slog.Warn(msg, k, val, "error", safe(err)) })
 	}
-	_ = try(func() {
+	_ = ct.Try(func() {
 		each(pending, func(k string) {
 			req(ctx.Err() != nil, nil)
 			row, ok, err := e.getOpt(ctx, store.Requests, k)
-			doIf(err == nil && !ok, func() { e.withMu(func() { delete(e.pending, k) }) })
-			doIf(err == nil && ok, func() { _, err = e.process(ctx, row, true) })
+			ct.DoIf(err == nil && !ok, func() { e.withMu(func() { delete(e.pending, k) }) })
+			ct.DoIf(err == nil && ok, func() { _, err = e.process(ctx, row, true) })
 			recErr("command", "request reconciliation", "key", k, err)
 		})
 		req(ctx.Err() != nil, nil)
@@ -970,48 +892,48 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 	if slot.parked(row, now) {
 		return nil
 	}
-	defer catch(&err)
+	defer ct.Catch(&err)
 	state := decStat[v.TargetState](row)
 	ctx, r := e.Telemetry.Resume(ctx, state.TraceParent), state.Run
 	retIf(r == nil, func() { e.withMu(func() { delete(e.waiting, id) }, func() { e.setActive(id, targetSchedule{}, true) }) })
-	doIf(state.Pending != nil || slot.needsProjection || r.Finished(), func() { row = must(e.project(ctx, row, &state)) })
+	ct.DoIf(state.Pending != nil || slot.needsProjection || r.Finished(), func() { row = ct.Must(e.project(ctx, row, &state)) })
 	retIf(r.Finished(), func() { e.retire(r, id) })
 	retIf(r.Repair != nil, func() { e.scheduleRepair(ctx, r, now) })
 	changed, a := expireDelegation(r, now), r.Control.Assignment
-	doIf(a != nil && in(a.Status, "Offered", "Claimed") && !now.Before(a.Until) && canCoordinateFast(r, len(r.Blockers()) == 0), func() { a.Status, a.OfferedTo, changed, r.Control.Epoch = "Expired", "", true, r.Control.Epoch+1 }, func() { r.Event(now, "agentcd", "assignmentExpired", "", a.Owner) })
+	ct.DoIf(a != nil && ct.OneOf(a.Status, "Offered", "Claimed") && !now.Before(a.Until) && canCoordinateFast(r, len(r.Blockers()) == 0), func() { a.Status, a.OfferedTo, changed, r.Control.Epoch = "Expired", "", true, r.Control.Epoch+1 }, func() { r.Event(now, "agentcd", "assignmentExpired", "", a.Owner) })
 	eachPtr(r.Steps, func(st *v.Attempt) {
 		var running bool
 		e.withMu(func() { running = e.running[st.ID] })
-		doIf(st.State == v.Started && !st.Sent && !running && !canDispatch(r, st, now), func() { freezeAttempt(r, st, now) }, func() { changed = true })
+		ct.DoIf(st.State == v.Started && !st.Sent && !running && !canDispatch(r, st, now), func() { freezeAttempt(r, st, now) }, func() { changed = true })
 	})
 	c1, c2 := e.checkProtection(r, now), e.guardRelease(r, now)
 	changed = changed || c1 || c2
-	doIf(r.Control.Mode == v.Draining && len(r.Blockers()) == 0, func() {
+	ct.DoIf(r.Control.Mode == v.Draining && len(r.Blockers()) == 0, func() {
 		done, herr := e.runHandoff(ctx, r, now)
-		doIf(clientFault(herr) != nil, func() { suspend(r, now, herr.Error()) })
+		ct.DoIf(clientFault(herr) != nil, func() { suspend(r, now, herr.Error()) })
 		changed = changed || done || herr != nil
 	})
 	if r.Control.Mode == v.Managed && !r.Finished() {
 		if x := r.Restore; x != nil {
-			_ = try(func() {
+			_ = ct.Try(func() {
 				req(x.State != v.Running, nil)
 				if a := lastStep(r.Steps, func(a *v.Attempt) bool { return a.UndoOf != "" }); a != nil && x.Cursor < len(x.Operations) && a.UndoOf == x.Operations[x.Cursor] {
 					req(a.State == v.Started, nil)
-					retIf(a.State == v.Ready, func() { a.Actor, a.Epoch, a.State, changed = x.Actor, r.Control.Epoch, v.Started, true }, func() { a.StartedAt, a.Deadline = now, valPtr(now.Add(300*time.Second)) })
+					retIf(a.State == v.Ready, func() { a.Actor, a.Epoch, a.State, changed = x.Actor, r.Control.Epoch, v.Started, true }, func() { a.StartedAt, a.Deadline = now, new(now.Add(300*time.Second)) })
 					retIf(a.State == v.Unknown, func() { suspend(r, now, "rollback result unknown: "+a.ID) }, func() { changed = true })
 					retIf(a.State != v.Succeeded && a.ID != x.RetryOf, func() { x.State, changed = v.Failed, true }, func() { workflow.End(r, v.Failed, now) })
-					x.Cursor += pick(a.State == v.Succeeded, 1, 0)
+					x.Cursor += ct.Pick(a.State == v.Succeeded, 1, 0)
 				}
 				retIf(x.Cursor >= len(x.Operations), func() { x.State, changed = v.Completed, true }, func() { workflow.End(r, v.Completed, now) })
 				next := workflow.Start(r, v.Step{ID: fmt.Sprintf("__restore_%d_%d", x.Cursor, len(r.Steps)), Action: v.Action{Type: "rollback"}, Timeout: 300}, 1, 1, r.Revision, x.Actor, now)
 				x.RetryOf, next.UndoOf, changed = "", x.Operations[x.Cursor], true
 				prefix, _, ok := strings.Cut(next.UndoOf, ":")
-				setIf(&next.Type, ok && in(prefix, "endpoints", "ready", "drain"), prefix)
+				ct.SetIf(&next.Type, ok && ct.OneOf(prefix, "endpoints", "ready", "drain"), prefix)
 				r.Steps = append(r.Steps, next)
 			})
 		} else {
 			for range workflow.MaxParallel {
-				if !workflow.Advance(r, now, func(a *v.Attempt) v.Step { return must(e.step(ctx, r, a)) }) {
+				if !workflow.Advance(r, now, func(a *v.Attempt) v.Step { return ct.Must(e.step(ctx, r, a)) }) {
 					break
 				}
 				if changed = true; r.Control.Mode != v.Managed || r.Finished() {
@@ -1020,40 +942,40 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 			}
 		}
 	}
-	doIf(r.Release != nil && r.State == v.Completed && r.Finished(), func() {
+	ct.DoIf(r.Release != nil && r.State == v.Completed && r.Finished(), func() {
 		rel := r.Release
-		if verr := try(func() {
+		if verr := ct.Try(func() {
 			app, digest, aerr := e.appSpec(ctx, r.Target)
 			checkNF(aerr, 409, "APP_STALE", "application definition changed during release")
 			fail(workflow.Topology(app) != rel.TopologyDigest || r.Restore == nil && digest != rel.ApplicationDigest, 409, "APP_STALE", "application definition changed during release")
-			check(e.Driver.Verify(ctx, r))
-			if expected := pick(r.Restore != nil, rel.Stable, &rel.Candidate); expected != nil {
-				check(driverAs[applicationDriver](e.Driver, 503, "EXECUTOR_UNAVAILABLE", "missing lifecycle executor").CheckStable(ctx, app, *expected))
+			ct.Check(e.Driver.Verify(ctx, r))
+			if expected := ct.Pick(r.Restore != nil, rel.Stable, &rel.Candidate); expected != nil {
+				ct.Check(driverAs[applicationDriver](e.Driver, 503, "EXECUTOR_UNAVAILABLE", "missing lifecycle executor").CheckStable(ctx, app, *expected))
 			}
 			fail(r.Restore == nil && !approvedRelease(r), 409, "GATE_REQUIRED", "promotion gates are incomplete")
 		}); verr != nil {
-			check(ctx.Err())
+			ct.Check(ctx.Err())
 			clientFault(verr)
 			changed = true
 			ifElse(r.Restore != nil, func() { r.Restore.State = v.Failed }, func() { r.EndedAt = nil })
 			ifElse(r.Restore != nil, func() { workflow.End(r, v.Failed, now) }, func() { e.trip(r, now, "verifyStable", "PROMOTION_BLOCKED", safe(verr)) })
-			doIf(r.Restore != nil, func() { r.Event(now, r.Restore.Actor, "restoreVerificationFailed", "", safe(verr)) })
+			ct.DoIf(r.Restore != nil, func() { r.Event(now, r.Restore.Actor, "restoreVerificationFailed", "", safe(verr)) })
 		}
 	})
-	doIf(changed, func() { row = e.commit(ctx, row, &state) }, func() { retIf(r.Finished(), func() { e.retire(r, id) }) }, func() {
+	ct.DoIf(changed, func() { row = e.commit(ctx, row, &state) }, func() { retIf(r.Finished(), func() { e.retire(r, id) }) }, func() {
 		slog.Info("target advanced", "run", r.ID, "revision", r.Revision, "epoch", r.Control.Epoch, "mode", r.Control.Mode, "state", r.State)
 	})
 	var next targetSchedule
 	if r.State == v.WaitingDecision && r.Control.Mode == v.Managed && r.Control.Handoff == nil && r.Restore == nil {
-		setIf(&next.deadline, r.Control.Assignment != nil && in(r.Control.Assignment.Status, "Claimed", "Offered"), ptrOrZero(r.Control.Assignment).Until)
+		ct.SetIf(&next.deadline, r.Control.Assignment != nil && ct.OneOf(r.Control.Assignment.Status, "Claimed", "Offered"), ct.Deref(r.Control.Assignment).Until)
 		for i := range r.Steps {
 			st := &r.Steps[i]
-			if in(st.State, v.Started, v.Unknown, v.Ready) || st.State == v.Waiting && st.Type != "decision" {
+			if ct.OneOf(st.State, v.Started, v.Unknown, v.Ready) || st.State == v.Waiting && st.Type != "decision" {
 				next = targetSchedule{}
 				break
 			}
 			setIf2(&next.uid, &next.version, st.State == v.Waiting, row.UID, row.Version)
-			setIf(&next.deadline, st.State == v.Waiting && st.Deadline != nil && (next.deadline.IsZero() || st.Deadline.Before(next.deadline)), ptrOrZero(st.Deadline))
+			ct.SetIf(&next.deadline, st.State == v.Waiting && st.Deadline != nil && (next.deadline.IsZero() || st.Deadline.Before(next.deadline)), ct.Deref(st.Deadline))
 		}
 	}
 	e.withMu(func() { e.setActive(id, next, false) })
@@ -1061,8 +983,8 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 		run, skip, cancel := false, false, context.CancelFunc(nil)
 		if recheckable(a) {
 			e.withMu(func() { skip = e.running[a.ID] || now.Before(e.nextProbe[a.ID]) })
-			doIf(!skip && (a.EndedAt == nil || !now.Before(a.EndedAt.Add(recheckInterval))), func() {
-				w := must(e.item(ctx, r, a))
+			ct.DoIf(!skip && (a.EndedAt == nil || !now.Before(a.EndedAt.Add(recheckInterval))), func() {
+				w := ct.Must(e.item(ctx, r, a))
 				e.spawn(a.ID, tMeta(w.Target).id, now.Add(recheckInterval), func() (bool, time.Time) {
 					dl, c := context.WithTimeout(ctx, 8*time.Second)
 					defer c()
@@ -1074,8 +996,8 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 						req(cur == nil || cur.Finished(), nil)
 						att := cur.Find(op.ID)
 						req(att == nil || !recheckable(att) || v.Digest(att.Operation) != v.Digest(w.Attempt.Operation), nil)
-						doIf(st.Pending != nil, func() { rec = must(e.project(ctx, rec, st)) })
-						doIf(recordProbe(cur, att, w.Step, op, e.now()), func() { e.commit(ctx, rec, st) })
+						ct.DoIf(st.Pending != nil, func() { rec = ct.Must(e.project(ctx, rec, st)) })
+						ct.DoIf(recordProbe(cur, att, w.Step, op, e.now()), func() { e.commit(ctx, rec, st) })
 					})
 					logErr(ctx, perr, "observation checkpoint failed", "operation", op.ID)
 					return perr == nil, time.Time{}
@@ -1084,9 +1006,9 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 			return
 		}
 		e.withMu(func() { delete(e.nextProbe, a.ID) }, func() { run, cancel = e.running[a.ID], e.cancels[a.ID] })
-		doIf(a.State == v.Started && run && cancel != nil && r.Control.Handoff != nil && r.Control.Handoff.CancelActive, func() { cancel() })
-		doIf(a.State == v.Started && !run, func() {
-			w := must(e.item(ctx, r, a))
+		ct.DoIf(a.State == v.Started && run && cancel != nil && r.Control.Handoff != nil && r.Control.Handoff.CancelActive, func() { cancel() })
+		ct.DoIf(a.State == v.Started && !run, func() {
+			w := ct.Must(e.item(ctx, r, a))
 			e.spawn(a.ID, tMeta(w.Target).id, time.Time{}, func() (bool, time.Time) { return e.worker(ctx, w), time.Time{} })
 		})
 	})
@@ -1097,25 +1019,26 @@ func (e *Engine) retire(r *v.Run, id string) {
 	each(r.Revisions, e.revisions.del)
 }
 func (e *Engine) target(ctx context.Context, t v.Target, create bool) (rec store.Record, state v.TargetState, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	id := tMeta(t).id
 	rec, err = e.DB.Get(ctx, store.Targets, id)
-	doIf(create && errors.Is(err, store.NotFound), func() { rec, err = store.Ensure(ctx, e.DB, store.Targets, id, t) })
-	checks(err, decodeTarget(rec, t, &state))
+	ct.DoIf(create && errors.Is(err, store.NotFound), func() { rec, err = store.Ensure(ctx, e.DB, store.Targets, id, t) })
+	ct.Check(err)
+	ct.Check(decodeTarget(rec, t, &state))
 	req(state.Run != nil && state.Run.Target != t, errRunMismatch)
 	return rec, state, nil
 }
 func decodeTarget(rec store.Record, t v.Target, status any) error {
 	var actual v.Target
-	return cmp.Or(rec.Decode(&actual, status), pick(actual != t, errTargetMismatch, nil))
+	return cmp.Or(rec.Decode(&actual, status), ct.Pick(actual != t, errTargetMismatch, nil))
 }
 func (e *Engine) commit(ctx context.Context, rec store.Record, state *v.TargetState) store.Record {
-	return must(e.project(ctx, must(e.save(ctx, rec, state)), state))
+	return ct.Must(e.project(ctx, ct.Must(e.save(ctx, rec, state)), state))
 }
 func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetState) (updated store.Record, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	before, now, r, changed := decStat[v.TargetState](rec), e.now(), state.Run, false
-	doIf(r != nil, func() {
+	ct.DoIf(r != nil, func() {
 		armProtection(r, now)
 		if rel, app := r.Release, state.Application; rel != nil && r.Finished() && (before.Run == nil || before.Run.ID != r.ID || !before.Run.Finished()) {
 			req(app == nil || app.LastRelease != r.ID, errors.New("inconsistent release head"))
@@ -1128,24 +1051,24 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 				r.Event(*r.EndedAt, r.Subject, "promoted", "", rel.Candidate.Version)
 			case r.State == v.Completed && r.Restore != nil && r.Restore.State == v.Completed:
 				app.RecoveryRun, rel.Result, rel.RestoredAt = "", "Restored", r.EndedAt
-				doIf(app.Stable != nil && app.Stable.RunID == rel.Candidate.RunID, func() { app.Previous, app.Stable = app.Stable, rel.Stable }, func() { setIf(&app.TopologyDigest, app.Stable == nil, "") })
-				r.Event(*r.EndedAt, r.Restore.Actor, "restored", "", pick(app.Stable != nil, ptrOrZero(app.Stable).Version, "unreleased"))
+				ct.DoIf(app.Stable != nil && app.Stable.RunID == rel.Candidate.RunID, func() { app.Previous, app.Stable = app.Stable, rel.Stable }, func() { ct.SetIf(&app.TopologyDigest, app.Stable == nil, "") })
+				r.Event(*r.EndedAt, r.Restore.Actor, "restored", "", ct.Pick(app.Stable != nil, ct.Deref(app.Stable).Version, "unreleased"))
 			default:
 				recov := r.Restore != nil || workflow.HasRestorableWrite(r)
-				app.RecoveryRun, rel.Result = pick(recov, r.ID, ""), pick(recov, "RecoveryRequired", "NotPromoted")
+				app.RecoveryRun, rel.Result = ct.Pick(recov, r.ID, ""), ct.Pick(recov, "RecoveryRequired", "NotPromoted")
 			}
-			doIf(rel.Result != "Adopted", func() { app.Generation, rel.Protection = app.Generation+1, nil })
+			ct.DoIf(rel.Result != "Adopted", func() { app.Generation, rel.Protection = app.Generation+1, nil })
 		}
 		eachPtr(r.Steps, func(a *v.Attempt) {
-			p := pick(before.Run != nil && before.Run.ID == r.ID, func() *v.Attempt { return before.Run.Find(a.ID) }, func() *v.Attempt { return nil })()
+			p := ct.Pick(before.Run != nil && before.Run.ID == r.ID, func() *v.Attempt { return before.Run.Find(a.ID) }, func() *v.Attempt { return nil })()
 			chg := a.Job != nil && a.Sent && a.Job.Effect.Type != "" && a.Job.Effect.Type != "none" && (a.State == v.Unknown || operationTerminal(a.State)) && (p == nil || p.State != a.State || !p.Sent || p.Evidence != a.Evidence)
-			doIf(chg, func() { state.RollbackLimits = updateLimit(state.RollbackLimits, r.ID, a) })
-			doIf(chg && r.Release != nil, func() { r.Release.RollbackLimits = slices.Clone(state.RollbackLimits) })
+			ct.DoIf(chg, func() { state.RollbackLimits = updateLimit(state.RollbackLimits, r.ID, a) })
+			ct.DoIf(chg && r.Release != nil, func() { r.Release.RollbackLimits = slices.Clone(state.RollbackLimits) })
 		})
 		if rel := r.Release; rel != nil && (!r.Finished() || rel.FinalOutcome == nil) {
 			ifElse(!r.Finished(), func() { rel.FinalOutcome = nil }, func() {
 				o := deliveryOutcome(r, now)
-				setIf(&o.StableVersion, state.Application != nil, ptrOrZero(ptrOrZero(state.Application).Stable).Version)
+				ct.SetIf(&o.StableVersion, state.Application != nil, ct.Deref(ct.Deref(state.Application).Stable).Version)
 				rel.FinalOutcome = &o
 			})
 		}
@@ -1157,24 +1080,24 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 			for i := range r.Steps {
 				setIf2(&changed, &r.Steps[i].ChangedAt, i >= len(old.Steps) || v.Digest(old.Steps[i]) != v.Digest(r.Steps[i]), true, old.Sequence+1)
 			}
-			doIf(!changed, func() {
+			ct.DoIf(!changed, func() {
 				oa, ob := *old, *r
 				oa.Steps, ob.Steps = nil, nil
 				changed = !reflect.DeepEqual(&oa, &ob)
 			})
-			setIf(&r.Sequence, changed, old.Sequence+1)
+			ct.SetIf(&r.Sequence, changed, old.Sequence+1)
 		}
 	})
-	doIf(changed, func() { check(e.recordTransitions(ctx, before.Run, state)) })
-	doIf(r != nil, func() { e.withMu(func() { e.setActive(rec.Name, targetSchedule{needsProjection: true}, false) }) })
-	updated = must(e.updateTarget(ctx, rec, *state, before.Feed.Sequence))
-	doIf(e.Telemetry.HasMetrics(), func() {
+	ct.DoIf(changed, func() { ct.Check(e.recordTransitions(ctx, before.Run, state)) })
+	ct.DoIf(r != nil, func() { e.withMu(func() { e.setActive(rec.Name, targetSchedule{needsProjection: true}, false) }) })
+	updated = ct.Must(e.updateTarget(ctx, rec, *state, before.Feed.Sequence))
+	ct.DoIf(e.Telemetry.HasMetrics(), func() {
 		wait := r != nil && !r.Finished() && r.State == v.WaitingDecision
-		e.withMu(func() { putMap(e.waiting, wait, rec.Name, true) }, func() { delMap(e.waiting, !wait, rec.Name) })
+		e.withMu(func() { ct.PutIf(e.waiting, wait, rec.Name, true) }, func() { delMap(e.waiting, !wait, rec.Name) })
 	})
 	e.Telemetry.Committed(ctx, before.Run, r)
-	call1(changed, e.broadcast, ptrOrZero(r).ID)
-	call1(changed && before.Run != nil && before.Run.ID != r.ID, e.broadcast, ptrOrZero(before.Run).ID)
+	call1(changed, e.broadcast, ct.Deref(r).ID)
+	call1(changed && before.Run != nil && before.Run.ID != r.ID, e.broadcast, ct.Deref(before.Run).ID)
 	return updated, nil
 }
 func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetState) (out store.Record, err error) {
@@ -1198,43 +1121,43 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 		}
 	}
 	out = rec
-	defer catch(&err)
-	doIf(state.Pending != nil && run.Release != nil && run.Release.Result == "Adopted", func() {
+	defer ct.Catch(&err)
+	ct.DoIf(state.Pending != nil && run.Release != nil && run.Release.Result == "Adopted", func() {
 		orig := run.Release.Candidate.Adopted
 		req(orig == nil, errors.New("missing adoption snapshot"))
 		i := slices.IndexFunc(orig.Resources, func(b v.Baseline) bool { return b.Resource.Kind == "Deployment" })
 		req(i < 0 || orig.Resources[i].UID == "", errors.New("missing deployment identity"))
 		each(orig.Resources, func(b v.Baseline) {
-			brow := must(store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(run.Target.Namespace), v.Binding{Target: run.Target, Resource: b.Resource}))
-			check(checkClaim(brow, run.Target, b))
+			brow := ct.Must(store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(run.Target.Namespace), v.Binding{Target: run.Target, Resource: b.Resource}))
+			ct.Check(checkClaim(brow, run.Target, b))
 			want := v.BindingState{UID: b.UID}
-			setIf(&want.Original, b.Resource.Kind == "Service", &v.OriginalBackend{DeploymentUID: orig.Resources[i].UID, SelectorDigest: orig.ServiceSelectorDigest})
-			doIf(v.Digest(want) != v.Digest(decStat[v.BindingState](brow)), func() { must(e.DB.Update(ctx, store.Bindings, brow, want)) })
+			ct.SetIf(&want.Original, b.Resource.Kind == "Service", &v.OriginalBackend{DeploymentUID: orig.Resources[i].UID, SelectorDigest: orig.ServiceSelectorDigest})
+			ct.DoIf(v.Digest(want) != v.Digest(decStat[v.BindingState](brow)), func() { ct.Must(e.DB.Update(ctx, store.Bindings, brow, want)) })
 		})
 	})
-	doIf(errors.Is(gerr, store.NotFound), func() { row, gerr = store.Ensure(ctx, e.DB, store.Runs, run.ID, ref) })
-	check(gerr)
+	ct.DoIf(errors.Is(gerr, store.NotFound), func() { row, gerr = store.Ensure(ctx, e.DB, store.Runs, run.ID, ref) })
+	ct.Check(gerr)
 	cached := false
 	if c, ok := e.projCache.get(run.ID); ok && row.UID == c.uid && row.Version == c.version && len(row.Spec) == c.specLen && len(row.Status) == c.statusLen && (row.UID != "" && row.Version != "" || bytes.Equal(row.Spec, c.spec) && bytes.Equal(row.Status, c.status)) {
 		req(c.owner != ref, errors.New("run identity mismatch"))
 		cached = c.run != nil && runsJSONEqual(run, c)
 	}
-	doIf(!cached, func() {
+	ct.DoIf(!cached, func() {
 		owner := decSpec[v.RunRef](row)
 		req(owner != ref, errors.New("run identity mismatch"))
 		e.runTargets.put(run.ID, tMeta(run.Target))
-		want, recorded := must(json.Marshal(run)), v.Run{}
+		want, recorded := ct.Must(json.Marshal(run)), v.Run{}
 		same := bytes.Equal(row.Status, want)
-		doIf(!same && row.Decode(nil, &recorded) == nil && recorded.Sequence == run.Sequence, func() {
+		ct.DoIf(!same && row.Decode(nil, &recorded) == nil && recorded.Sequence == run.Sequence, func() {
 			got, merr := json.Marshal(&recorded)
 			same = merr == nil && bytes.Equal(got, want)
 		})
-		doIf(!same, func() { row = must(e.DB.Update(ctx, store.Runs, row, json.RawMessage(want))) })
+		ct.DoIf(!same, func() { row = ct.Must(e.DB.Update(ctx, store.Runs, row, json.RawMessage(want))) })
 		if ent := snapshotProjEntry(row, owner, run); ent != nil {
 			e.projCache.put(run.ID, ent)
 		}
 	})
-	doIf(run.Release != nil && run.Release.Incident != nil && run.Release.Candidate.RunID == run.ID, func() {
+	ct.DoIf(run.Release != nil && run.Release.Incident != nil && run.Release.Candidate.RunID == run.ID, func() {
 		if _, ok := e.announced.get(run.ID); !ok {
 			i := run.Release.Incident
 			slog.Warn("release incident recorded", "run", run.ID, "target", run.Target.String(), "step", i.StepID, "code", i.Code, "action", i.Action, "openedAt", i.At)
@@ -1242,20 +1165,20 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 			e.announced.put(run.ID, true)
 		}
 	})
-	doIf(state.Pending != nil, func() {
+	ct.DoIf(state.Pending != nil, func() {
 		receipt := state.Pending
-		reqRow := must(e.DB.Get(ctx, store.Requests, receipt.Name))
+		reqRow := ct.Must(e.DB.Get(ctx, store.Requests, receipt.Name))
 		prior := decStat[v.RequestState](reqRow)
-		pend := in(prior.State, "", "Pending")
+		pend := ct.OneOf(prior.State, "", "Pending")
 		req(!pend && (prior.State != "Applied" || prior != receipt.Result), errors.New("inconsistent command receipt"))
-		doIf(pend, func() { must(e.DB.Update(ctx, store.Requests, reqRow, receipt.Result)) })
+		ct.DoIf(pend, func() { ct.Must(e.DB.Update(ctx, store.Requests, reqRow, receipt.Result)) })
 		state.Pending = nil
-		out = must(e.DB.Update(ctx, store.Targets, rec, *state))
+		out = ct.Must(e.DB.Update(ctx, store.Targets, rec, *state))
 		e.withMu(func() { delete(e.pending, reqRow.Name) })
 	})
 	zero := targetSchedule{}
-	doIf(!auxiliary && e.nonZeroActive.Load() != 0, func() {
-		e.withMu(func() { doIf(e.active[out.Name] != zero, func() { e.setActive(out.Name, zero, false) }) })
+	ct.DoIf(!auxiliary && e.nonZeroActive.Load() != 0, func() {
+		e.withMu(func() { ct.DoIf(e.active[out.Name] != zero, func() { e.setActive(out.Name, zero, false) }) })
 	})
 	return out, nil
 }
@@ -1268,7 +1191,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 	if cp.Release != nil {
 		cp.Release.PromotedAt, cp.Release.RestoredAt = ptr(cp.Release.PromotedAt), ptr(cp.Release.RestoredAt)
 	}
-	ps := pick[[]projPlanStep](r.Plan.Steps == nil, nil, make([]projPlanStep, len(r.Plan.Steps)))
+	ps := ct.Pick[[]projPlanStep](r.Plan.Steps == nil, nil, make([]projPlanStep, len(r.Plan.Steps)))
 	for i := range r.Plan.Steps {
 		s, a := &r.Plan.Steps[i], &r.Plan.Steps[i].Action
 		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil {
@@ -1276,7 +1199,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 		}
 		ps[i] = projPlanStep{s.ID, s.Action.Type, s.Action.Name, s.Needs == nil}
 	}
-	ss, sKVs, bKVs, iKVs, fKVs := pick[[]projStep](r.Steps == nil, nil, make([]projStep, len(r.Steps))), []projStrKV(nil), []projNumKV(nil), []projNumKV(nil), []projNumKV(nil)
+	ss, sKVs, bKVs, iKVs, fKVs := ct.Pick[[]projStep](r.Steps == nil, nil, make([]projStep, len(r.Steps))), []projStrKV(nil), []projNumKV(nil), []projNumKV(nil), []projNumKV(nil)
 	for i := range r.Steps {
 		a := &r.Steps[i]
 		if len(a.RequestName)|len(a.UndoOf)|len(a.OnFailure)|len(a.Decision)|len(a.BusinessVerdict)|len(a.DecidedBy)|len(a.DecisionReason)|len(a.Code)|len(a.Message)|len(a.Evidence)|len(a.PolicyVersion)|len(a.TemplateDigest)|len(a.ObservedUID)|len(a.EvidenceRefs) != 0 || a.Manual || a.Retryable || a.RetryAt != nil || a.Review != nil || a.Change != nil || a.Job != nil {
@@ -1287,7 +1210,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 			case string:
 				sKVs = append(sKVs, projStrKV{k, x, uint32(i)})
 			case bool:
-				bKVs = append(bKVs, projNumKV{k, pick[uint64](x, 1, 0), uint32(i)})
+				bKVs = append(bKVs, projNumKV{k, ct.Pick[uint64](x, 1, 0), uint32(i)})
 			case int:
 				iKVs = append(iKVs, projNumKV{k, uint64(x), uint32(i)})
 			case float64:
@@ -1299,7 +1222,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 				return nil
 			}
 		}
-		ss[i] = projStep{a.ID, a.Type, a.State, a.StepID, a.Actor, a.Sent, a.EndedAt != nil, a.Deadline != nil, a.Result == nil, a.Iteration, a.Number, a.Revision, len(a.Result), a.Epoch, a.ChangedAt, a.StartedAt, ptrOrZero(a.EndedAt), ptrOrZero(a.Deadline)}
+		ss[i] = projStep{a.ID, a.Type, a.State, a.StepID, a.Actor, a.Sent, a.EndedAt != nil, a.Deadline != nil, a.Result == nil, a.Iteration, a.Number, a.Revision, len(a.Result), a.Epoch, a.ChangedAt, a.StartedAt, ct.Deref(a.EndedAt), ct.Deref(a.Deadline)}
 	}
 	return &projEntry{row.UID, row.Version, len(row.Spec), len(row.Status), row.Spec, row.Status, owner, &cp, ps, ss, sKVs, bKVs, iKVs, fKVs}
 }
@@ -1382,54 +1305,55 @@ func (e *Engine) runTargetEnt(ctx context.Context, id string) (ent *targetMeta, 
 	if ent, ok := e.runTargets.get(id); ok {
 		return ent, nil
 	}
-	defer catch(&err)
-	ref := decSpec[v.RunRef](must(e.DB.Get(ctx, store.Runs, id)))
+	defer ct.Catch(&err)
+	ref := decSpec[v.RunRef](ct.Must(e.DB.Get(ctx, store.Runs, id)))
 	req(ref.ID != id || workflow.Target(ref.Target) != nil, errors.New("run reference mismatch"))
 	ent = tMeta(ref.Target)
 	e.runTargets.put(id, ent)
 	return ent, nil
 }
 func (e *Engine) readRun(ctx context.Context, id string) (r *v.Run, err error) {
-	defer catch(&err)
-	return e.runAt(ctx, must(e.runTargetEnt(ctx, id)).target, id)
+	defer ct.Catch(&err)
+	return e.runAt(ctx, ct.Must(e.runTargetEnt(ctx, id)).target, id)
 }
 func (e *Engine) runAt(ctx context.Context, t v.Target, id string) (r *v.Run, err error) {
-	defer catch(&err)
-	_, state := must2(e.target(ctx, t, false))
+	defer ct.Catch(&err)
+	_, state := ct.Must2(e.target(ctx, t, false))
 	ret(state.Run != nil && state.Run.ID == id, &r, state.Run)
 	return e.archivedRun(ctx, t, id)
 }
 func (e *Engine) archivedRun(ctx context.Context, t v.Target, id string) (out *v.Run, err error) {
-	defer catch(&err)
-	ref, r := dec[v.RunRef, v.Run](must(e.DB.Get(ctx, store.Runs, id)))
+	defer ct.Catch(&err)
+	ref, r := dec[v.RunRef, v.Run](ct.Must(e.DB.Get(ctx, store.Runs, id)))
 	reqAny(r.ID != id || !r.Finished(), store.NotFound, ref.ID != id || ref.Target != t || r.Target != t || ref.Subject != r.Subject, errors.New("archived run identity mismatch"))
 	r.Archived = true
 	return &r, nil
 }
 func (e *Engine) Recover(ctx context.Context) error {
-	return try(func() {
+	return ct.Try(func() {
 		e.globalMu.Lock()
 		defer e.globalMu.Unlock()
-		checks(e.walk(ctx, store.Targets, func(row store.Record) {
+		ct.Check(e.walk(ctx, store.Targets, func(row store.Record) {
 			s := decStat[v.TargetState](row)
-			setIf(&e.RestoreFloor, row.Name == watermark && s.RestoredAt != nil && s.RestoredAt.After(e.RestoreFloor), ptrOrZero(s.RestoredAt))
+			ct.SetIf(&e.RestoreFloor, row.Name == watermark && s.RestoredAt != nil && s.RestoredAt.After(e.RestoreFloor), ct.Deref(s.RestoredAt))
 			req(row.Name == watermark, nil)
 			e.trackDelivery(row.Name, &s.Feed)
-			doIf(standardLane.due(&s.Feed) || incidentLane.due(&s.Feed), func() {
+			ct.DoIf(standardLane.due(&s.Feed) || incidentLane.due(&s.Feed), func() {
 				t := decSpecOK[v.Target](row, errors.New("invalid event target"))
-				need(tMeta(t).id == row.Name, errors.New("invalid event target"))
+				ct.Ensure(tMeta(t).id == row.Name, errors.New("invalid event target"))
 				e.queueDeliveries(t, &s.Feed)
 			})
-			doIf(len(s.AdoptionClaims) > 0, func() { row = e.clearAdoption(ctx, row, &s) })
-			doIf(s.Run != nil || s.Pending != nil, func() { must(e.project(ctx, row, &s)) })
+			ct.DoIf(len(s.AdoptionClaims) > 0, func() { row = e.clearAdoption(ctx, row, &s) })
+			ct.DoIf(s.Run != nil || s.Pending != nil, func() { ct.Must(e.project(ctx, row, &s)) })
 			req(s.Run == nil || s.Run.Finished(), nil)
 			wait := e.Telemetry.HasMetrics() && s.Run.State == v.WaitingDecision
-			e.withMu(func() { e.setActive(row.Name, targetSchedule{}, false) }, func() { putMap(e.waiting, wait, row.Name, true) })
-			for i := range s.Run.Steps {
-				doIf(in(s.Run.Steps[i].State, v.Started, v.Waiting, v.Ready), func() { must(e.step(ctx, s.Run, &s.Run.Steps[i])) })
-			}
-		}), e.walk(ctx, store.Requests, func(row store.Record) {
-			req(!in(decStat[v.RequestState](row).State, "", "Pending"), nil)
+			e.withMu(func() { e.setActive(row.Name, targetSchedule{}, false) }, func() { ct.PutIf(e.waiting, wait, row.Name, true) })
+			eachPtr(s.Run.Steps, func(st *v.Attempt) {
+				ct.DoIf(ct.OneOf(st.State, v.Started, v.Waiting, v.Ready), func() { ct.Must(e.step(ctx, s.Run, st)) })
+			})
+		}))
+		ct.Check(e.walk(ctx, store.Requests, func(row store.Record) {
+			req(!ct.OneOf(decStat[v.RequestState](row).State, "", "Pending"), nil)
 			e.withMu(func() { e.pending[row.Name] = true })
 			_, perr := e.process(ctx, row, false)
 			clientFault(perr)
@@ -1437,31 +1361,32 @@ func (e *Engine) Recover(ctx context.Context) error {
 		var active []string
 		e.withMu(func() { active = slices.Collect(maps.Keys(e.active)) })
 		each(active, func(name string) {
-			row := must(e.DB.Get(ctx, store.Targets, name))
+			row := ct.Must(e.DB.Get(ctx, store.Targets, name))
 			s := decStat[v.TargetState](row)
-			if r := s.Run; r != nil && !r.Finished() && r.Repair == nil {
-				now, changed := e.now(), false
+			ct.DoIf(s.Run != nil && !s.Run.Finished() && s.Run.Repair == nil, func() {
+				r, now, changed := s.Run, e.now(), false
 				changed = expireDelegation(r, now)
 				eachPtr(r.Steps, func(a *v.Attempt) {
-					if a.State == v.Started && a.Sent || recheckable(a) {
-						if w := must(e.item(ctx, r, a)); !w.Step.Action.ReadOnly() {
+					ct.DoIf(a.State == v.Started && a.Sent || recheckable(a), func() {
+						w := ct.Must(e.item(ctx, r, a))
+						ct.DoIf(!w.Step.Action.ReadOnly(), func() {
 							op := e.probe(ctx, w)
-							check(ctx.Err())
+							ct.Check(ctx.Err())
 							changed = recordProbe(r, a, w.Step, op, now) || changed
-							doIf(recheckable(a), func() { e.withMu(func() { e.nextProbe[a.ID] = now.Add(recheckInterval) }) })
-						}
-					}
+							ct.DoIf(recheckable(a), func() { e.withMu(func() { e.nextProbe[a.ID] = now.Add(recheckInterval) }) })
+						})
+					})
 				})
-				doIf(changed, func() { e.commit(ctx, row, &s) })
-			}
+				ct.DoIf(changed, func() { e.commit(ctx, row, &s) })
+			})
 			e.withMu(func() { e.dirty[name] = true })
 		})
-		check(e.walk(ctx, store.Bindings, func(row store.Record) {
+		ct.Check(e.walk(ctx, store.Bindings, func(row store.Record) {
 			b, grant := dec[v.Binding, v.BindingState](row)
 			req(grant.UID != "" || grant.RetiredUID != "" || row.Name != b.Resource.BindingName(b.Target.Namespace), nil)
 			_, s, terr := e.target(ctx, b.Target, false)
 			live := func(a v.Attempt) bool {
-				return a.Sent && a.Change != nil && a.Change.Resource == b.Resource && in(a.State, v.Started, v.Unknown, v.Succeeded)
+				return a.Sent && a.Change != nil && a.Change.Resource == b.Resource && ct.OneOf(a.State, v.Started, v.Unknown, v.Succeeded)
 			}
 			req(!noNF(terr) || s.Run == nil || slices.ContainsFunc(s.Run.Steps, live), nil)
 			noNF(e.DB.Delete(ctx, store.Bindings, row))
@@ -1481,16 +1406,16 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 	}
 	stopExp := func(abandon bool) bool {
 		now := e.now()
-		reason := pick(task.Op.Deadline != nil && !now.Before(*task.Op.Deadline), context.DeadlineExceeded, pick[error](task.Release != nil && task.Undo == nil && !task.Action.ReadOnly() && !task.Release.ApprovalPolicy.Open(now), v.Err(409, "WINDOW_CLOSED", "change window closed before dispatch"), nil))
+		reason := ct.Pick(task.Op.Deadline != nil && !now.Before(*task.Op.Deadline), context.DeadlineExceeded, ct.Pick[error](task.Release != nil && task.Undo == nil && !task.Action.ReadOnly() && !task.Release.ApprovalPolicy.Open(now), v.Err(409, "WINDOW_CLOSED", "change window closed before dispatch"), nil))
 		call1(reason != nil && abandon, task.Abandon, ctx)
-		doIf(reason != nil, func() { task.Op.Sent, task.Op.Change, task.Op.Job = false, nil, nil }, func() { executor.Fail(&task.Op, reason) })
+		ct.DoIf(reason != nil, func() { task.Op.Sent, task.Op.Change, task.Op.Job = false, nil, nil }, func() { executor.Fail(&task.Op, reason) })
 		return reason != nil
 	}
 	if task.Op.Deadline != nil && task.Action.Type != "job" {
 		cctx, cancel := context.WithTimeout(ctx, task.Op.Deadline.Sub(e.now()))
 		workCtx = cctx
 		defer cancel()
-		doIf(task.Action.ReadOnly(), func() { e.withMu(func() { e.cancels[id] = cancel }) })
+		ct.DoIf(task.Action.ReadOnly(), func() { e.withMu(func() { e.cancels[id] = cancel }) })
 	}
 	switch {
 	case w.PrepareErr != nil && (!recovering || task.Action.ReadOnly()):
@@ -1499,15 +1424,15 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 		err := e.authorizeTask(workCtx, task)
 		call2(err != nil, executor.Fail, &task.Op, err)
 	case !recovering && !stopExp(true):
-		if perr := try(func() {
-			check(e.authorizeTask(workCtx, task))
-			doIf(task.Expected != nil && task.Expected.Restore != nil, func() { check(e.Driver.Verify(workCtx, task.Expected)) })
-			check(e.Driver.Prepare(workCtx, task))
-			doIf(!task.Action.ReadOnly(), func() {
+		if perr := ct.Try(func() {
+			ct.Check(e.authorizeTask(workCtx, task))
+			ct.DoIf(task.Expected != nil && task.Expected.Restore != nil, func() { ct.Check(e.Driver.Verify(workCtx, task.Expected)) })
+			ct.Check(e.Driver.Prepare(workCtx, task))
+			ct.DoIf(!task.Action.ReadOnly(), func() {
 				err := e.authorizeTask(workCtx, task)
 				call1(err != nil, task.Abandon, workCtx)
-				setIf(&task.Op.Change, err != nil, nil)
-				check(err)
+				ct.SetIf(&task.Op.Change, err != nil, nil)
+				ct.Check(err)
 			})
 		}); perr != nil {
 			executor.Fail(&task.Op, perr)
@@ -1519,7 +1444,7 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 				if fault == nil {
 					return false
 				}
-				task.Op.Sent, task.Op.Change = false, pick(fault.Code == "STATE_LIMIT", nil, task.Op.Change)
+				task.Op.Sent, task.Op.Change = false, ct.Pick(fault.Code == "STATE_LIMIT", nil, task.Op.Change)
 				executor.Fail(&task.Op, err)
 			} else if cancel {
 				needAbandon = sentCommitted
@@ -1530,20 +1455,20 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 			}
 		}
 	}
-	doIf(task.Op.State == v.Started && ctx.Err() == nil, func() {
+	ct.DoIf(task.Op.State == v.Started && ctx.Err() == nil, func() {
 		slog.Info("operation", "run", w.RunID, "step", w.Attempt.StepID, "operation", id, "revision", w.Attempt.Revision, "epoch", w.Attempt.Epoch, "recovering", recovering)
-		e.Driver.Execute(pick(recovering && task.Op.Change != nil, ctx, workCtx), task, recovering)
+		e.Driver.Execute(ct.Pick(recovering && task.Op.Change != nil, ctx, workCtx), task, recovering)
 	})
 	if ctx.Err() != nil || task.Op.State == v.Started {
 		return false
 	}
-	setIf(&task.Op.Result, v.Size(task.Op.Result) > v.MaxResult, M{"omitted": true, "reason": "result exceeds structured output limit"})
+	ct.SetIf(&task.Op.Result, v.Size(task.Op.Result) > v.MaxResult, M{"omitted": true, "reason": "result exceeds structured output limit"})
 	for ctx.Err() == nil {
 		if _, _, err := e.persist(ctx, w, task.Op, true); err == nil || errors.Is(err, staleWorker) {
 			call1(err == nil && needAbandon, task.Abandon, ctx)
-			if err == nil {
+			ct.DoIf(err == nil, func() {
 				slog.Info("operation recorded", "run", w.RunID, "operation", id, "state", task.Op.State, "code", task.Op.Code)
-			}
+			})
 			return err == nil
 		} else {
 			slog.Warn("operation checkpoint failed", "operation", id, "error", safe(err))
@@ -1557,63 +1482,63 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 	return false
 }
 func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) error {
-	return try(func() {
-		check(ctx.Err())
-		auth := must(policy.Snapshot(ctx, e.Policy))
-		doIf(t.Undo == nil && t.Release == nil && requiresManagedPlan(t.Action), func() {
-			_, ok := must2(e.getOpt(ctx, store.Applications, tMeta(t.Target).appName))
+	return ct.Try(func() {
+		ct.Check(ctx.Err())
+		auth := ct.Must(policy.Snapshot(ctx, e.Policy))
+		ct.DoIf(t.Undo == nil && t.Release == nil && requiresManagedPlan(t.Action), func() {
+			_, ok := ct.Must2(e.getOpt(ctx, store.Applications, tMeta(t.Target).appName))
 			fail(ok, 409, "MANAGED_APPLICATION", "target now requires a managed release")
 		})
-		doIf(t.Undo == nil && t.Release != nil && !t.Action.ReadOnly(), func() {
+		ct.DoIf(t.Undo == nil && t.Release != nil && !t.Action.ReadOnly(), func() {
 			_, digest, aerr := e.appSpec(ctx, t.Target)
 			fail(aerr != nil || digest != t.Release.ApplicationDigest, 409, "APP_STALE", "application definition changed during release")
 			e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
-			must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
+			ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 		})
-		grant := must(auth.Check(ctx, t.Actor, t.Target, t.Action))
+		grant := ct.Must(auth.Check(ctx, t.Actor, t.Target, t.Action))
 		fail(t.Action.Type == "job" && (grant.Job == nil || v.Digest(grant.Job) != t.Op.TemplateDigest), 409, "TEMPLATE_CHANGED", "registered Job changed since admission; inspect and submit a new request")
-		check(e.trafficGate(ctx, t, grant.TrafficGate))
-		doIf(t.Undo != nil, func() { check(policy.CheckRestore(ctx, auth, t.Actor, t.Target, t.Undo)) })
+		ct.Check(e.trafficGate(ctx, t, grant.TrafficGate))
+		ct.DoIf(t.Undo != nil, func() { ct.Check(policy.CheckRestore(ctx, auth, t.Actor, t.Target, t.Undo)) })
 		t.Grant, t.Op.PolicyVersion = grant, grant.Version
-		doIf(t.Op.Job != nil, func() { t.Op.Job.RequireEvidence = t.Op.Job.RequireEvidence || grant.RequireEvidence })
+		ct.DoIf(t.Op.Job != nil, func() { t.Op.Job.RequireEvidence = t.Op.Job.RequireEvidence || grant.RequireEvidence })
 	})
 }
 func (e *Engine) persist(ctx context.Context, w workItem, op v.Operation, final bool) (cancel, saved bool, err error) {
 	err = e.lockedRun(ctx, w.Target, w.RunID, func(rec store.Record, state *v.TargetState, r *v.Run) {
 		req(r == nil || r.Control.Epoch != w.Attempt.Epoch, staleWorker)
-		doIf(state.Pending != nil, func() { rec = must(e.project(ctx, rec, state)) })
+		ct.DoIf(state.Pending != nil, func() { rec = ct.Must(e.project(ctx, rec, state)) })
 		a, now := r.Find(op.ID), e.now()
 		req(a == nil || a.State != v.Started || a.Epoch != w.Attempt.Epoch, staleWorker)
 		cancel = r.Control.Handoff != nil && r.Control.Handoff.CancelActive
-		retIf(!a.Sent && !canDispatch(r, a, now), func() { doIf(final, func() { freezeAttempt(r, a, now) }, func() { e.commit(ctx, rec, state) }) }, func() { cancel = true })
+		retIf(!a.Sent && !canDispatch(r, a, now), func() { ct.DoIf(final, func() { freezeAttempt(r, a, now) }, func() { e.commit(ctx, rec, state) }) }, func() { cancel = true })
 		req(!final && v.Digest(a.Operation) == v.Digest(op), nil)
-		doIf(!final && !a.Sent && !a.Manual && a.UndoOf == "", func() { check(executor.CheckPreimage(r, op.Change)) })
+		ct.DoIf(!final && !a.Sent && !a.Manual && a.UndoOf == "", func() { ct.Check(executor.CheckPreimage(r, op.Change)) })
 		initial := !a.Sent
 		a.Operation = op
-		retIf(final, func() { setIf(&a.OnFailure, op.Code == "RESOURCE_DRIFT" && !a.Manual && a.UndoOf == "", "pause") }, func() { workflow.Finish(a, w.Step, now) }, func() { doIf(a.State == v.Unknown, func() { r.Event(now, a.Actor, "unknown", "", a.ID) }) }, func() { e.commit(ctx, rec, state) })
-		doIf(initial, func() { e.checkCapacity(ctx, *state) })
-		must(e.save(ctx, rec, state))
+		retIf(final, func() { ct.SetIf(&a.OnFailure, op.Code == "RESOURCE_DRIFT" && !a.Manual && a.UndoOf == "", "pause") }, func() { workflow.Finish(a, w.Step, now) }, func() { ct.DoIf(a.State == v.Unknown, func() { r.Event(now, a.Actor, "unknown", "", a.ID) }) }, func() { e.commit(ctx, rec, state) })
+		ct.DoIf(initial, func() { e.checkCapacity(ctx, *state) })
+		ct.Must(e.save(ctx, rec, state))
 		saved, cancel = initial, cancel || initial && a.Manual && !canDispatch(r, a, e.now())
 	})
 	return cancel, saved, err
 }
 func canDispatch(r *v.Run, a *v.Attempt, now time.Time) bool {
-	return !r.Finished() && r.Control.Epoch == a.Epoch && r.Control.Holder == a.Actor && pick(!a.Manual, r.Control.Mode == v.Managed, !protectionDue(r, now) && r.Control.Mode == v.Delegated && r.Control.LeaseUntil != nil && now.Before(*r.Control.LeaseUntil) && (r.Control.Assignment == nil || assigned(r.Control, now) && r.Control.Assignment.Owner == a.Actor))
+	return !r.Finished() && r.Control.Epoch == a.Epoch && r.Control.Holder == a.Actor && ct.Pick(!a.Manual, r.Control.Mode == v.Managed, !protectionDue(r, now) && r.Control.Mode == v.Delegated && r.Control.LeaseUntil != nil && now.Before(*r.Control.LeaseUntil) && (r.Control.Assignment == nil || assigned(r.Control, now) && r.Control.Assignment.Owner == a.Actor))
 }
 func cancelUnsent(op *v.Operation) {
 	op.Sent, op.Change, op.Job, op.State, op.Code, op.Message = false, nil, nil, v.Cancelled, "NOT_DISPATCHED", "control changed before dispatch"
 }
 func freezeAttempt(r *v.Run, a *v.Attempt, now time.Time) {
-	c := a.Manual || r.Control.Handoff != nil && (r.Control.Handoff.CancelActive || in(r.Control.Handoff.To, "cancel", "rollback", "recovery"))
+	c := a.Manual || r.Control.Handoff != nil && (r.Control.Handoff.CancelActive || ct.OneOf(r.Control.Handoff.To, "cancel", "rollback", "recovery"))
 	ifElse(c, func() { do(func() { cancelUnsent(&a.Operation) }, func() { a.EndedAt = &now }) }, func() { a.State = v.Ready })
 }
 func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, err error) {
-	defer catch(&err)
-	step := must(e.step(ctx, r, a))
+	defer ct.Catch(&err)
+	step := ct.Must(e.step(ctx, r, a))
 	w = workItem{Release: r.Release, Target: r.Target, RunID: r.ID, Attempt: clone(*a), Step: step, Protect: r.Plan.Protect, Baselines: executor.PendingBaselines(r)}
 	if a.UndoOf != "" {
 		source := r
-		doIf(r.Restore != nil && r.Restore.SourceRunID != "", func() { source = must(e.archivedRun(ctx, r.Target, r.Restore.SourceRunID)) })
+		ct.DoIf(r.Restore != nil && r.Restore.SourceRunID != "", func() { source = ct.Must(e.archivedRun(ctx, r.Target, r.Restore.SourceRunID)) })
 		kind, opID, cut := strings.Cut(w.Attempt.UndoOf, ":")
 		setIf2(&kind, &opID, !cut, "", w.Attempt.UndoOf)
 		orig := source.Operation(opID)
@@ -1630,14 +1555,16 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 			w.Step.Action, w.DrainRoute = v.Action{Type: "drain", Seconds: orig.Change.Drain.Seconds, Track: "candidate"}, clone(p.Change)
 		default:
 			w.Undo = clone(orig.Change)
-			doIf(w.Undo.Resource.Kind == "HTTPRoute", func() { w.Undo, w.PrepareErr = workflow.RouteUndo(source, orig) })
+			ct.DoIf(w.Undo.Resource.Kind == "HTTPRoute", func() { w.Undo, w.PrepareErr = workflow.RouteUndo(source, orig) })
 		}
-		each(r.Steps, func(prev v.Attempt) { addIf(&w.Expected.Steps, prev.UndoOf != "" && prev.State == v.Succeeded, prev) })
+		each(r.Steps, func(prev v.Attempt) {
+			ct.AddIf(&w.Expected.Steps, prev.UndoOf != "" && prev.State == v.Succeeded, prev)
+		})
 	} else if !a.Manual {
-		setIf(&w.Expected, in(a.Type, "ready", "routeReady"), &v.Run{Target: r.Target, Steps: r.Steps})
-		if in(a.Type, "service", "ingress", "traffic") {
+		ct.SetIf(&w.Expected, ct.OneOf(a.Type, "ready", "routeReady"), &v.Run{Target: r.Target, Steps: r.Steps})
+		if ct.OneOf(a.Type, "service", "ingress", "traffic") {
 			g := workflow.RouteReadiness(r, a.StepID)
-			setIf(&w.Expected, len(g) > 0, &v.Run{Target: r.Target, Steps: g})
+			ct.SetIf(&w.Expected, len(g) > 0, &v.Run{Target: r.Target, Steps: g})
 		}
 		if step.Action.Type == "drain" {
 			if p := lastStep(r.Steps, func(p *v.Attempt) bool { return p.State == v.Succeeded && p.Change != nil && p.Change.Drain != nil }); p != nil {
@@ -1657,77 +1584,77 @@ func (e *Engine) probe(ctx context.Context, w workItem) v.Operation {
 	return task.Op
 }
 func recordProbe(r *v.Run, a *v.Attempt, step v.Step, op v.Operation, now time.Time) bool {
-	setIf(&op.EndedAt, a.State == v.Unknown && op.State == v.Unknown, a.EndedAt)
+	ct.SetIf(&op.EndedAt, a.State == v.Unknown && op.State == v.Unknown, a.EndedAt)
 	if a.State == v.Unknown && op.State == v.Unknown && v.Digest(op) == v.Digest(a.Operation) {
 		return false
 	}
 	prev := a.State
 	a.Operation = op
-	doIf(a.State != v.Started && !(prev == v.Unknown && a.State == v.Unknown), func() { workflow.Finish(a, step, now) })
-	doIf(prev != a.State, func() { r.Event(now, a.Actor, "recovered", "", a.ID+" "+a.State) }, func() { slog.Info("recovered dispatch", "run", r.ID, "operation", a.ID, "state", a.State) })
+	ct.DoIf(a.State != v.Started && !(prev == v.Unknown && a.State == v.Unknown), func() { workflow.Finish(a, step, now) })
+	ct.DoIf(prev != a.State, func() { r.Event(now, a.Actor, "recovered", "", a.ID+" "+a.State) }, func() { slog.Info("recovered dispatch", "run", r.ID, "operation", a.ID, "state", a.State) })
 	return true
 }
 func (e *Engine) resolve(ctx context.Context, r *v.Run, inp v.Input, actor string) error {
-	return try(func() {
-		inv(len(strings.TrimSpace(inp.Evidence)) < 4 || len(inp.Evidence) > 512 || !in(inp.Resolution, v.Succeeded, v.Failed), "resolve requires a bounded evidence reference and Succeeded or Failed")
+	return ct.Try(func() {
+		inv(len(strings.TrimSpace(inp.Evidence)) < 4 || len(inp.Evidence) > 512 || !ct.OneOf(inp.Resolution, v.Succeeded, v.Failed), "resolve requires a bounded evidence reference and Succeeded or Failed")
 		step := r.Find(inp.OperationID)
 		confAny(r, step == nil || r.Finished(), "OPERATION_NOT_FOUND", "no such active operation", step != nil && (step.UndoOf == "" && !step.Manual && (workflow.Index(r.Plan, step.StepID) < 0 || workflow.Latest(r, step.StepID) != step || r.Restore != nil && step.State != v.Unknown) || step.State != v.Unknown), "NOT_RESOLVABLE", "operation is superseded or not awaiting resolution")
 		a := &step.Operation
-		conf(a.Job != nil && a.Sent && !must(e.Driver.Stopped(ctx, r.Target, *a)), r, "STILL_RUNNING", "the previous Job has no terminal evidence")
-		doIf(a.Change != nil, func() {
-			w := must(e.item(ctx, r, step))
+		conf(a.Job != nil && a.Sent && !ct.Must(e.Driver.Stopped(ctx, r.Target, *a)), r, "STILL_RUNNING", "the previous Job has no terminal evidence")
+		ct.DoIf(a.Change != nil, func() {
+			w := ct.Must(e.item(ctx, r, step))
 			conf(!a.Sent, r, "UNVERIFIED_RESULT", "no durable dispatch for this write")
 			proof := e.probe(ctx, w)
-			check(ctx.Err())
-			confAny(r, proof.State == v.Succeeded && inp.Resolution != v.Succeeded, "UNVERIFIED_RESULT", "the original write has been confirmed", proof.State != v.Succeeded && (inp.Resolution == v.Succeeded || a.Change.Remove && inp.Resolution != v.Failed), "UNVERIFIED_RESULT", "operation identity, managed fields or completed removal cannot be verified", proof.State != v.Succeeded && a.Change.Remove && !must(e.Driver.Stopped(ctx, r.Target, *a)), "STILL_RUNNING", "removal has not stopped or object identity changed")
-			setIf(a, proof.State == v.Succeeded, proof)
+			ct.Check(ctx.Err())
+			confAny(r, proof.State == v.Succeeded && inp.Resolution != v.Succeeded, "UNVERIFIED_RESULT", "the original write has been confirmed", proof.State != v.Succeeded && (inp.Resolution == v.Succeeded || a.Change.Remove && inp.Resolution != v.Failed), "UNVERIFIED_RESULT", "operation identity, managed fields or completed removal cannot be verified", proof.State != v.Succeeded && a.Change.Remove && !ct.Must(e.Driver.Stopped(ctx, r.Target, *a)), "STILL_RUNNING", "removal has not stopped or object identity changed")
+			ct.SetIf(a, proof.State == v.Succeeded, proof)
 		})
 		now := e.now()
-		a.Evidence, a.State, a.Code, a.Message, a.EndedAt, a.Retryable, step.RetryAt = inp.Evidence, inp.Resolution, pick(inp.Resolution == v.Failed, "CONFIRMED_FAILED", ""), pick(inp.Resolution == v.Failed, "Operation failure confirmed by evidence", ""), &now, false, nil
+		a.Evidence, a.State, a.Code, a.Message, a.EndedAt, a.Retryable, step.RetryAt = inp.Evidence, inp.Resolution, ct.Pick(inp.Resolution == v.Failed, "CONFIRMED_FAILED", ""), ct.Pick(inp.Resolution == v.Failed, "Operation failure confirmed by evidence", ""), &now, false, nil
 		r.Event(now, actor, "resolved", "", a.ID+" "+inp.Resolution)
 	})
 }
 
-func validateCommand(c v.Command) error   { return contract.ValidateCommand(c) }
+func validateCommand(c v.Command) error   { return ct.ValidateCommand(c) }
 func seconds(n int) time.Duration         { return time.Duration(n) * time.Second }
-func lease(n int) time.Duration           { return seconds(pick(n == 0, 300, n)) }
-func ctrlPerm(i v.Input) string           { return pick(i.Control != "", i.Control, decPermMap[i.Decision]) }
+func lease(n int) time.Duration           { return seconds(ct.Pick(n == 0, 300, n)) }
+func ctrlPerm(i v.Input) string           { return ct.Pick(i.Control != "", i.Control, decPermMap[i.Decision]) }
 func (e *Engine) markPending(name string) { e.withMu(func() { e.pending[name] = true }, e.notify) }
 
 func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v.Response, failure error) {
 	ctx, finished := e.Telemetry.Command(ctx, c.Kind)
 	defer func() { finished(out, failure) }()
-	defer catch(&failure)
+	defer ct.Catch(&failure)
 	raw, _ := json.Marshal(c)
 	failAny(who == "", 401, "UNAUTHENTICATED", "authenticated identity required", !e.Ready.Load(), 503, "RECOVERING", "service is recovering", id == "", 400, "REQUEST_ID_REQUIRED", "Idempotency-Key is required", len(raw) > v.MaxCommand, 413, "COMMAND_TOO_LARGE", fmt.Sprintf("command exceeds %d bytes", v.MaxCommand))
 	sum, name, now, inp := sha256.Sum256(raw), v.RequestName(who, id), e.now(), c.Input
 	digest := hex.EncodeToString(sum[:])
-	if row, ok := must2(e.getOpt(ctx, store.Requests, name)); ok {
+	if row, ok := ct.Must2(e.getOpt(ctx, store.Requests, name)); ok {
 		return e.replay(ctx, who, row, digest)
 	}
-	req := v.Request{ExternalTaskID: inp.ExternalTaskID, TraceParent: e.Telemetry.Parent(ctx), ID: id, Subject: who, Digest: digest, Command: c, Received: now, Expires: must(e.validNewID(ctx, id, now)), RunID: inp.RunID}
-	check(validateCommand(c))
+	req := v.Request{ExternalTaskID: inp.ExternalTaskID, TraceParent: e.Telemetry.Parent(ctx), ID: id, Subject: who, Digest: digest, Command: c, Received: now, Expires: ct.Must(e.validNewID(ctx, id, now)), RunID: inp.RunID}
+	ct.Check(validateCommand(c))
 	if inp.RunID == "" {
-		inv(inp.Target == nil || !in(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "repair"), "target or runId required")
+		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "repair"), "target or runId required")
 		req.Target, req.RunID = *inp.Target, "run-"+name[4:]
-		check(tMeta(req.Target).err)
+		ct.Check(tMeta(req.Target).err)
 	} else {
-		r := must(e.readRun(ctx, inp.RunID))
+		r := ct.Must(e.readRun(ctx, inp.RunID))
 		req.Target, req.ExternalTaskID = r.Target, r.ExternalTaskID
 		inv(inp.Target != nil && *inp.Target != r.Target, "target differs from existing run")
 	}
 	grant, _ := e.authorizeCommand(ctx, req)
 	isJob := inp.Action != nil && inp.Action.Type == "job"
 	fail(isJob && grant.Job == nil, 403, "FORBIDDEN", "missing Job template")
-	doIf(isJob, func() { req.TemplateDigest = v.Digest(grant.Job) })
-	if in(c.Kind, "release", "repair", "adopt") {
+	ct.DoIf(isJob, func() { req.TemplateDigest = v.Digest(grant.Job) })
+	if ct.OneOf(c.Kind, "release", "repair", "adopt") {
 		if spec, _, aerr := e.appSpec(ctx, req.Target); aerr == nil && spec.ArtifactPolicy.Mode == "enforce" {
-			a := must(e.application(ctx, who, req.Target))
+			a := ct.Must(e.application(ctx, who, req.Target))
 			fail(a.busy(), 409, "TARGET_BUSY", "application is busy")
 			if c.Kind == "release" {
-				check(readinessError(must(e.checkArtifacts(ctx, a, inp.ReleaseVersion))))
+				ct.Check(readinessError(ct.Must(e.checkArtifacts(ctx, a, inp.ReleaseVersion))))
 			} else {
-				img := pick(c.Kind == "repair" && a.state.Stable != nil, ptrOrZero(a.state.Stable).Image, pick(c.Kind == "adopt" && a.artifact(inp.ReleaseVersion) != nil, ptrOrZero(a.artifact(inp.ReleaseVersion)).Image, ""))
+				img := ct.Pick(c.Kind == "repair" && a.state.Stable != nil, ct.Deref(a.state.Stable).Image, ct.Pick(c.Kind == "adopt" && a.artifact(inp.ReleaseVersion) != nil, ct.Deref(a.artifact(inp.ReleaseVersion)).Image, ""))
 				fail(img == "", 409, "VERSION_UNAVAILABLE", "no matching version to verify")
 				probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 				code := e.Registry.CheckImage(probe, req.Target, img)
@@ -1738,39 +1665,40 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 		}
 	}
 	state, cerr := v.RequestState{}, error(nil)
-	e.locked(req.Target, func() {
+	func() {
+		defer e.unlockTarget(e.lockTarget(req.Target))
 		e.markPending(name)
 		if row, err := e.DB.Create(ctx, store.Requests, name, req); err == nil {
 			slog.Info("request recorded", "request", id, "run", req.RunID, "kind", c.Kind, "target", req.Target.String())
-			state = must(e.process(ctx, row, false))
+			state = ct.Must(e.process(ctx, row, false))
 		} else {
 			cerr = err
 		}
-	})
+	}()
 	if errors.Is(cerr, store.Conflict) {
-		return e.replay(ctx, who, must(e.DB.Get(ctx, store.Requests, name)), digest)
+		return e.replay(ctx, who, ct.Must(e.DB.Get(ctx, store.Requests, name)), digest)
 	}
-	check(cerr)
+	ct.Check(cerr)
 	auth, _ := policy.Snapshot(ctx, e.Policy)
 	return e.requestResult(ctx, auth, req, state, false), nil
 }
 func (e *Engine) replay(ctx context.Context, who string, row store.Record, digest string) (out v.Response, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	reqRow, state := dec[v.Request, v.RequestState](row)
 	req(who != reqRow.Subject, store.NotFound)
-	auth := must(e.readAccess(ctx, who, reqRow.Target))
+	auth := ct.Must(e.readAccess(ctx, who, reqRow.Target))
 	fail(digest != "" && reqRow.Digest != digest, 409, "REQUEST_ID_CONFLICT", "the request ID already identifies different input")
-	doIf(in(state.State, "", "Pending"), func() { state.State = "Pending" }, func() { e.markPending(row.Name) })
+	ct.DoIf(ct.OneOf(state.State, "", "Pending"), func() { state.State = "Pending" }, func() { e.markPending(row.Name) })
 	req(state.Error != nil, state.Error)
 	return e.requestResult(ctx, auth, reqRow, state, true), nil
 }
 func (e *Engine) Request(ctx context.Context, who, id string) (out v.Response, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	pctx := store.Polling(ctx)
-	if row, ok := must2(e.getOpt(pctx, store.Requests, v.RequestName(who, id))); ok {
+	if row, ok := ct.Must2(e.getOpt(pctx, store.Requests, v.RequestName(who, id))); ok {
 		return e.replay(pctx, who, row, "")
 	}
-	must(e.validNewID(ctx, id, e.now()))
+	ct.Must(e.validNewID(ctx, id, e.now()))
 	return out, store.NotFound
 }
 func (e *Engine) requestResult(ctx context.Context, auth policy.Access, reqRow v.Request, s v.RequestState, replayed bool) v.Response {
@@ -1783,53 +1711,53 @@ func (e *Engine) requestResult(ctx context.Context, auth policy.Access, reqRow v
 	return out
 }
 func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (actionGrant policy.Grant, ver string) {
-	auth, inp, act := must(e.readAccess(ctx, reqRow.Subject, reqRow.Target)), reqRow.Command.Input, v.Action{Type: reqRow.Command.Kind}
+	auth, inp, act := ct.Must(e.readAccess(ctx, reqRow.Subject, reqRow.Target)), reqRow.Command.Input, v.Action{Type: reqRow.Command.Kind}
 	m := cmdActMap[act.Type]
-	setIf2(&act.Type, &act.Image, m != "", pick(inp.Mode == "withdraw", "propose", m), "")
-	setIf(&act.Image, m == "" && act.Type == "register", inp.Image)
-	grant := must(auth.Check(ctx, reqRow.Subject, reqRow.Target, act))
-	doIf(inp.Action != nil, func() { check(workflow.Action(*inp.Action)) }, func() { actionGrant = must(auth.Check(ctx, reqRow.Subject, reqRow.Target, *inp.Action)) })
-	must(checkPerms(ctx, auth, reqRow.Subject, reqRow.Target, pick(inp.CancelActive, "cancelActive", ""), ctrlPerm(inp)))
+	setIf2(&act.Type, &act.Image, m != "", ct.Pick(inp.Mode == "withdraw", "propose", m), "")
+	ct.SetIf(&act.Image, m == "" && act.Type == "register", inp.Image)
+	grant := ct.Must(auth.Check(ctx, reqRow.Subject, reqRow.Target, act))
+	ct.DoIf(inp.Action != nil, func() { ct.Check(workflow.Action(*inp.Action)) }, func() { actionGrant = ct.Must(auth.Check(ctx, reqRow.Subject, reqRow.Target, *inp.Action)) })
+	ct.Must(checkPerms(ctx, auth, reqRow.Subject, reqRow.Target, ct.Pick(inp.CancelActive, "cancelActive", ""), ctrlPerm(inp)))
 	return actionGrant, grant.Version
 }
 func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (result v.RequestState, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	reqRow, result := dec[v.Request, v.RequestState](row)
 	if lock {
 		defer e.unlockTarget(e.lockTarget(reqRow.Target))
 	}
-	retIf(in(result.State, "Applied", "Rejected"), func() {
+	retIf(ct.OneOf(result.State, "Applied", "Rejected"), func() {
 		if result.State == "Applied" {
-			if rec, state := must2(e.target(ctx, reqRow.Target, false)); state.Pending != nil && state.Pending.Name == row.Name {
-				must(e.project(ctx, rec, &state))
+			if rec, state := ct.Must2(e.target(ctx, reqRow.Target, false)); state.Pending != nil && state.Pending.Name == row.Name {
+				ct.Must(e.project(ctx, rec, &state))
 				return
 			}
 		}
 		e.withMu(func() { delete(e.pending, row.Name) })
 	})
 	req(reqRow.Digest != v.Digest(reqRow.Command) || row.Name != v.RequestName(reqRow.Subject, reqRow.ID), errors.New("request integrity mismatch"))
-	rec, state := must2(e.target(ctx, reqRow.Target, true))
-	doIf(len(state.AdoptionClaims) > 0, func() { rec = e.clearAdoption(ctx, rec, &state) })
-	doIf(state.Pending != nil, func() {
+	rec, state := ct.Must2(e.target(ctx, reqRow.Target, true))
+	ct.DoIf(len(state.AdoptionClaims) > 0, func() { rec = e.clearAdoption(ctx, rec, &state) })
+	ct.DoIf(state.Pending != nil, func() {
 		same, res := state.Pending.Name == row.Name, state.Pending.Result
-		rec = must(e.project(ctx, rec, &state))
+		rec = ct.Must(e.project(ctx, rec, &state))
 		ret(same, &result, res)
 	})
 	result, ctx, prior, policyVersion, catalogRun, inp := v.RequestState{State: "Applied"}, e.Telemetry.Resume(ctx, reqRow.TraceParent), state.Feed.Sequence, "", (*v.Run)(nil), reqRow.Command.Input
-	if applyErr := try(func() {
+	if applyErr := ct.Try(func() {
 		_, policyVersion = e.authorizeCommand(ctx, reqRow)
-		kind, aux, needsProj, log, t := reqRow.Command.Kind, in(reqRow.Command.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe"), false, &state.Feed, reqRow.Target
+		kind, aux, needsProj, log, t := reqRow.Command.Kind, ct.OneOf(reqRow.Command.Kind, "register", "propose", "review", "inboxAck", "delivery", "subscribe", "unsubscribe"), false, &state.Feed, reqRow.Target
 		e.withMu(func() { needsProj = e.active[rec.Name].needsProjection })
-		doIf(state.Run != nil && inp.RunID == "" && (state.Run.Finished() || aux && needsProj), func() { rec = must(e.project(ctx, rec, &state)) })
+		ct.DoIf(state.Run != nil && inp.RunID == "" && (state.Run.Finished() || aux && needsProj), func() { rec = ct.Must(e.project(ctx, rec, &state)) })
 		switch kind {
 		case "register":
 			catalogRun = e.registration(ctx, reqRow, &state)
 		case "propose", "review":
-			catalogRun = must(e.reviewProposal(ctx, reqRow, &state))
+			catalogRun = ct.Must(e.reviewProposal(ctx, reqRow, &state))
 		case "inboxAck":
 			sub, ok := getSub(log, reqRow.Subject, inp.Subscription)
 			fail(!ok, 404, "SUBSCRIPTION_NOT_FOUND", "no matching subscription")
-			if pos := must(e.eventCursor(ctx, t, log, inp.Cursor)); pos > sub.Ack {
+			if pos := ct.Must(e.eventCursor(ctx, t, log, inp.Cursor)); pos > sub.Ack {
 				if sub.Ack < log.Floor {
 					_, dig := e.reconcileGap(ctx, t, &state, sub)
 					fail(inp.ReconcileDigest != dig, 409, "RECONCILIATION_REQUIRED", "read the current agent_inbox snapshot before confirming this gap")
@@ -1838,32 +1766,32 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 				_, next := e.eventBatch(ctx, t, log, sub, max(sub.Ack, log.Floor), inboxBatch, pageEntries)
 				sub.Ack = pos
 				i := subIdx(log, reqRow.Subject, sub.Name)
-				failAny(pos > must(e.eventCursor(ctx, t, log, next)) && (inp.Subscription == "" || sub.Ack < log.Floor), 409, "INBOX_CHANGED", "acknowledge at most the returned target page", i < 0 && len(log.Subscriptions) >= vMaxTargetSubs, 409, "SUBSCRIPTION_LIMIT", "remove an unused subscription first")
+				failAny(pos > ct.Must(e.eventCursor(ctx, t, log, next)) && (inp.Subscription == "" || sub.Ack < log.Floor), 409, "INBOX_CHANGED", "acknowledge at most the returned target page", i < 0 && len(log.Subscriptions) >= vMaxTargetSubs, 409, "SUBSCRIPTION_LIMIT", "remove an unused subscription first")
 				ifElse(i < 0, func() { log.Subscriptions = append(log.Subscriptions, sub) }, func() { log.Subscriptions[i] = sub })
 			}
 			catalogRun = e.auditRun(reqRow, true)
 		case "delivery":
-			lane := pick(inp.Lane == "incident", incidentLane, standardLane)
+			lane := ct.Pick(inp.Lane == "incident", incidentLane, standardLane)
 			q := lane.state(log)
 			if inp.Mode == "isolate" {
 				x := e.nextHook(ctx, t, log, q.Delivery.Ack, lane)
 				fail(x.ID != inp.EventID, 409, "DELIVERY_CHANGED", "refresh webhook_status before isolating the head")
-				check(e.quarantine(ctx, t, q, v.DeadLetter{Event: x, Error: "OperatorIsolated", Attempts: q.Delivery.Attempts, FailedAt: e.now()}))
+				ct.Check(e.quarantine(ctx, t, q, v.DeadLetter{Event: x, Error: "OperatorIsolated", Attempts: q.Delivery.Attempts, FailedAt: e.now()}))
 				e.advanceDelivery(ctx, t, log, x)
 			} else {
 				failAny(e.route() != inp.ToRoute, 409, "ROUTE_CHANGED", "toRoute must match the currently configured receiver", q.Replay != nil && !q.Replay.Done, 409, "REDRIVE_BUSY", "wait for the current replay to finish")
 				move, live, first, headRoute := v.RouteTransfer{From: inp.FromRoute, To: inp.ToRoute, Through: log.Sequence, AuditRunID: reqRow.RunID}, false, v.DeadLetter{}, ""
-				check(e.visitDead(ctx, t, q, 0, func(x v.DeadLetter) bool {
-					setIf(&first, x.Event.Hook == inp.FromRoute && (inp.EventID == "" || inp.EventID == x.Event.ID), x)
+				ct.Check(e.visitDead(ctx, t, q, 0, func(x v.DeadLetter) bool {
+					ct.SetIf(&first, x.Event.Hook == inp.FromRoute && (inp.EventID == "" || inp.EventID == x.Event.ID), x)
 					return first.Event.ID == ""
 				}))
 				if inp.Mode == "migrate" && q.Pending != 0 {
 					fail(q.Transfer != nil, 409, "MIGRATION_BUSY", "a migration still covers pending deliveries")
-					check(e.visitEvents(ctx, t, log, q.Delivery.Ack, func(x v.DeliveryEvent) bool {
-						doIf(x.Hook != "" && eventLane(x) == lane, func() { headRoute, live = cmp.Or(headRoute, x.Hook), x.Hook == move.From })
+					ct.Check(e.visitEvents(ctx, t, log, q.Delivery.Ack, func(x v.DeliveryEvent) bool {
+						ct.DoIf(x.Hook != "" && eventLane(x) == lane, func() { headRoute, live = cmp.Or(headRoute, x.Hook), x.Hook == move.From })
 						return !live
 					}))
-					setIf2(&q.Transfer, &q.Delivery, live, &move, pick(headRoute == move.From, v.EventDelivery{Ack: q.Delivery.Ack}, q.Delivery))
+					setIf2(&q.Transfer, &q.Delivery, live, &move, ct.Pick(headRoute == move.From, v.EventDelivery{Ack: q.Delivery.Ack}, q.Delivery))
 				}
 				fail(first.Event.ID == "" && !live, 409, "DELIVERY_CHANGED", "no matching dead or pending deliveries")
 				if first.Event.ID != "" {
@@ -1881,108 +1809,108 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 			} else {
 				for _, s := range log.Subscriptions {
 					if s.Name != inboxName {
-						totalNamed, subNamed = totalNamed+1, subNamed+pick(s.Subject == reqRow.Subject, 1, 0)
+						totalNamed, subNamed = totalNamed+1, subNamed+ct.Pick(s.Subject == reqRow.Subject, 1, 0)
 					}
 				}
 				failAny(i >= 0, 409, "SUBSCRIPTION_EXISTS", "choose another subscription or unsubscribe first", subNamed >= vMaxSubjectSubs, 409, "SUBSCRIPTION_LIMIT", fmt.Sprintf("at most %d named subscriptions per subject", vMaxSubjectSubs), totalNamed >= vMaxNamedSubs || len(log.Subscriptions) >= vMaxTargetSubs, 409, "SUBSCRIPTION_LIMIT", fmt.Sprintf("at most %d subscriptions per target", vMaxTargetSubs))
-				pos := pick(inp.Cursor == "latest", log.Sequence, log.Floor)
-				doIf(!in(inp.Cursor, "", "start", "latest"), func() { pos = must(e.eventCursor(ctx, t, log, inp.Cursor)) })
+				pos := ct.Pick(inp.Cursor == "latest", log.Sequence, log.Floor)
+				ct.DoIf(!ct.OneOf(inp.Cursor, "", "start", "latest"), func() { pos = ct.Must(e.eventCursor(ctx, t, log, inp.Cursor)) })
 				log.Subscriptions = append(log.Subscriptions, v.Subscription{Subject: reqRow.Subject, Name: inp.Subscription, Types: inp.EventTypes, Ack: pos})
 			}
 			catalogRun = e.auditRun(reqRow, true)
 		default:
-			check(e.transition(ctx, &state, reqRow, &result))
+			ct.Check(e.transition(ctx, &state, reqRow, &result))
 		}
 		fail(inp.Decision != "" && v.Size(state) > maxState-(8<<10), 422, "STATE_LIMIT", "not enough room for additional recovery records")
-		doIf(inp.Decision == "", func() { e.checkCapacity(ctx, state) })
+		ct.DoIf(inp.Decision == "", func() { e.checkCapacity(ctx, state) })
 		if kind == "adopt" {
 			prior, res := decStat[v.TargetState](rec), state.Run.Release.Candidate.Adopted.Resources
 			for _, b := range res {
 				prior.AdoptionClaims = append(prior.AdoptionClaims, b.Resource)
 			}
-			rec = must(e.DB.Update(ctx, store.Targets, rec, prior))
+			rec = ct.Must(e.DB.Update(ctx, store.Targets, rec, prior))
 			for _, b := range res {
 				row, cerr := store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(state.Run.Target.Namespace), v.Binding{Target: state.Run.Target, Resource: b.Resource})
 				if cerr = cmp.Or(cerr, checkClaim(row, state.Run.Target, b)); cerr != nil {
-					check(cmp.Or(try(func() { e.clearAdoption(ctx, rec, &prior) }), cerr))
+					ct.Check(cmp.Or(ct.Try(func() { e.clearAdoption(ctx, rec, &prior) }), cerr))
 				}
 			}
 		}
 	}); applyErr != nil {
 		fault := clientFault(applyErr)
 		fault.RequestID, result = reqRow.ID, v.RequestState{State: "Rejected", Error: fault}
-		must(e.DB.Update(ctx, store.Requests, row, result))
+		ct.Must(e.DB.Update(ctx, store.Requests, row, result))
 		e.withMu(func() { delete(e.pending, row.Name) })
 		slog.Info("command rejected", "request", reqRow.ID, "code", fault.Code, "run", reqRow.RunID)
 		return result, fault
 	}
-	r := pick(catalogRun != nil, catalogRun, state.Run)
+	r := ct.Pick(catalogRun != nil, catalogRun, state.Run)
 	result.Revision = r.Revision
-	r.Event(e.now(), reqRow.Subject, reqRow.Command.Kind, reqRow.ID, pick(reqRow.Command.Kind == "coordinate", strings.TrimSpace(inp.Mode+" "+inp.Assignee), pick(reqRow.Command.Kind == "delivery", strings.Join([]string{inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), inp.Control+inp.Decision+inp.Mode+inp.ReleaseVersion+inp.Subscription)))
+	r.Event(e.now(), reqRow.Subject, reqRow.Command.Kind, reqRow.ID, ct.Pick(reqRow.Command.Kind == "coordinate", strings.TrimSpace(inp.Mode+" "+inp.Assignee), ct.Pick(reqRow.Command.Kind == "delivery", strings.Join([]string{inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), inp.Control+inp.Decision+inp.Mode+inp.ReleaseVersion+inp.Subscription)))
 	ev := &r.History[len(r.History)-1]
 	ev.PolicyVersion, ev.Reason, ev.EvidenceRefs, state.Pending = policyVersion, inp.Reason, inp.EvidenceRefs, &v.Receipt{Name: row.Name, Result: result, CatalogRun: catalogRun}
-	ifElse(catalogRun != nil, func() { rec = must(e.updateTarget(ctx, rec, state, prior)) }, func() { rec = must(e.save(ctx, rec, &state)) })
+	ifElse(catalogRun != nil, func() { rec = ct.Must(e.updateTarget(ctx, rec, state, prior)) }, func() { rec = ct.Must(e.save(ctx, rec, &state)) })
 	call2(catalogRun != nil, func(a *v.Run, b *v.Run) { e.Telemetry.Committed(ctx, a, b) }, nil, catalogRun)
-	must(e.project(ctx, rec, &state))
+	ct.Must(e.project(ctx, rec, &state))
 	slog.Info("command applied", "request", reqRow.ID, "run", r.ID, "revision", r.Revision, "epoch", r.Control.Epoch, "mode", r.Control.Mode)
 	e.queueTarget(rec.Name)
 	return result, nil
 }
 func (e *Engine) auditRun(reqRow v.Request, end bool) *v.Run {
 	r := &v.Run{ID: reqRow.RunID, Subject: reqRow.Subject, Target: reqRow.Target, Created: reqRow.Received, Plan: v.Plan{Steps: []v.Step{}}, Control: v.Control{Mode: v.Managed, Epoch: 1, Holder: reqRow.Subject}}
-	doIf(end, func() { workflow.End(r, v.Completed, e.now()) })
+	ct.DoIf(end, func() { workflow.End(r, v.Completed, e.now()) })
 	return r
 }
 func conflict(r *v.Run, code, why string) *v.Error {
 	p := v.Err(409, code, "%s", why)
-	doIf(r != nil, func() { p.Revision, p.Epoch = r.Revision, r.Control.Epoch }, func() { setIf(&p.CurrentPlan, code == "REVISION_CONFLICT", &r.Plan) })
+	ct.DoIf(r != nil, func() { p.Revision, p.Epoch = r.Revision, r.Control.Epoch }, func() { ct.SetIf(&p.CurrentPlan, code == "REVISION_CONFLICT", &r.Plan) })
 	return p
 }
 func approvalConflict(r *v.Run, actor string) {
 	fail(r.Restore == nil && r.Release != nil && r.Release.Approval != nil && hasVoted(r.Release.Approval.Votes, actor), 403, "SELF_APPROVAL", "a reviewer cannot become the executor of the same release")
 }
 func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.Request, result *v.RequestState) error {
-	return try(func() {
+	return ct.Try(func() {
 		c, inp, r, actor, now := reqRow.Command, reqRow.Command.Input, state.Run, reqRow.Subject, e.now()
 		fail(inp.Action != nil && inp.Action.Type == "job" && state.Application != nil && state.Application.Mode != "active", 409, "APP_INACTIVE", "template Jobs require an active application")
 		if inp.RunID == "" {
 			conf(r != nil && !r.Finished(), r, "TARGET_BUSY", "the target already has an active run")
-			state.TraceParent, r = reqRow.TraceParent, &v.Run{ID: reqRow.RunID, ExternalTaskID: inp.ExternalTaskID, Subject: actor, Target: reqRow.Target, State: "Queued", Created: now, Control: v.Control{Mode: v.Managed, Epoch: pick(r != nil, ptrOrZero(r).Control.Epoch+1, 1), Holder: actor}}
+			state.TraceParent, r = reqRow.TraceParent, &v.Run{ID: reqRow.RunID, ExternalTaskID: inp.ExternalTaskID, Subject: actor, Target: reqRow.Target, State: "Queued", Created: now, Control: v.Control{Mode: v.Managed, Epoch: ct.Pick(r != nil, ct.Deref(r).Control.Epoch+1, 1), Holder: actor}}
 			switch c.Kind {
 			case "repair":
 				code := inspectable(state)
 				fail(code != "", 409, code, "repair requires an idle application and a confirmed stable release")
-				app, digest := must2(e.appSpec(ctx, reqRow.Target))
+				app, digest := ct.Must2(e.appSpec(ctx, reqRow.Target))
 				e.checkProof(application{spec: app, digest: digest, state: *state.Application}, reqRow)
 				fail(actor == repairActor && app.Patrol.Mode != "auto", 409, "POLICY_READ_ONLY", "automatic restoration is disabled")
 				ictx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				defer cancel()
-				view, authority := must2(e.inspect(ictx, actor, app, digest, state))
+				view, authority := ct.Must2(e.inspect(ictx, actor, app, digest, state))
 				failAny(!view.Allowed, 409, view.Blocked, "repair not allowed for this observation", view.PreviewDigest != inp.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current stable differences again", actor == repairActor && (state.Inspection == nil || state.Inspection.PreviewDigest != view.PreviewDigest || state.FailedRepair == view.PreviewDigest || e.now().Before(state.Inspection.Since.Add(seconds(workflow.EffectivePatrol(app.Patrol).GraceSeconds)))), 409, "GRACE_PERIOD", "automatic repair needs a persistent, unchanged observation")
-				r.Approval, r.Repair, r.State, r.Plan, state.Run = must(e.consumeApproval(ictx, app.Approval, reqRow, state)), &v.Repair{Preview: view, Actor: actor, ApplicationDigest: digest, PolicyVersion: authority, Deadline: e.now().Add(5 * time.Minute)}, v.Running, v.Plan{Steps: []v.Step{}}, r
+				r.Approval, r.Repair, r.State, r.Plan, state.Run = ct.Must(e.consumeApproval(ictx, app.Approval, reqRow, state)), &v.Repair{Preview: view, Actor: actor, ApplicationDigest: digest, PolicyVersion: authority, Deadline: e.now().Add(5 * time.Minute)}, v.Running, v.Plan{Steps: []v.Step{}}, r
 			case "release":
 				p := e.buildReleasePlan(ctx, actor, reqRow.Target, inp.ReleaseVersion, &reqRow)
 				each(p.Findings, func(f v.Finding) { fail(f.Severity == "block", 409, f.Code, "%s: %s", f.StepID, f.Message) })
-				setIf(&state.Application, state.Application == nil, &v.ApplicationState{Mode: "active"})
+				ct.SetIf(&state.Application, state.Application == nil, &v.ApplicationState{Mode: "active"})
 				failAny(!p.Allowed || inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the catalog, stable version, policy or target changed. Request a new release_plan", p.Release.Generation != state.Application.Generation, 409, "PREVIEW_STALE", "release generation changed")
-				p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
-				check(e.setPlan(ctx, r, p.Plan, actor))
+				p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = ct.Must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
+				ct.Check(e.setPlan(ctx, r, p.Plan, actor))
 			case "adopt":
 				p, a := e.buildAdoptionPlan(ctx, actor, reqRow.Target, inp.ReleaseVersion)
 				e.checkProof(a, reqRow)
 				fail(inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "application or live resources changed, request another adoption preview")
 				p.Stable.RunID = r.ID
-				r.Release = &v.ReleaseRecord{ApprovalPolicy: a.spec.Approval, Approval: must(e.consumeApproval(ctx, a.spec.Approval, reqRow, state)), ArtifactPolicy: a.spec.ArtifactPolicy, Strategy: a.spec.Strategy, ApplicationDigest: a.digest, TopologyDigest: workflow.Topology(a.spec), Generation: a.state.Generation, Risk: a.spec.Risk, Candidate: p.Stable, Result: "Adopted"}
+				r.Release = &v.ReleaseRecord{ApprovalPolicy: a.spec.Approval, Approval: ct.Must(e.consumeApproval(ctx, a.spec.Approval, reqRow, state)), ArtifactPolicy: a.spec.ArtifactPolicy, Strategy: a.spec.Strategy, ApplicationDigest: a.digest, TopologyDigest: workflow.Topology(a.spec), Generation: a.state.Generation, Risk: a.spec.Risk, Candidate: p.Stable, Result: "Adopted"}
 				a.state.Generation, a.state.Stable, a.state.TopologyDigest, a.state.LastRelease, state.Application, r.Plan.Steps, state.Run = a.state.Generation+1, &p.Stable, r.Release.TopologyDigest, r.ID, &a.state, []v.Step{}, r
 				r.Event(now, actor, "adopted", reqRow.ID, p.Stable.Version)
 				workflow.End(r, v.Completed, now)
 			case "manage":
-				a := must(e.application(ctx, actor, reqRow.Target))
+				a := ct.Must(e.application(ctx, actor, reqRow.Target))
 				failAny(inp.AppDigest != a.appDigest(), 409, "APP_STALE", "read the current appDigest before changing lifecycle", a.state.RecoveryRun != "", 409, "RECOVERY_REQUIRED", "finish recovery before changing lifecycle", a.state.Mode == inp.Mode, 409, "MODE_UNCHANGED", "application is already "+inp.Mode)
 				a.state.Generation, a.state.Mode, state.Application, r.AppMode, r.Plan.Steps, state.Run = a.state.Generation+1, inp.Mode, &a.state, inp.Mode, []v.Step{}, r
 				workflow.End(r, v.Completed, now)
 			default:
-				_, appExists := must2(e.getOpt(ctx, store.Applications, tMeta(reqRow.Target).appName))
+				_, appExists := ct.Must2(e.getOpt(ctx, store.Applications, tMeta(reqRow.Target).appName))
 				managed := state.Application != nil || appExists
 				failAny(inp.Action == nil, 422, "INVALID_PLAN", "a standalone action is required", managed && requiresManagedPlan(*inp.Action), 409, "MANAGED_APPLICATION", "use release_plan and release_submit for managed writes", state.Application != nil && state.Application.RecoveryRun != "" && inp.Action.SourceRunID == "", 409, "RECOVERY_REQUIRED", "resolve the previous release first")
 				if inp.Action.SourceRunID != "" {
@@ -1991,11 +1919,11 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 					fail(source.Target != r.Target, 403, "FORBIDDEN", "rollback source belongs to a different application")
 					conf(!source.Finished() || source.Restore != nil || len(source.Blockers()) > 0, source, "NO_ROLLBACK", "source run has pending effects or has already entered rollback")
 					if managed || source.Release != nil {
-						check(prepareHistoricalRestore(state, r, source))
+						ct.Check(prepareHistoricalRestore(state, r, source))
 						if ref := source.Release.Stable; ref != nil && state.Application.Stable != nil && state.Application.Stable.RunID == source.ID {
 							prev, aerr := e.archivedRun(ctx, r.Target, ref.RunID)
 							conf(errors.Is(aerr, store.NotFound), source, "ROLLBACK_EXPIRED", "previous stable run is no longer retained")
-							check(aerr)
+							ct.Check(aerr)
 							conf(prev.Release == nil || v.Digest(prev.Release.Candidate) != v.Digest(*ref), source, "HISTORY_INCOMPLETE", "previous stable identity is inconsistent")
 						}
 					}
@@ -2004,38 +1932,38 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 					r.Restore, r.State = &v.Restore{StartedAt: r.Created, SourceRunID: source.ID, Operations: ops, Actor: r.Subject, State: v.Running}, v.Running
 				}
 				state.Run = r
-				check(e.setPlan(ctx, r, v.Plan{Steps: []v.Step{{ID: "operation", Action: *inp.Action, Timeout: inp.Timeout, TemplateDigest: reqRow.TemplateDigest}}}, actor))
+				ct.Check(e.setPlan(ctx, r, v.Plan{Steps: []v.Step{{ID: "operation", Action: *inp.Action, Timeout: inp.Timeout, TemplateDigest: reqRow.TemplateDigest}}}, actor))
 			}
 			return
 		}
 		confAny(r, r == nil || r.ID != inp.RunID, "RUN_INACTIVE", "run is no longer current for this target", r.Repair != nil, "MANAGED_REPAIR", "a stable repair cannot be revised or redirected", inp.BaseRevision != r.Revision, "REVISION_CONFLICT", "baseRevision does not match the active plan", inp.Epoch != r.Control.Epoch, "CONTROL_CHANGED", "controlEpoch has changed")
-		doIf(r.Release != nil, func() { check(releaseCommand(r, inp)) })
+		ct.DoIf(r.Release != nil, func() { ct.Check(releaseCommand(r, inp)) })
 		prior := r.Control
 		checkLease := func(at time.Time) {
-			code := firstCode(protectionDue(r, at) && !in(inp.Control, "resolve", "rollback") && c.Kind != "vote", "DECISION_STALE", prior.Mode == v.Delegated && prior.LeaseUntil != nil && !at.Before(*prior.LeaseUntil), "CONTROL_CHANGED")
+			code := firstCode(protectionDue(r, at) && !ct.OneOf(inp.Control, "resolve", "rollback") && c.Kind != "vote", "DECISION_STALE", prior.Mode == v.Delegated && prior.LeaseUntil != nil && !at.Before(*prior.LeaseUntil), "CONTROL_CHANGED")
 			call1(code != "", e.queueTarget, tMeta(r.Target).id)
 			conf(code != "", r, code, "release decision, hold or delegation deadline elapsed")
 		}
 		checkLease(now)
-		retIf(c.Kind == "vote", func() { check(e.reviewGate(ctx, r, reqRow)) })
+		retIf(c.Kind == "vote", func() { ct.Check(e.reviewGate(ctx, r, reqRow)) })
 		retIf(c.Kind == "coordinate", func() { e.coordinate(ctx, r, reqRow) })
-		requireClaim, ctrl, rollback := prior.Assignment != nil && canCoordinateFast(r, len(r.Blockers()) == 0) && !in(inp.Control, "resolve", "takeover", "rollback") && inp.Decision != "rollback" && (inp.Action == nil || inp.Action.Type != "rollback"), &r.Control, inp.Control == "rollback" || inp.Action != nil && inp.Action.Type == "rollback"
+		requireClaim, ctrl, rollback := prior.Assignment != nil && canCoordinateFast(r, len(r.Blockers()) == 0) && !ct.OneOf(inp.Control, "resolve", "takeover", "rollback") && inp.Decision != "rollback" && (inp.Action == nil || inp.Action.Type != "rollback"), &r.Control, inp.Control == "rollback" || inp.Action != nil && inp.Action.Type == "rollback"
 		conf(requireClaim && (!assigned(prior, now) || prior.Assignment.Owner != actor), r, "ASSIGNMENT_CHANGED", "claim this run first or request an authorized takeover")
-		doIf(requireClaim, func() { must(e.authorize(ctx, actor, r.Target, "coordinate")) })
+		ct.DoIf(requireClaim, func() { ct.Must(e.authorize(ctx, actor, r.Target, "coordinate")) })
 		switch {
 		case inp.Control == "resolve":
-			conf(!pick(ctrl.Mode == v.Draining, ctrl.Handoff != nil && ctrl.Handoff.Reason != "delegation expired" && (ctrl.Handoff.Subject == actor || ctrl.Holder == actor), ctrl.Holder == actor), r, "CONTROL_CHANGED", "the caller cannot resolve this operation")
-			doIf(ctrl.Handoff != nil && ctrl.Handoff.To == v.Delegated && ctrl.Handoff.Subject == actor && ctrl.Holder != actor, func() { must(handoffGrant(ctx, e.Policy, r)) })
-			check(e.resolve(ctx, r, inp, actor))
+			conf(!ct.Pick(ctrl.Mode == v.Draining, ctrl.Handoff != nil && ctrl.Handoff.Reason != "delegation expired" && (ctrl.Handoff.Subject == actor || ctrl.Holder == actor), ctrl.Holder == actor), r, "CONTROL_CHANGED", "the caller cannot resolve this operation")
+			ct.DoIf(ctrl.Handoff != nil && ctrl.Handoff.To == v.Delegated && ctrl.Handoff.Subject == actor && ctrl.Holder != actor, func() { ct.Must(handoffGrant(ctx, e.Policy, r)) })
+			ct.Check(e.resolve(ctx, r, inp, actor))
 		case ctrl.Mode == v.Draining:
 			extra, ok := expiryTakeover(r, actor)
 			conf(inp.Control != "takeover" || !ok, r, "CONTROL_CHANGED", "handoff is in progress")
 			approvalConflict(r, actor)
-			must(checkPerms(ctx, e.Policy, actor, r.Target, extra...))
+			ct.Must(checkPerms(ctx, e.Policy, actor, r.Target, extra...))
 			ctrl.Holder = ""
 			beginHandoff(r, reqRow, v.Delegated, "takeover after expiry", extra...)
 		default:
-			confAny(r, r.Finished() && !rollback, "RUN_FINISHED", "run has ended", ctrl.Holder != actor && inp.Control != "takeover", "CONTROL_CHANGED", "the caller is not the current controller", c.Kind == "operation" && ctrl.Mode != v.Delegated, "CONTROL_REQUIRED", "take over the run before submitting an independent operation", r.Restore != nil && r.Restore.State == v.Running && c.Kind != "operation" && !in(inp.Control, "takeover", "pause", "cancel", "handback", "resume", "renew"), "ROLLBACK_ACTIVE", "rollback is already active")
+			confAny(r, r.Finished() && !rollback, "RUN_FINISHED", "run has ended", ctrl.Holder != actor && inp.Control != "takeover", "CONTROL_CHANGED", "the caller is not the current controller", c.Kind == "operation" && ctrl.Mode != v.Delegated, "CONTROL_REQUIRED", "take over the run before submitting an independent operation", r.Restore != nil && r.Restore.State == v.Running && c.Kind != "operation" && !ct.OneOf(inp.Control, "takeover", "pause", "cancel", "handback", "resume", "renew"), "ROLLBACK_ACTIVE", "rollback is already active")
 			switch {
 			case rollback:
 				prom := r.Release != nil && r.Restore == nil && r.Release.PromotedAt != nil && r.Finished()
@@ -2052,13 +1980,13 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			case c.Kind == "decide":
 				a := workflow.Latest(r, inp.StepID)
 				confAny(r, ctrl.Mode != v.Managed, "CONTROL_CHANGED", "decision requires managed control", a == nil || a.State != v.Waiting || a.Type != "decision" || a.Iteration != inp.Iteration || a.Deadline != nil && !now.Before(*a.Deadline), "DECISION_STALE", "the specified decision is not waiting or deadline elapsed", inp.Decision == "rollback" && !workflow.HasRestorableWrite(r), "NO_ROLLBACK", "there are no recorded application changes to restore")
-				step := must(e.step(ctx, r, a))
+				step := ct.Must(e.step(ctx, r, a))
 				if inp.Decision == "continue" && r.Release != nil {
 					p := r.Release.ApprovalPolicy
 					conf(!p.Open(e.now()), r, "WINDOW_CLOSED", "forward progress is outside the configured UTC window")
 					e.verifyGateSite(ctx, r)
 					if p.Required() > 0 {
-						auth := must(policy.Snapshot(ctx, e.Policy))
+						auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 						e.forwardApproval(ctx, auth, r.Target, ctrl.Holder, p, r.Release.Approval)
 						conf(gateRejected(a) || a.Review == nil || a.Review.Status != "Approved", r, "APPROVAL_REQUIRED", "obtain current independent gate reviews before continuing")
 						verifyVotes(ctx, auth, r.Target, ctrl.Holder, p.Required(), a.Review.Votes)
@@ -2073,22 +2001,22 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				a.BusinessVerdict, a.Decision, a.DecidedBy, a.DecisionReason, a.EvidenceRefs, a.State = inp.BusinessVerdict, inp.Decision, actor, inp.Reason, inp.EvidenceRefs, v.Succeeded
 				workflow.Finish(a, step, now)
 				setIf2(&ctrl.Assignment, &r.State, inp.Decision == "continue", nil, v.Running)
-				doIf(inp.Decision != "continue" && decHandoffMap[inp.Decision] != "", func() { beginHandoff(r, reqRow, decHandoffMap[inp.Decision], "decision") })
+				ct.DoIf(inp.Decision != "continue" && decHandoffMap[inp.Decision] != "", func() { beginHandoff(r, reqRow, decHandoffMap[inp.Decision], "decision") })
 			case inp.Control == "takeover":
 				conf(ctrl.Mode == v.Delegated && actor == ctrl.Holder, r, "CONTROL_CHANGED", "already delegated, use renew")
 				approvalConflict(r, actor)
-				replace := pick(ctrl.Mode == v.Delegated || assigned(*ctrl, now) && ctrl.Assignment.Owner != actor, "replace", "")
-				must(checkPerms(ctx, e.Policy, actor, r.Target, replace))
+				replace := ct.Pick(ctrl.Mode == v.Delegated || assigned(*ctrl, now) && ctrl.Assignment.Owner != actor, "replace", "")
+				ct.Must(checkPerms(ctx, e.Policy, actor, r.Target, replace))
 				beginHandoff(r, reqRow, v.Delegated, "takeover", replace)
 			case inp.Control == "renew":
 				conf(ctrl.Mode != v.Delegated, r, "CONTROL_CHANGED", "no live delegation to renew")
-				ctrl.LeaseUntil = valPtr(now.Add(lease(inp.LeaseSeconds)))
-			case in(inp.Control, "pause", "cancel"):
-				beginHandoff(r, reqRow, pick(inp.Control == "cancel", "cancel", v.Suspended), inp.Control)
-			case in(inp.Control, "handback", "resume"):
+				ctrl.LeaseUntil = new(now.Add(lease(inp.LeaseSeconds)))
+			case ct.OneOf(inp.Control, "pause", "cancel"):
+				beginHandoff(r, reqRow, ct.Pick(inp.Control == "cancel", "cancel", v.Suspended), inp.Control)
+			case ct.OneOf(inp.Control, "handback", "resume"):
 				conf(inp.Control == "handback" && ctrl.Mode != v.Delegated || inp.Control == "resume" && ctrl.Mode != v.Suspended, r, "CONTROL_CHANGED", "not in the required mode for "+inp.Control)
 				approvalConflict(r, actor)
-				check(checkResumePosition(r, inp.ResumeAt))
+				ct.Check(checkResumePosition(r, inp.ResumeAt))
 				e.checkRemaining(ctx, e.Policy, actor, r, nil, nil)
 				beginHandoff(r, reqRow, v.Managed, inp.Control)
 			default:
@@ -2102,69 +2030,70 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 }
 func expireDelegation(r *v.Run, now time.Time) bool {
 	ok := r.Control.Mode == v.Delegated && r.Control.LeaseUntil != nil && !now.Before(*r.Control.LeaseUntil)
-	doIf(ok, func() { r.Control.Holder = "" }, func() { workflow.Drain(r, v.Suspended, r.Subject, "delegation expired") }, func() { r.Event(now, r.Subject, "leaseExpired", "", v.Suspended) })
+	ct.DoIf(ok, func() { r.Control.Holder = "" }, func() { workflow.Drain(r, v.Suspended, r.Subject, "delegation expired") }, func() { r.Event(now, r.Subject, "leaseExpired", "", v.Suspended) })
 	return ok
 }
 func suspend(r *v.Run, now time.Time, why string) {
-	holder := pick(r.Control.Handoff != nil && r.Control.Handoff.Reason == "delegation expired", "", r.Control.Holder)
+	holder := ct.Pick(r.Control.Handoff != nil && r.Control.Handoff.Reason == "delegation expired", "", r.Control.Holder)
 	r.Control, r.State = v.Control{Mode: v.Suspended, Epoch: r.Control.Epoch + 1, Holder: holder, Reason: why}, v.Paused
 	r.Event(now, holder, "suspended", "", why)
 }
 func (e *Engine) completeHandoff(ctx context.Context, r *v.Run, now time.Time) error {
-	return errOnly(e.runHandoff(ctx, r, now))
+	return ct.ErrOnly(e.runHandoff(ctx, r, now))
 }
 func (e *Engine) runHandoff(ctx context.Context, r *v.Run, now time.Time) (done bool, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	h := r.Control.Handoff
 	reqAny(h == nil, errors.New("missing handoff"), h != nil && h.Revision == r.Revision && len(r.Blockers()) > 0, nil)
 	retIf(h.Revision != r.Revision, func() { suspend(r, now, "plan changed while draining") }, func() { done = true })
-	auth := must(policy.Snapshot(ctx, e.Policy))
-	control := v.Control{Mode: h.To, Epoch: r.Control.Epoch + 1, Holder: h.Subject, PolicyVersion: must(handoffGrant(ctx, auth, r)).Version}
+	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
+	control := v.Control{Mode: h.To, Epoch: r.Control.Epoch + 1, Holder: h.Subject, PolicyVersion: ct.Must(handoffGrant(ctx, auth, r)).Version}
 	switch h.To {
 	case v.Managed:
 		approvalConflict(r, h.Subject)
-		checks(checkResumePosition(r, h.ResumeAt), e.Driver.Verify(ctx, r))
+		ct.Check(checkResumePosition(r, h.ResumeAt))
+		ct.Check(e.Driver.Verify(ctx, r))
 		e.checkRemaining(ctx, auth, h.Subject, r, nil, nil)
-		doIf(r.Restore != nil, func() { r.Restore.Actor = h.Subject })
+		ct.DoIf(r.Restore != nil, func() { r.Restore.Actor = h.Subject })
 		r.State = v.Running
 	case v.Delegated:
 		approvalConflict(r, h.Subject)
 		now = e.now()
-		control.LeaseUntil, r.State = valPtr(now.Add(lease(h.LeaseSeconds))), v.Paused
+		control.LeaseUntil, r.State = new(now.Add(lease(h.LeaseSeconds))), v.Paused
 	case v.Suspended:
-		control.Holder, control.Reason, r.State = pick(h.Reason == "delegation expired", "", control.Holder), h.Reason, v.Paused
+		control.Holder, control.Reason, r.State = ct.Pick(h.Reason == "delegation expired", "", control.Holder), h.Reason, v.Paused
 	case "cancel":
-		doIf(r.Restore != nil, func() { r.Restore.State = v.Cancelled })
+		ct.DoIf(r.Restore != nil, func() { r.Restore.State = v.Cancelled })
 		control.Mode = v.Managed
 		workflow.End(r, v.Cancelled, now)
 	case "rollback":
 		if r.Restore != nil {
-			a := pick(r.Restore.State == v.Failed, lastStep(r.Steps, func(a *v.Attempt) bool { return a.UndoOf != "" }), nil)
-			setIf(&r.Restore.RetryOf, a != nil, ptrOrZero(a).ID)
+			a := ct.Pick(r.Restore.State == v.Failed, lastStep(r.Steps, func(a *v.Attempt) bool { return a.UndoOf != "" }), nil)
+			ct.SetIf(&r.Restore.RetryOf, a != nil, ct.Deref(a).ID)
 			r.Restore.State, r.Restore.Actor = v.Running, h.Subject
 		} else {
 			ops := workflow.RestoreOrder(r)
 			fail(len(ops) == 0, 409, "NO_ROLLBACK", "no recorded managed writes to restore")
 			r.Restore = &v.Restore{StartedAt: now, Operations: ops, Actor: h.Subject, State: v.Running}
 		}
-		doIf(r.Release != nil, func() { r.Release.Result = "Restoring" })
+		ct.DoIf(r.Release != nil, func() { r.Release.Result = "Restoring" })
 		control.Mode, r.State, r.EndedAt = v.Managed, v.Running, nil
 	default:
 		req(true, fmt.Errorf("invalid handoff mode %q", h.To))
 	}
 	r.Control = control
-	r.Event(now, h.Subject, "handoff", "", h.Reason+pick(h.ResumeAt != nil, fmt.Sprintf(" at %s/%d", ptrOrZero(h.ResumeAt).StepID, ptrOrZero(h.ResumeAt).Iteration), ""))
+	r.Event(now, h.Subject, "handoff", "", h.Reason+ct.Pick(h.ResumeAt != nil, fmt.Sprintf(" at %s/%d", ct.Deref(h.ResumeAt).StepID, ct.Deref(h.ResumeAt).Iteration), ""))
 	return true, nil
 }
 func beginHandoff(r *v.Run, reqRow v.Request, to, reason string, extra ...string) {
 	inp, required := reqRow.Command.Input, []string{reqRow.Command.Kind}
-	each(append([]string{ctrlPerm(inp), pick(reqRow.Command.Kind == "operation" && to == "rollback", "rollback", ""), pick(inp.CancelActive, "cancelActive", "")}, extra...), func(p string) { addIf(&required, p != "", p) })
+	each(append([]string{ctrlPerm(inp), ct.Pick(reqRow.Command.Kind == "operation" && to == "rollback", "rollback", ""), ct.Pick(inp.CancelActive, "cancelActive", "")}, extra...), func(p string) { ct.AddIf(&required, p != "", p) })
 	workflow.Drain(r, to, reqRow.Subject, reason)
-	r.Control.Handoff.Required, r.Control.Handoff.CancelActive, r.Control.Handoff.LeaseSeconds, r.Control.Handoff.ResumeAt = required, inp.CancelActive, inp.LeaseSeconds, pick(to == v.Managed, inp.ResumeAt, nil)
+	r.Control.Handoff.Required, r.Control.Handoff.CancelActive, r.Control.Handoff.LeaseSeconds, r.Control.Handoff.ResumeAt = required, inp.CancelActive, inp.LeaseSeconds, ct.Pick(to == v.Managed, inp.ResumeAt, nil)
 }
 func handoffGrant(ctx context.Context, auth policy.Access, r *v.Run) (policy.Grant, error) {
 	h, reqs := r.Control.Handoff, r.Control.Handoff.Required
-	setIf(&reqs, len(reqs) == 0 && h.To == "rollback", []string{"rollback"})
+	ct.SetIf(&reqs, len(reqs) == 0 && h.To == "rollback", []string{"rollback"})
 	if len(reqs) == 0 && h.To != v.Suspended {
 		return policy.Grant{}, workflow.Invalid("missing handoff authority")
 	}
@@ -2177,21 +2106,21 @@ func expiryTakeover(r *v.Run, actor string) ([]string, bool) {
 	}
 	unk := slices.ContainsFunc(r.Steps, func(a v.Attempt) bool { return a.State == v.Unknown })
 	if h.Reason == "delegation expired" {
-		return pick(unk, []string{"resolve"}, nil), unk || h.To == v.Suspended
+		return ct.Pick(unk, []string{"resolve"}, nil), unk || h.To == v.Suspended
 	}
 	ok := unk && h.Subject != actor && r.Control.Holder != actor
-	return pick(ok, []string{"resolve", "replace"}, nil), ok
+	return ct.Pick(ok, []string{"resolve", "replace"}, nil), ok
 }
 func checkResumePosition(r *v.Run, at *v.Position) error {
 	if r.Restore == nil {
 		return workflow.CheckResume(r, at)
 	}
-	return pick[error](at == nil || at.StepID != "rollback" || at.Iteration != r.Restore.Cursor+1, workflow.Invalid("resume the rollback at its recorded next item"), nil)
+	return ct.Pick[error](at == nil || at.StepID != "rollback" || at.Iteration != r.Restore.Cursor+1, workflow.Invalid("resume the rollback at its recorded next item"), nil)
 }
 func (e *Engine) checkRemaining(ctx context.Context, auth policy.Access, actor string, r *v.Run, snap *targetSnap, can func(string) bool) {
 	if r.Restore != nil {
 		fail(can != nil && !can("rollback"), 403, "FORBIDDEN", "rollback denied")
-		doIf(can == nil, func() { must(auth.Check(ctx, actor, r.Target, v.Action{Type: "rollback"})) })
+		ct.DoIf(can == nil, func() { ct.Must(auth.Check(ctx, actor, r.Target, v.Action{Type: "rollback"})) })
 		return
 	}
 	if snap != nil && snap.remPlan != nil {
@@ -2199,23 +2128,23 @@ func (e *Engine) checkRemaining(ctx context.Context, auth policy.Access, actor s
 			fail(!can("decision"), 403, "FORBIDDEN", "decision denied")
 			return
 		}
-		check(policy.CheckPlan(ctx, auth, actor, r.Target, *snap.remPlan))
+		ct.Check(policy.CheckPlan(ctx, auth, actor, r.Target, *snap.remPlan))
 		return
 	}
 	rem := v.Plan{Protect: r.Plan.Protect}
 	for _, s := range r.Plan.Steps {
 		if a := workflow.Latest(r, s.ID); !workflow.Done(a) {
-			doIf(a != nil && (a.State == v.Ready || a.RetryAt != nil), func() { s = must(e.step(ctx, r, a)) })
+			ct.DoIf(a != nil && (a.State == v.Ready || a.RetryAt != nil), func() { s = ct.Must(e.step(ctx, r, a)) })
 			rem.Steps = append(rem.Steps, s)
 		}
 	}
-	check(policy.CheckPlan(ctx, auth, actor, r.Target, rem))
+	ct.Check(policy.CheckPlan(ctx, auth, actor, r.Target, rem))
 }
 func canCoordinateFast(r *v.Run, noBlockers bool) bool {
-	return !r.Finished() && r.Repair == nil && r.Control.Handoff == nil && noBlockers && (in(r.Control.Mode, v.Suspended, v.Delegated) || r.Control.Mode == v.Managed && r.State == v.WaitingDecision)
+	return !r.Finished() && r.Repair == nil && r.Control.Handoff == nil && noBlockers && (ct.OneOf(r.Control.Mode, v.Suspended, v.Delegated) || r.Control.Mode == v.Managed && r.State == v.WaitingDecision)
 }
 func assigned(c v.Control, now time.Time) bool {
-	return c.Assignment != nil && in(c.Assignment.Status, "Claimed", "Offered") && now.Before(c.Assignment.Until)
+	return c.Assignment != nil && ct.OneOf(c.Assignment.Status, "Claimed", "Offered") && now.Before(c.Assignment.Until)
 }
 func coordinationChoicesFast(r *v.Run, who string, now time.Time, noBlockers bool) []string {
 	c := r.Control
@@ -2223,21 +2152,21 @@ func coordinationChoicesFast(r *v.Run, who string, now time.Time, noBlockers boo
 		return nil
 	}
 	if !assigned(c, now) {
-		return pick(c.Mode != v.Delegated || c.Holder == who, chClaim, nil)
+		return ct.Pick(c.Mode != v.Delegated || c.Holder == who, chClaim, nil)
 	}
 	a := c.Assignment
-	return pick(a.Owner == who, pick(a.OfferedTo != "", chWithdrawRel, chOfferRenewRel), pick(a.OfferedTo == who, chAccept, nil))
+	return ct.Pick(a.Owner == who, ct.Pick(a.OfferedTo != "", chWithdrawRel, chOfferRenewRel), ct.Pick(a.OfferedTo == who, chAccept, nil))
 }
 func (e *Engine) coordinatorAccess(ctx context.Context, auth policy.Access, who string, r *v.Run) error {
 	return e.coordinatorAccessSnap(ctx, auth, who, r, nil, nil)
 }
 func (e *Engine) coordinatorAccessSnap(ctx context.Context, auth policy.Access, who string, r *v.Run, snap *targetSnap, can func(string) bool) (err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	approvalConflict(r, who)
 	if can != nil {
 		fail(!can("coordinate") || !can("control") || !can("takeover") || r.Control.Mode == v.Managed && !can("decide") || r.Release != nil && !can("release"), 403, "FORBIDDEN", "coordinator denied")
 	} else {
-		must(checkPerms(ctx, auth, who, r.Target, "read", "coordinate", "control", "takeover", pick(r.Control.Mode == v.Managed, "decide", ""), pick(r.Release != nil, "release", "")))
+		ct.Must(checkPerms(ctx, auth, who, r.Target, "read", "coordinate", "control", "takeover", ct.Pick(r.Control.Mode == v.Managed, "decide", ""), ct.Pick(r.Release != nil, "release", "")))
 	}
 	e.checkRemaining(ctx, auth, who, r, snap, can)
 	return nil
@@ -2250,18 +2179,18 @@ func (e *Engine) coordinate(ctx context.Context, r *v.Run, reqRow v.Request) {
 	chk(now)
 	switch inp.Mode {
 	case "claim", "accept", "renew":
-		auth := must(policy.Snapshot(ctx, e.Policy))
-		check(e.coordinatorAccess(ctx, auth, who, r))
-		grant := must(auth.Check(ctx, who, r.Target, v.Action{Type: "coordinate"}))
-		doIf(inp.Mode == "accept", func() { must(auth.Check(ctx, a.Owner, r.Target, v.Action{Type: "coordinate"})) })
+		auth := ct.Must(policy.Snapshot(ctx, e.Policy))
+		ct.Check(e.coordinatorAccess(ctx, auth, who, r))
+		grant := ct.Must(auth.Check(ctx, who, r.Target, v.Action{Type: "coordinate"}))
+		ct.DoIf(inp.Mode == "accept", func() { ct.Must(auth.Check(ctx, a.Owner, r.Target, v.Action{Type: "coordinate"})) })
 		now = e.now()
 		chk(now)
 		until := now.Add(lease(inp.LeaseSeconds))
-		setIf(&until, c.Mode == v.Delegated && c.LeaseUntil.Before(until), ptrOrZero(c.LeaseUntil))
+		ct.SetIf(&until, c.Mode == v.Delegated && c.LeaseUntil.Before(until), ct.Deref(c.LeaseUntil))
 		c.Holder, c.PolicyVersion, c.Assignment = who, grant.Version, &v.Assignment{Owner: who, Status: "Claimed", Until: until, Reason: inp.Reason}
 	case "offer":
 		inv(who == inp.Assignee, "offer must name a different recipient")
-		fail(e.coordinatorAccess(ctx, must(policy.Snapshot(ctx, e.Policy)), inp.Assignee, r) != nil, 403, "ASSIGNEE_INELIGIBLE", "recipient cannot operate the remaining plan")
+		fail(e.coordinatorAccess(ctx, ct.Must(policy.Snapshot(ctx, e.Policy)), inp.Assignee, r) != nil, 403, "ASSIGNEE_INELIGIBLE", "recipient cannot operate the remaining plan")
 		chk(e.now())
 		a.OfferedTo, a.Status, a.Reason = inp.Assignee, "Offered", inp.Reason
 	case "withdraw":
@@ -2275,24 +2204,24 @@ func (e *Engine) checkCapacity(ctx context.Context, state v.TargetState) {
 	rem, r := maxState-(64<<10)-v.Size(state), state.Run
 	if r != nil && r.Restore == nil {
 		seen := map[v.Resource]bool{}
-		rem -= pick(r.Release != nil && r.Release.Strategy == "canary", v.MaxResult+envelope, 0)
+		rem -= ct.Pick(r.Release != nil && r.Release.Strategy == "canary", v.MaxResult+envelope, 0)
 		for i := range r.Steps {
-			if s := &r.Steps[i]; s.Change != nil && in(s.State, v.Started, v.Succeeded, v.Unknown) {
+			if s := &r.Steps[i]; s.Change != nil && ct.OneOf(s.State, v.Started, v.Succeeded, v.Unknown) {
 				dep := s.Change.Resource.Kind == "Deployment" && !s.Change.Created && !seen[s.Change.Resource]
-				putMap(seen, dep, s.Change.Resource, true)
-				rem -= v.Size(s.Change) + envelope + pick(s.Change.Drain != nil, v.MaxResult+envelope, 0) + pick(dep, v.MaxResult+envelope, 0)
+				ct.PutIf(seen, dep, s.Change.Resource, true)
+				rem -= v.Size(s.Change) + envelope + ct.Pick(s.Change.Drain != nil, v.MaxResult+envelope, 0) + ct.Pick(dep, v.MaxResult+envelope, 0)
 			}
 		}
 	} else if r != nil && r.Control.Mode == v.Delegated {
 		source, x, done := r, r.Restore, map[string]bool{}
-		doIf(x != nil && x.SourceRunID != "", func() { source = must(e.archivedRun(ctx, r.Target, x.SourceRunID)) })
+		ct.DoIf(x != nil && x.SourceRunID != "", func() { source = ct.Must(e.archivedRun(ctx, r.Target, x.SourceRunID)) })
 		req(x.Cursor < 0 || x.Cursor > len(x.Operations), errors.New("invalid rollback cursor"))
-		each(r.Steps, func(a v.Attempt) { putMap(done, a.UndoOf != "" && a.State == v.Succeeded, a.UndoOf, true) })
+		each(r.Steps, func(a v.Attempt) { ct.PutIf(done, a.UndoOf != "" && a.State == v.Succeeded, a.UndoOf, true) })
 		for _, ref := range x.Operations[x.Cursor:] {
 			if done[ref] {
 				continue
 			}
-			if prefix, _, ok := strings.Cut(ref, ":"); ok && in(prefix, "ready", "drain", "endpoints") {
+			if prefix, _, ok := strings.Cut(ref, ":"); ok && ct.OneOf(prefix, "ready", "drain", "endpoints") {
 				rem -= v.MaxResult + envelope
 			} else {
 				op := source.Operation(ref)
@@ -2306,9 +2235,9 @@ func (e *Engine) checkCapacity(ctx context.Context, state v.TargetState) {
 func updateLimit(limits []v.RollbackLimit, run string, a *v.Attempt) []v.RollbackLimit {
 	x := a.Job.Effect
 	idx := slices.IndexFunc(limits, func(l v.RollbackLimit) bool { return l.Type == x.Type && l.Reversibility == x.Reversibility })
-	doIf(idx < 0, func() { idx = len(limits) }, func() { limits = append(limits, v.RollbackLimit{Type: x.Type, Reversibility: x.Reversibility}) })
+	ct.DoIf(idx < 0, func() { idx = len(limits) }, func() { limits = append(limits, v.RollbackLimit{Type: x.Type, Reversibility: x.Reversibility}) })
 	l := &limits[idx]
-	l.Count, l.RunID, l.OperationID, l.Template, l.Status, l.ReceiptRecorded = l.Count+pick[int64](l.OperationID != a.ID, 1, 0), run, a.ID, a.Job.Template, a.State, a.Evidence != ""
+	l.Count, l.RunID, l.OperationID, l.Template, l.Status, l.ReceiptRecorded = l.Count+ct.Pick[int64](l.OperationID != a.ID, 1, 0), run, a.ID, a.Job.Template, a.State, a.Evidence != ""
 	return limits
 }
 func runLimits(r *v.Run) (limits []v.RollbackLimit) {
@@ -2323,7 +2252,7 @@ func runLimits(r *v.Run) (limits []v.RollbackLimit) {
 	return limits
 }
 func approvalStatus(a *v.Approval, now time.Time) string {
-	return pick(a == nil, "None", pick(a != nil && in(a.Status, "Pending", "Approved") && !now.Before(a.Deadline), "Expired", ptrOrZero(a).Status))
+	return ct.Pick(a == nil, "None", ct.Pick(a != nil && ct.OneOf(a.Status, "Pending", "Approved") && !now.Before(a.Deadline), "Expired", ct.Deref(a).Status))
 }
 func hasVoted(votes []v.Vote, who string) bool {
 	return slices.ContainsFunc(votes, func(v v.Vote) bool { return v.Reviewer == who })
@@ -2334,28 +2263,28 @@ func gateRejected(a *v.Attempt) bool {
 }
 func (e *Engine) castVote(ctx context.Context, t v.Target, reqRow v.Request, votes *[]v.Vote, status *string, required int, verify, recheck func(time.Time)) {
 	inp := reqRow.Command.Input
-	doIf(inp.Mode == "approve", func() { verify(e.now()) })
-	grant, now := must(e.authorize(ctx, reqRow.Subject, t, "approve")), e.now()
+	ct.DoIf(inp.Mode == "approve", func() { verify(e.now()) })
+	grant, now := ct.Must(e.authorize(ctx, reqRow.Subject, t, "approve")), e.now()
 	recheck(now)
-	*votes, *status = append(*votes, v.Vote{Reviewer: reqRow.Subject, At: now, Mode: inp.Mode, Reason: inp.Reason, EvidenceRefs: pick(reqRow.Command.Kind == "vote", inp.EvidenceRefs, nil), PolicyVersion: grant.Version}), pick(inp.Mode == "reject", "Rejected", pick(len(*votes)+1 == required, "Approved", *status))
+	*votes, *status = append(*votes, v.Vote{Reviewer: reqRow.Subject, At: now, Mode: inp.Mode, Reason: inp.Reason, EvidenceRefs: ct.Pick(reqRow.Command.Kind == "vote", inp.EvidenceRefs, nil), PolicyVersion: grant.Version}), ct.Pick(inp.Mode == "reject", "Rejected", ct.Pick(len(*votes)+1 == required, "Approved", *status))
 }
 func (e *Engine) Approval(ctx context.Context, who string, t v.Target) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t)
-	app, _ := must2(e.appSpec(ctx, t))
+	app, _ := ct.Must2(e.appSpec(ctx, t))
 	now, p := e.now(), app.Approval
 	status := approvalStatus(s.Approval, now)
 	out = M{"target": t, "policy": p, "required": p.Required(), "windowOpen": p.Open(now), "status": status}
-	doIf(s.Approval != nil, func() {
-		a, aErr, pErr := s.Approval, errOnly(e.authorize(ctx, who, t, "approve")), errOnly(e.authorize(ctx, who, t, "propose"))
-		out["proposal"], out["canReview"], out["canWithdraw"] = a, status == "Pending" && a.Subject != who && !hasVoted(a.Votes, who) && aErr == nil, a.Subject == who && in(status, "Pending", "Approved") && pErr == nil
+	ct.DoIf(s.Approval != nil, func() {
+		a, aErr, pErr := s.Approval, ct.ErrOnly(e.authorize(ctx, who, t, "approve")), ct.ErrOnly(e.authorize(ctx, who, t, "propose"))
+		out["proposal"], out["canReview"], out["canWithdraw"] = a, status == "Pending" && a.Subject != who && !hasVoted(a.Votes, who) && aErr == nil, a.Subject == who && ct.OneOf(status, "Pending", "Approved") && pErr == nil
 	})
 	return out, nil
 }
 func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.TargetState) {
 	fail(s.Run != nil && !s.Run.Finished(), 409, "TARGET_BUSY", "review needs an idle target")
-	g, app, digest := must(must(e.readAccess(ctx, p.Subject, p.Target)).Check(ctx, p.Subject, p.Target, v.Action{Type: "propose"})), v.Application{}, ""
-	app, digest = must2(e.appSpec(ctx, p.Target))
+	g, app, digest := ct.Must(ct.Must(e.readAccess(ctx, p.Subject, p.Target)).Check(ctx, p.Subject, p.Target, v.Action{Type: "propose"})), v.Application{}, ""
+	app, digest = ct.Must2(e.appSpec(ctx, p.Target))
 	p.PolicyVersion, p.Policy, p.Changes = g.Version, app.Approval, []v.ChangeSummary{}
 	fail(p.Policy.Required() == 0, 409, "APPROVAL_NOT_REQUIRED", "this target does not require independent review")
 	preview := ""
@@ -2368,14 +2297,14 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 		fail(!plan.Allowed, 409, "PREVIEW_STALE", "release preview is blocked")
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Release.Candidate.Image, plan.Release.Candidate.ConfigDigest
 		for _, x := range plan.Impacts {
-			addIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: x.Effect, UID: x.UID})
+			ct.AddIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: x.Effect, UID: x.UID})
 		}
 	case "adopt":
 		plan, _ := e.buildAdoptionPlan(ctx, p.Subject, p.Target, p.ReleaseVersion)
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Stable.Image, plan.Stable.ConfigDigest
 		each(plan.Stable.Adopted.Resources, func(x v.Baseline) { addC(x.Resource.String(), "adopt", x.UID, nil) })
 	case "repair":
-		view, _ := must2(e.inspect(ctx, p.Subject, app, digest, s))
+		view, _ := ct.Must2(e.inspect(ctx, p.Subject, app, digest, s))
 		fail(!view.Allowed, 409, "PREVIEW_STALE", "repair preview is no longer actionable")
 		preview, p.Image, p.ConfigDigest = view.PreviewDigest, s.Application.Stable.Image, s.Application.Stable.ConfigDigest
 		each(driftFields(view), func(d v.Difference) { addC(d.Resource.String(), "repair", d.UID, []string{d.Field}) })
@@ -2383,18 +2312,18 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 	fail(preview == "" || preview != p.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current change and submit a new proposal")
 }
 func (e *Engine) reviewProposal(ctx context.Context, reqRow v.Request, s *v.TargetState) (out *v.Run, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	inp, a, event, status := reqRow.Command.Input, s.Approval, "approval.reviewed", approvalStatus(s.Approval, e.now())
 	if reqRow.Command.Kind == "propose" {
-		fail(in(status, "Pending", "Approved"), 409, "APPROVAL_PENDING", "withdraw, reject or consume the current proposal first")
+		fail(ct.OneOf(status, "Pending", "Approved"), 409, "APPROVAL_PENDING", "withdraw, reject or consume the current proposal first")
 		x := v.Proposal{ID: reqRow.RunID, Target: reqRow.Target, Subject: reqRow.Subject, Scope: inp.Mode, ReleaseVersion: inp.ReleaseVersion, PreviewDigest: inp.PreviewDigest, EvidenceRefs: inp.EvidenceRefs, Reason: inp.Reason}
 		e.describeProposal(ctx, &x, s)
 		x.CreatedAt = e.now()
-		x.Deadline = x.CreatedAt.Add(pick(x.Policy.TTLSeconds == 0, 15*time.Minute, seconds(x.Policy.TTLSeconds)))
+		x.Deadline = x.CreatedAt.Add(ct.Pick(x.Policy.TTLSeconds == 0, 15*time.Minute, seconds(x.Policy.TTLSeconds)))
 		a, event = &v.Approval{Proposal: x, Digest: v.Digest(x), Status: "Pending"}, "approval.requested"
 		s.Approval = a
 	} else {
-		fail(a == nil || !in(status, "Pending", "Approved") || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal), 409, "APPROVAL_STALE", "refresh approval_get and inspect the current proposal")
+		fail(a == nil || !ct.OneOf(status, "Pending", "Approved") || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal), 409, "APPROVAL_STALE", "refresh approval_get and inspect the current proposal")
 		if inp.Mode == "withdraw" {
 			fail(reqRow.Subject != a.Subject, 403, "FORBIDDEN", "only the proposer may withdraw")
 			a.Status = "Withdrawn"
@@ -2409,7 +2338,7 @@ func (e *Engine) reviewProposal(ctx context.Context, reqRow v.Request, s *v.Targ
 			})
 		}
 	}
-	check(e.emit(ctx, reqRow.Target, &s.Feed, v.DeliveryEvent{Type: event, RunID: reqRow.RunID, Version: a.ReleaseVersion, Digest: a.Digest, Status: a.Status, Deadline: &a.Deadline}))
+	ct.Check(e.emit(ctx, reqRow.Target, &s.Feed, v.DeliveryEvent{Type: event, RunID: reqRow.RunID, Version: a.ReleaseVersion, Digest: a.Digest, Status: a.Status, Deadline: &a.Deadline}))
 	r := e.auditRun(reqRow, true)
 	r.Approval = a
 	return r, nil
@@ -2423,7 +2352,7 @@ func verifyVotes(ctx context.Context, auth policy.Access, t v.Target, actor stri
 	}
 }
 func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow v.Request, s *v.TargetState) (a *v.Approval, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	inp, now := reqRow.Command.Input, e.now()
 	fail(!p.Open(now), 409, "WINDOW_CLOSED", "outside the configured UTC change window")
 	retIf(p.Required() == 0, func() {
@@ -2431,7 +2360,7 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	}, func() { checkProofTime(reqRow.ArtifactProof, now) })
 	a = s.Approval
 	failAny(inp.ApprovalDigest == "" || a == nil || a.Status != "Approved", 409, "APPROVAL_REQUIRED", "obtain independent review using approval_request", approvalStatus(a, now) != "Approved" || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Subject != reqRow.Subject || a.Target != reqRow.Target || a.Policy != p || a.Scope != reqRow.Command.Kind || a.PreviewDigest != inp.PreviewDigest || a.ReleaseVersion != inp.ReleaseVersion, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
-	auth := must(policy.Snapshot(ctx, e.Policy))
+	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	g, gerr := auth.Check(ctx, a.Subject, a.Target, v.Action{Type: "propose"})
 	fail(gerr != nil || g.Version != a.PolicyVersion, 409, "APPROVAL_STALE", "proposer authority changed")
 	verifyVotes(ctx, auth, a.Target, a.Subject, p.Required(), a.Votes)
@@ -2443,7 +2372,7 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 }
 func (e *Engine) forwardApproval(ctx context.Context, auth policy.Access, t v.Target, who string, p v.ApprovalPolicy, a *v.Approval) {
 	failAny(!p.Open(e.now()), 409, "WINDOW_CLOSED", "change window closed before dispatch", p.Required() > 0 && (a == nil || a.Status != "Consumed" || a.Policy != p || a.Target != t || v.Digest(a.Proposal) != a.Digest), 409, "APPROVAL_STALE", "missing or changed approval")
-	doIf(p.Required() > 0, func() { verifyVotes(ctx, auth, t, who, p.Required(), a.Votes) })
+	ct.DoIf(p.Required() > 0, func() { verifyVotes(ctx, auth, t, who, p.Required(), a.Votes) })
 }
 func (e *Engine) gateReview(r *v.Run, a *v.Attempt) *v.GateReview {
 	if a == nil || a.State != v.Waiting || a.Type != "decision" || r.Release == nil || r.Release.ApprovalPolicy.Required() == 0 || r.Restore != nil || r.Finished() || r.Control.Mode != v.Managed {
@@ -2455,8 +2384,8 @@ func (e *Engine) gateReview(r *v.Run, a *v.Attempt) *v.GateReview {
 		g.Votes, g.Status = a.Review.Votes, "Rejected"
 		return &g
 	}
-	doIf(a.Review != nil && a.Review.Digest == g.Digest, func() { g.Votes, g.Status = a.Review.Votes, a.Review.Status })
-	g.Status = cmp.Or(firstCode(g.Deadline != nil && !now.Before(*g.Deadline) || len(g.Votes) > 0 && !now.Before(g.Votes[0].At.Add(pick(p.TTLSeconds == 0, 15*time.Minute, seconds(p.TTLSeconds)))), "Expired", r.Release.Incident != nil, "Blocked"), g.Status)
+	ct.DoIf(a.Review != nil && a.Review.Digest == g.Digest, func() { g.Votes, g.Status = a.Review.Votes, a.Review.Status })
+	g.Status = cmp.Or(firstCode(g.Deadline != nil && !now.Before(*g.Deadline) || len(g.Votes) > 0 && !now.Before(g.Votes[0].At.Add(ct.Pick(p.TTLSeconds == 0, 15*time.Minute, seconds(p.TTLSeconds)))), "Expired", r.Release.Incident != nil, "Blocked"), g.Status)
 	return &g
 }
 func (e *Engine) gateReviews(r *v.Run) []v.GateReview {
@@ -2472,7 +2401,7 @@ func (e *Engine) gateReviews(r *v.Run) []v.GateReview {
 	return out
 }
 func (e *Engine) reviewGate(ctx context.Context, r *v.Run, reqRow v.Request) error {
-	return try(func() {
+	return ct.Try(func() {
 		inp, a, now := reqRow.Command.Input, workflow.Latest(r, reqRow.Command.Input.StepID), e.now()
 		fail(!independentOf(r, reqRow.Subject), 403, "SELF_APPROVAL", "the proposer and active controller cannot review this gate")
 		e.checkProtection(r, now)
@@ -2480,7 +2409,7 @@ func (e *Engine) reviewGate(ctx context.Context, r *v.Run, reqRow v.Request) err
 			return cur != nil && cur.Status == "Expired" && (cur.Deadline == nil || at.Before(*cur.Deadline)) && r.Release.Incident == nil && !gateRejected(a)
 		}
 		reset := canReset(g, now)
-		doIf(reset, func() { g.Votes, g.Status = nil, "Pending" })
+		ct.DoIf(reset, func() { g.Votes, g.Status = nil, "Pending" })
 		confAny(r, g == nil || g.Status != "Pending" || g.Iteration != inp.Iteration || g.Digest != inp.ApprovalDigest || gateRejected(a), "APPROVAL_STALE", "review the current waiting gate and approval digest", hasVoted(g.Votes, reqRow.Subject), "ALREADY_REVIEWED", "each reviewer votes once per gate")
 		e.castVote(ctx, r.Target, reqRow, &g.Votes, &g.Status, g.Required, func(time.Time) { e.verifyGateSite(ctx, r) }, func(at time.Time) {
 			e.checkProtection(r, at)
@@ -2493,13 +2422,14 @@ func (e *Engine) reviewGate(ctx context.Context, r *v.Run, reqRow v.Request) err
 func (e *Engine) verifyGateSite(ctx context.Context, r *v.Run) {
 	_, digest, aerr := e.appSpec(ctx, r.Target)
 	conf(aerr != nil || digest != r.Release.ApplicationDigest, r, "APP_STALE", "the application policy or declaration changed")
-	checks(e.Driver.Verify(ctx, r), driverAs[applicationDriver](e.Driver, 503, "EXECUTOR_UNAVAILABLE", "release verification is unavailable").VerifyGate(ctx, r))
+	ct.Check(e.Driver.Verify(ctx, r))
+	ct.Check(driverAs[applicationDriver](e.Driver, 503, "EXECUTOR_UNAVAILABLE", "release verification is unavailable").VerifyGate(ctx, r))
 }
 func (e *Engine) ReleasePlan(ctx context.Context, who string, t v.Target, version string) (p v.Preview, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	p = e.buildReleasePlan(ctx, who, t, version, nil)
-	doIf(p.Allowed && p.Release != nil && p.Release.ArtifactPolicy.Mode == "enforce", func() {
-		if issue := readinessError(must(e.RollbackReadiness(ctx, who, t, version))); issue != nil {
+	ct.DoIf(p.Allowed && p.Release != nil && p.Release.ArtifactPolicy.Mode == "enforce", func() {
+		if issue := readinessError(ct.Must(e.RollbackReadiness(ctx, who, t, version))); issue != nil {
 			p.Add("", "block", "ARTIFACT_UNAVAILABLE", issue.Error())
 			p.PreviewDigest = ""
 		}
@@ -2507,44 +2437,46 @@ func (e *Engine) ReleasePlan(ctx context.Context, who string, t v.Target, versio
 	return p, nil
 }
 func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, version string, reqRow *v.Request) v.Preview {
-	a := must(e.application(ctx, who, t))
+	a := ct.Must(e.application(ctx, who, t))
 	inv(!workflow.Version(version), "a valid releaseVersion is required")
 	app, topology, art := a.spec, workflow.Topology(a.spec), a.artifact(version)
 	failAny(a.state.Mode != "active", 409, "APP_INACTIVE", "application is "+a.state.Mode, a.state.RecoveryRun != "", 409, "RECOVERY_REQUIRED", "finish recovery of "+a.state.RecoveryRun+" before another release", a.state.TopologyDigest != "" && a.state.TopologyDigest != topology, 409, "TOPOLOGY_CHANGED", "service, route or deployment identity changed", art == nil, 404, "VERSION_NOT_FOUND", "version is not in the application catalog")
-	doIf(reqRow != nil, func() { e.checkProof(a, *reqRow) })
+	ct.DoIf(reqRow != nil, func() { e.checkProof(a, *reqRow) })
 	d, artDigest := driverAs[applicationDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor does not support application releases"), vArtifactDigest(*art)
 	failAny(a.state.Stable != nil && a.state.Stable.Version == version, 409, "ALREADY_STABLE", "this version is already stable", a.state.Previous != nil && a.state.Previous.Version == version && a.state.Previous.ArtifactDigest != artDigest, 409, "ARTIFACT_CHANGED", "previous version points to a different artifact")
-	doIf(a.state.Stable != nil && !a.busy(), func() { check(d.CheckStable(ctx, app, *a.state.Stable)) })
-	reuse, slot := must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
-	plan := must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
-	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
-	p := must(e.preview(ctx, who, t, plan, rel, &a))
-	must(a.auth.Check(ctx, who, t, v.Action{Type: "release"}))
-	p.RollbackScope, p.TemplateRisks = v.RollbackScope, must(policy.TemplateRisks(ctx, a.auth, who, t))
+	ct.DoIf(a.state.Stable != nil && !a.busy(), func() { ct.Check(d.CheckStable(ctx, app, *a.state.Stable)) })
+	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
+	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
+	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
+	p := ct.Must(e.preview(ctx, who, t, plan, rel, &a))
+	ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "release"}))
+	p.RollbackScope, p.TemplateRisks = v.RollbackScope, ct.Must(policy.TemplateRisks(ctx, a.auth, who, t))
 	addFindings(&p, len(a.limits) > 0, "", "warning", "EXTERNAL_EFFECTS", "Rollback restores managed Kubernetes resources only. Check prior external receipts and compatibility with the target version.", slices.ContainsFunc(p.TemplateRisks, func(r v.TemplateRisk) bool { return r.Effect.Reversibility == "irreversible" }), "", "warning", "IRREVERSIBLE_TEMPLATE", "Optional irreversible templates are not scheduled by this plan. Executing one separately or during takeover requires an external receipt. Rollback cannot undo it.")
 	checkImpact(&p, app)
-	setIf(&p.PreviewDigest, p.Allowed, v.Digest(p))
+	ct.SetIf(&p.PreviewDigest, p.Allowed, v.Digest(p))
 	return p
 }
 func checkImpact(p *v.Preview, app v.Application) {
 	rel, risk, changed, prev, stepOver := p.Release, p.Release.Risk, map[string]bool{}, 0, false
-	each(pick(rel.Stable == nil, nil, pick(app.Strategy == "blueGreen", []int{100}, app.Percentages)), func(w int) { stepOver, prev = stepOver || w-prev > risk.MaxStepPercent, w })
-	addFindings(p, rel.Candidate.Replicas > risk.MaxReplicas, "candidate", "block", "REPLICA_LIMIT", "candidate exceeds the application replica limit", rel.Stable != nil && math.Abs(float64(rel.Candidate.Replicas-ptrOrZero(rel.Stable).Replicas)) > float64(risk.MaxScaleDelta), "candidate", "block", "SCALE_DELTA", "replica change from stable exceeds maxScaleDelta", stepOver, "", "block", "TRAFFIC_STEP", "a promotion step exceeds maxStepPercent")
+	each(ct.Pick(rel.Stable == nil, nil, ct.Pick(app.Strategy == "blueGreen", []int{100}, app.Percentages)), func(w int) { stepOver, prev = stepOver || w-prev > risk.MaxStepPercent, w })
+	addFindings(p, rel.Candidate.Replicas > risk.MaxReplicas, "candidate", "block", "REPLICA_LIMIT", "candidate exceeds the application replica limit", rel.Stable != nil && math.Abs(float64(rel.Candidate.Replicas-ct.Deref(rel.Stable).Replicas)) > float64(risk.MaxScaleDelta), "candidate", "block", "SCALE_DELTA", "replica change from stable exceeds maxScaleDelta", stepOver, "", "block", "TRAFFIC_STEP", "a promotion step exceeds maxStepPercent")
 	each(p.Impacts, func(im v.Impact) {
-		mut := in(im.Effect, "update", "create")
-		putMap(changed, mut, im.Resource, true)
+		mut := ct.OneOf(im.Effect, "update", "create")
+		ct.PutIf(changed, mut, im.Resource, true)
 		addFindings(p, mut && rel.Stable == nil && im.Effect != "create", im.StepID, "block", "BOOTSTRAP_CONFLICT", "first release cannot overwrite existing resources", mut && im.Recovery == "additionalPermission" && (risk.OnBreach == "rollback" || risk.OnDecisionTimeout == "rollback"), im.StepID, "block", "AUTO_ROLLBACK_DENIED", "automatic rollback requires all restore permissions")
 	})
 	addFindings(p, len(changed) > risk.MaxChangedResources, "", "block", "BLAST_RADIUS", "too many distinct resources would be changed")
 }
-func requiresManagedPlan(a v.Action) bool { return !a.ReadOnly() && !in(a.Type, "job", "rollback") }
+func requiresManagedPlan(a v.Action) bool {
+	return !a.ReadOnly() && !ct.OneOf(a.Type, "job", "rollback")
+}
 func releaseCommand(r *v.Run, inp v.Input) error {
-	return try(func() {
-		confAny(r, inp.Action != nil && requiresManagedPlan(*inp.Action), "MANAGED_APPLICATION", "managed releases preserve the approved plan and every verification gate", inp.Decision == "continue" && (blank(inp.Reason) || len(inp.EvidenceRefs) == 0), "EVIDENCE_REQUIRED", "managed continuation requires an external reason and evidence references", inp.Decision == "takeover", "GATE_REQUIRED", "take over with run_control to keep this gate open for handback", r.Restore != nil && r.Restore.State == v.Running && inp.Control == "cancel", "ROLLBACK_ACTIVE", "pause or take over recovery instead of abandoning the restore cursor", r.Release.Incident != nil && r.Restore == nil && (inp.Decision == "continue" || in(inp.Control, "resume", "handback")), "CIRCUIT_OPEN", "the release was stopped by a risk policy. Restore the previous version")
+	return ct.Try(func() {
+		confAny(r, inp.Action != nil && requiresManagedPlan(*inp.Action), "MANAGED_APPLICATION", "managed releases preserve the approved plan and every verification gate", inp.Decision == "continue" && (blank(inp.Reason) || len(inp.EvidenceRefs) == 0), "EVIDENCE_REQUIRED", "managed continuation requires an external reason and evidence references", inp.Decision == "takeover", "GATE_REQUIRED", "take over with run_control to keep this gate open for handback", r.Restore != nil && r.Restore.State == v.Running && inp.Control == "cancel", "ROLLBACK_ACTIVE", "pause or take over recovery instead of abandoning the restore cursor", r.Release.Incident != nil && r.Restore == nil && (inp.Decision == "continue" || ct.OneOf(inp.Control, "resume", "handback")), "CIRCUIT_OPEN", "the release was stopped by a risk policy. Restore the previous version")
 	})
 }
 func prepareHistoricalRestore(state *v.TargetState, r, source *v.Run) error {
-	return try(func() {
+	return ct.Try(func() {
 		app := state.Application
 		confAny(source, app == nil || source.Release == nil, "MANAGED_APPLICATION", "restore a release of this registered application", app != nil && app.RecoveryRun != "" && app.RecoveryRun != source.ID, "RECOVERY_REQUIRED", "another recovery is pending", app != nil && app.RecoveryRun == "" && (app.Stable == nil || app.Stable.RunID != source.ID || source.Release.PromotedAt == nil), "STALE_RELEASE", "only the current stable release can be reversed", app != nil && app.RecoveryRun == "" && source.Release.Stable == nil, "NO_PREVIOUS_VERSION", "bootstrap has no previous stable version")
 		rel := clone(*source.Release)
@@ -2562,14 +2494,14 @@ func approvedRelease(r *v.Run) bool {
 	})
 }
 func (e *Engine) preview(ctx context.Context, who string, t v.Target, plan v.Plan, rel *v.ReleaseRecord, app *application) (p v.Preview, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	p, auth := v.Preview{Release: rel, Target: t, Plan: plan, Allowed: true, Impacts: []v.Impact{}, Findings: []v.Finding{}}, app.auth
 	issue := func(id string, ierr error) {
 		if f := clientFault(ierr); f != nil {
 			p.Add(id, "block", f.Code, f.Message)
 		}
 	}
-	issue("", errOnly(auth.Check(ctx, who, t, v.Action{Type: "submit"})))
+	issue("", ct.ErrOnly(auth.Check(ctx, who, t, v.Action{Type: "submit"})))
 	for i, s := range plan.Steps {
 		g, gerr := auth.Check(ctx, who, t, s.Action)
 		issue(s.ID, gerr)
@@ -2583,23 +2515,23 @@ func (e *Engine) preview(ctx context.Context, who string, t v.Target, plan v.Pla
 		}
 		_, dig, pin := strings.Cut(s.Action.Image, "@")
 		pinned, needs := pin && policy.PinnedImage(s.Action.Image), workflow.Needs(plan, i)
-		im := v.Impact{StepID: s.ID, Type: s.Action.Type, Effect: pick(in(s.Action.Type, "decision", "wait"), "gate", pick(s.Action.Type == "rollback", "rollback", "read")), Recovery: pick(s.Action.Type == "rollback", "recordedFields", "none"), PolicyVersion: g.Version, Resource: pick(s.Action.Resource().Kind != "", s.Action.Resource().String(), ""), ImageDigest: pick(s.Action.Image != "" && pinned, dig, "")}
+		im := v.Impact{StepID: s.ID, Type: s.Action.Type, Effect: ct.Pick(ct.OneOf(s.Action.Type, "decision", "wait"), "gate", ct.Pick(s.Action.Type == "rollback", "rollback", "read")), Recovery: ct.Pick(s.Action.Type == "rollback", "recordedFields", "none"), PolicyVersion: g.Version, Resource: ct.Pick(s.Action.Resource().Kind != "", s.Action.Resource().String(), ""), ImageDigest: ct.Pick(s.Action.Image != "" && pinned, dig, "")}
 		addFindings(&p, s.Action.Image != "" && !pinned, s.ID, "warning", "MUTABLE_IMAGE", "the registry digest is unknown. Pin the image to reproduce the exact artifact", s.Retries > 0 || i > 0 && (len(needs) != 1 || needs[0] != plan.Steps[i-1].ID), s.ID, "warning", "CONDITIONAL_PROJECTION", "projected in declaration order for one attempt. Decisions, parallel execution and retries can change the outcome")
 		p.Impacts = append(p.Impacts, im)
 	}
 	addFindings(&p, plan.Protect != nil, "", "info", "GRACE_PERIOD_ONLY", "A fixed grace period does not establish that connections are idle.")
-	doIf(p.Allowed, func() { issue("", policy.CheckPlan(ctx, auth, who, t, plan)) })
+	ct.DoIf(p.Allowed, func() { issue("", policy.CheckPlan(ctx, auth, who, t, plan)) })
 	req(!p.Allowed, nil)
 	addFindings(&p, app.busy(), "", "block", "TARGET_BUSY", "an unfinished run owns the target")
-	check(driverAs[interface {
+	ct.Check(driverAs[interface {
 		Preview(context.Context, *v.Preview) error
 	}](e.Driver, 422, "PREVIEW_UNSUPPORTED", "executor cannot project managed resources").Preview(ctx, &p))
 	for i := range p.Impacts {
-		if im := &p.Impacts[i]; in(im.Effect, "update", "create") {
+		if im := &p.Impacts[i]; ct.OneOf(im.Effect, "update", "create") {
 			j := slices.IndexFunc(plan.Steps, func(s v.Step) bool { return s.ID == im.StepID })
 			c := v.Change{Resource: plan.Steps[j].Action.Resource(), Before: im.Before, After: im.After, Created: im.Effect == "create"}
-			denied := errOnly(auth.Check(ctx, who, t, v.Action{Type: "rollback"}))
-			doIf(denied == nil, func() { denied = policy.CheckRestore(ctx, auth, who, t, &c) })
+			denied := ct.ErrOnly(auth.Check(ctx, who, t, v.Action{Type: "rollback"}))
+			ct.DoIf(denied == nil, func() { denied = policy.CheckRestore(ctx, auth, who, t, &c) })
 			if denied != nil {
 				req(clientFault(denied).Status != 403, denied)
 				im.Recovery = "additionalPermission"
@@ -2614,18 +2546,18 @@ func (a *application) canAdopt() bool {
 }
 func checkClaim(row store.Record, t v.Target, b v.Baseline) error {
 	binding, status := v.Binding{}, v.BindingState{}
-	return pick[error](row.Decode(&binding, &status) != nil || binding.Target != t || binding.Resource != b.Resource || status.RetiredUID != "" || status.UID != "" && status.UID != b.UID, v.Err(409, "OWNERSHIP_CONFLICT", "%s has a different owner or identity", b.Resource), nil)
+	return ct.Pick[error](row.Decode(&binding, &status) != nil || binding.Target != t || binding.Resource != b.Resource || status.RetiredUID != "" || status.UID != "" && status.UID != b.UID, v.Err(409, "OWNERSHIP_CONFLICT", "%s has a different owner or identity", b.Resource), nil)
 }
 func (e *Engine) AdoptionPlan(ctx context.Context, who string, t v.Target, version string) (p v.AdoptPlan, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	p, _ = e.buildAdoptionPlan(ctx, who, t, version)
 	return p, nil
 }
 func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, version string) (v.AdoptPlan, application) {
-	a := must(e.application(ctx, who, t))
-	must(a.auth.Check(ctx, who, t, v.Action{Type: "adopt"}))
+	a := ct.Must(e.application(ctx, who, t))
+	ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "adopt"}))
 	failAny(!a.canAdopt(), 409, "ADOPTION_CONFLICT", "adoption requires an idle active application with no release history or recovery lock", version != "" && !workflow.Version(version), 422, "INVALID_PLAN", "invalid releaseVersion")
-	ref := must(driverAs[interface {
+	ref := ct.Must(driverAs[interface {
 		InspectAdoption(context.Context, v.Application, string) (v.VersionRef, error)
 	}](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot inspect existing applications").InspectAdoption(ctx, a.spec, version))
 	req(ref.Adopted == nil || len(ref.Adopted.Resources) < 2, errors.New("missing adoption fingerprints"))
@@ -2635,15 +2567,15 @@ func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, 
 		case "Deployment":
 			action = v.Action{Type: "deploy", Name: b.Resource.Name, Image: ref.Image, Replicas: &ref.Replicas, ConfigMap: ref.ConfigMap, Secret: a.spec.Secret}
 		case "Service", "ConfigMap":
-			action.Type = pick(k == "Service", "service", "config")
+			action.Type = ct.Pick(k == "Service", "service", "config")
 		case "HTTPRoute":
-			action = v.Action{Type: "traffic", Name: b.Resource.Name, Host: a.spec.Route.Host, Traffic: &v.Traffic{StableService: a.spec.Service, CandidateService: a.spec.PreviewService, Gateway: a.spec.Route.Gateway, Percent: valPtr(0)}}
+			action = v.Action{Type: "traffic", Name: b.Resource.Name, Host: a.spec.Route.Host, Traffic: &v.Traffic{StableService: a.spec.Service, CandidateService: a.spec.PreviewService, Gateway: a.spec.Route.Gateway, Percent: new(0)}}
 		default:
-			check(errors.New("unsupported adoption resource"))
+			ct.Check(errors.New("unsupported adoption resource"))
 		}
-		must(a.auth.Check(ctx, who, t, action))
-		if row, found := must2(e.getOpt(ctx, store.Bindings, b.Resource.BindingName(t.Namespace))); found {
-			check(checkClaim(row, t, b))
+		ct.Must(a.auth.Check(ctx, who, t, action))
+		if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, b.Resource.BindingName(t.Namespace))); found {
+			ct.Check(checkClaim(row, t, b))
 			fail(decStat[v.BindingState](row).UID == "", 409, "OWNERSHIP_CONFLICT", "%s has an unconfirmed owner", b.Resource)
 		}
 	}
@@ -2655,13 +2587,13 @@ func (e *Engine) clearAdoption(ctx context.Context, rec store.Record, state *v.T
 	t := decSpec[v.Target](rec)
 	req(state.Pending != nil || state.Run != nil && !state.Run.Finished() || tMeta(t).id != rec.Name, errors.New("inconsistent adoption intent"))
 	each(state.AdoptionClaims, func(resource v.Resource) {
-		if claim, found := must2(e.getOpt(ctx, store.Bindings, resource.BindingName(t.Namespace))); found {
+		if claim, found := ct.Must2(e.getOpt(ctx, store.Bindings, resource.BindingName(t.Namespace))); found {
 			b, g := dec[v.Binding, v.BindingState](claim)
-			doIf(b.Target == t && b.Resource == resource && g.UID == "" && g.RetiredUID == "", func() { noNF(e.DB.Delete(ctx, store.Bindings, claim)) })
+			ct.DoIf(b.Target == t && b.Resource == resource && g.UID == "" && g.RetiredUID == "", func() { noNF(e.DB.Delete(ctx, store.Bindings, claim)) })
 		}
 	})
 	state.AdoptionClaims = nil
-	return must(e.DB.Update(ctx, store.Targets, rec, *state))
+	return ct.Must(e.DB.Update(ctx, store.Targets, rec, *state))
 }
 func protecting(r *v.Run) bool {
 	return r.Release != nil && r.Release.Incident == nil && r.Restore == nil && !r.Finished() && (r.Control.Handoff == nil || r.Control.Handoff.To != "rollback")
@@ -2678,14 +2610,14 @@ func armProtection(r *v.Run, now time.Time) {
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" {
 			if a.Type == "decision" && a.State == v.Waiting && a.Deadline != nil {
-				doIf(rel.Protection == nil || rel.Protection.Phase != "review" || rel.Protection.StepID != a.StepID, func() { arm("review", a.StepID, "reviewRequired", a.StartedAt, *a.Deadline) })
+				ct.DoIf(rel.Protection == nil || rel.Protection.Phase != "review" || rel.Protection.StepID != a.StepID, func() { arm("review", a.StepID, "reviewRequired", a.StartedAt, *a.Deadline) })
 				return
 			}
-			setIf(&routed, routed == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch"), a.StepID)
+			ct.SetIf(&routed, routed == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch"), a.StepID)
 		}
 	}
-	setIf(&rel.Protection, r.Control.Mode == v.Managed || routed == "", nil)
-	doIf(r.Control.Mode != v.Managed && routed != "" && (rel.Protection == nil || rel.Protection.Phase != "hold"), func() { arm("hold", routed, "trafficHeld", now, now.Add(seconds(rel.Risk.DecisionTimeoutSeconds))) })
+	ct.SetIf(&rel.Protection, r.Control.Mode == v.Managed || routed == "", nil)
+	ct.DoIf(r.Control.Mode != v.Managed && routed != "" && (rel.Protection == nil || rel.Protection.Phase != "hold"), func() { arm("hold", routed, "trafficHeld", now, now.Add(seconds(rel.Risk.DecisionTimeoutSeconds))) })
 }
 func protectionDue(r *v.Run, now time.Time) bool {
 	return protecting(r) && r.Release.Protection != nil && !now.Before(r.Release.Protection.Deadline)
@@ -2708,26 +2640,26 @@ func (e *Engine) trip(r *v.Run, now time.Time, step, code, reason string) bool {
 	if !protecting(r) {
 		return false
 	}
-	action := pick(!workflow.HasRestorableWrite(r), "pause", pick(code == "DECISION_TIMEOUT", r.Release.Risk.OnDecisionTimeout, r.Release.Risk.OnBreach))
+	action := ct.Pick(!workflow.HasRestorableWrite(r), "pause", ct.Pick(code == "DECISION_TIMEOUT", r.Release.Risk.OnDecisionTimeout, r.Release.Risk.OnBreach))
 	r.Release.Incident, r.Release.Result, r.State = &v.Incident{Action: action, StepID: step, At: now, Code: code, Reason: reason}, "Blocked", v.Paused
 	r.Event(now, "agentcd", "circuitOpened", "", code+" on "+step)
 	r.History[len(r.History)-1].Reason = reason
-	workflow.Drain(r, pick(action == "rollback", "rollback", v.Suspended), r.Subject, "circuit opened: "+code)
+	workflow.Drain(r, ct.Pick(action == "rollback", "rollback", v.Suspended), r.Subject, "circuit opened: "+code)
 	return true
 }
 func (e *Engine) guardRelease(r *v.Run, now time.Time) bool {
-	a := pick(protecting(r), lastStep(r.Steps, func(a *v.Attempt) bool { return !a.Manual && a.UndoOf == "" }), nil)
+	a := ct.Pick(protecting(r), lastStep(r.Steps, func(a *v.Attempt) bool { return !a.Manual && a.UndoOf == "" }), nil)
 	return a != nil && a.State == v.Failed && a.RetryAt == nil && e.trip(r, now, a.StepID, "STEP_FAILED", a.Code+" "+a.Message)
 }
 func (e *Engine) trafficGate(ctx context.Context, t *executor.Task, g *v.TrafficGate) error {
-	return try(func() {
+	return ct.Try(func() {
 		req(g == nil || t.Action.Traffic == nil || t.Action.Traffic.Percent == nil || *t.Action.Traffic.Percent <= g.AfterPercent || t.Undo != nil, nil)
-		_, state := must2(e.target(ctx, t.Target, false))
+		_, state := ct.Must2(e.target(ctx, t.Target, false))
 		r, approved := state.Run, false
 		req(r == nil || r.Operation(t.Op.ID) == nil, staleWorker)
 		for i := len(r.Steps) - 1; i >= 0; i-- {
 			if a := &r.Steps[i]; a.ID != t.Op.ID && !a.Manual && a.UndoOf == "" && a.State == v.Succeeded {
-				setIf(&approved, a.Type == "decision", continued(a))
+				ct.SetIf(&approved, a.Type == "decision", continued(a))
 				if a.Type == "traffic" && a.Change != nil && a.Change.Resource == t.Action.Resource() {
 					confAny(r, !approved || r.Release == nil, "GATE_REQUIRED", "the preceding HTTPRoute stage needs an external decision", t.Op.Change != nil && (a.Change.UID != t.Op.Change.UID || !v.JSONEqual(a.Change.After, t.Op.Change.Before)), "RESOURCE_DRIFT", "route no longer matches the approved stage")
 					return
@@ -2740,27 +2672,27 @@ func (e *Engine) trafficGate(ctx context.Context, t *executor.Task, g *v.Traffic
 func (e *Engine) recordInspection(ctx context.Context, s *v.TargetState, view v.Inspection) bool {
 	old := s.Inspection
 	same, healthChanged := old != nil && sameObservation(*old, view), old == nil && view.Health != "Healthy" || old != nil && old.Health != view.Health
-	setIf(&view.Since, same && old.PreviewDigest == view.PreviewDigest, ptrOrZero(old).Since)
+	ct.SetIf(&view.Since, same && old.PreviewDigest == view.PreviewDigest, ct.Deref(old).Since)
 	if same && !healthChanged && view.Blocked == old.Blocked && view.PreviewDigest == old.PreviewDigest && view.CheckedAt.Sub(old.CheckedAt) < 5*time.Minute {
 		return false
 	}
-	open := pick(view.Status == "Drifted", v.Digest([]any{view.Generation, view.StableRunID, driftFields(view)}), pick(in(view.Status, "Healthy", "Unhealthy"), "", s.OpenDrift))
-	e.emitIf(open != s.OpenDrift, ctx, view.Target, &s.Feed, v.DeliveryEvent{Type: "application.drift", RunID: view.StableRunID, Version: view.StableVersion, Status: pick(open == "", "Resolved", "Drifted"), Code: view.Blocked, Digest: cmp.Or(open, s.OpenDrift)})
+	open := ct.Pick(view.Status == "Drifted", v.Digest([]any{view.Generation, view.StableRunID, driftFields(view)}), ct.Pick(ct.OneOf(view.Status, "Healthy", "Unhealthy"), "", s.OpenDrift))
+	e.emitIf(open != s.OpenDrift, ctx, view.Target, &s.Feed, v.DeliveryEvent{Type: "application.drift", RunID: view.StableRunID, Version: view.StableVersion, Status: ct.Pick(open == "", "Resolved", "Drifted"), Code: view.Blocked, Digest: cmp.Or(open, s.OpenDrift)})
 	e.emitIf(healthChanged, ctx, view.Target, &s.Feed, v.DeliveryEvent{Type: "application.health_changed", RunID: view.StableRunID, Version: view.StableVersion, Status: view.Health, Code: view.Blocked, Digest: v.Digest(driftFields(view))})
 	s.OpenDrift, s.Inspection = open, &view
 	return true
 }
 func (e *Engine) lockedCAS(ctx context.Context, t v.Target, digest string, fn func(store.Record, *v.TargetState) bool) {
 	defer e.unlockTarget(e.lockTarget(t))
-	check(e.stillLeader(ctx))
-	row, s := must2(e.target(ctx, t, false))
+	ct.Check(e.stillLeader(ctx))
+	row, s := ct.Must2(e.target(ctx, t, false))
 	prior, cur := s.Feed.Sequence, ""
-	_, cur = must2(e.appSpec(ctx, t))
-	doIf(cur == digest && fn(row, &s), func() { must(e.updateTarget(ctx, row, s, prior)) })
+	_, cur = ct.Must2(e.appSpec(ctx, t))
+	ct.DoIf(cur == digest && fn(row, &s), func() { ct.Must(e.updateTarget(ctx, row, s, prior)) })
 }
 func (e *Engine) Patrol(ctx context.Context, t v.Target) (err error) {
-	defer catch(&err)
-	app, digest := must2(e.appSpec(ctx, t))
+	defer ct.Catch(&err)
+	app, digest := ct.Must2(e.appSpec(ctx, t))
 	p, row, s, terr := workflow.EffectivePatrol(app.Patrol), store.Record{}, v.TargetState{}, error(nil)
 	row, s, terr = e.target(ctx, t, false)
 	reqAny(p.Mode == "ignore" || errors.Is(terr, store.NotFound), nil, terr != nil, terr, inspectable(&s) != "", nil)
@@ -2772,12 +2704,12 @@ func (e *Engine) Patrol(ctx context.Context, t v.Target) (err error) {
 	auto := p.Mode == "auto" && s.Inspection != nil && sameObservation(*s.Inspection, view) && s.Inspection.PreviewDigest == view.PreviewDigest && view.Allowed && view.PreviewDigest != "" && s.FailedRepair != view.PreviewDigest && !view.CheckedAt.Before(view.Since.Add(seconds(p.GraceSeconds)))
 	e.lockedCAS(ctx, t, digest, func(latest store.Record, st *v.TargetState) bool {
 		ok := sameRecord(row, latest) && e.recordInspection(ctx, st, view)
-		setIf(&st.FailedRepair, ok && view.Status == "Healthy", "")
+		ct.SetIf(&st.FailedRepair, ok && view.Status == "Healthy", "")
 		return ok
 	})
 	retIf(auto, func() {
 		id := fmt.Sprintf("%s-%srepair-%s", view.CheckedAt.Format(v.TimeLayout), e.tagAt(view.CheckedAt.Truncate(time.Second)), v.Hash(view.PreviewDigest + view.Since.String())[:32])
-		check(errOnly(e.Submit(ctx, repairActor, id, v.Command{Kind: "repair", Input: v.Input{Target: &t, PreviewDigest: view.PreviewDigest, Reason: "Persistent drift from the confirmed stable release"}})))
+		ct.Check(ct.ErrOnly(e.Submit(ctx, repairActor, id, v.Command{Kind: "repair", Input: v.Input{Target: &t, PreviewDigest: view.PreviewDigest, Reason: "Persistent drift from the confirmed stable release"}})))
 	})
 	return readErr
 }
@@ -2785,16 +2717,16 @@ func inspectable(s *v.TargetState) string {
 	return firstCode(s.Pending != nil || len(s.AdoptionClaims) > 0, "COMMAND_PENDING", s.Run != nil && (!s.Run.Finished() || s.Run.Control.Mode == v.Draining || len(s.Run.Blockers()) > 0), "TARGET_BUSY", s.Application == nil || s.Application.Stable == nil, "NO_STABLE_VERSION", s.Application != nil && s.Application.Mode != "active", "APP_INACTIVE", s.Application != nil && s.Application.RecoveryRun != "", "RECOVERY_REQUIRED")
 }
 func driftFields(view v.Inspection) (out []v.Difference) {
-	each(view.Differences, func(d v.Difference) { addIf(&out, !d.HealthOnly, d) })
+	each(view.Differences, func(d v.Difference) { ct.AddIf(&out, !d.HealthOnly, d) })
 	return out
 }
 func sameObservation(a, b v.Inspection) bool {
 	return a.Generation == b.Generation && a.StableRunID == b.StableRunID && a.Mode == b.Mode && a.Status == b.Status && slices.Equal(driftFields(a), driftFields(b))
 }
 func (e *Engine) repairAuthority(ctx context.Context, who string, app v.Application, stable v.VersionRef, diffs []v.Difference) (out string, err error) {
-	defer catch(&err)
-	auth, changed := must(e.readAccess(ctx, who, app.Target)), map[v.Resource]bool{}
-	versions := []string{must(auth.Check(ctx, who, app.Target, v.Action{Type: "repair"})).Version}
+	defer ct.Catch(&err)
+	auth, changed := ct.Must(e.readAccess(ctx, who, app.Target)), map[v.Resource]bool{}
+	versions := []string{ct.Must(auth.Check(ctx, who, app.Target, v.Action{Type: "repair"})).Version}
 	each(diffs, func(d v.Difference) {
 		if !d.HealthOnly {
 			n, aerr := strconv.Atoi(d.Actual)
@@ -2803,22 +2735,22 @@ func (e *Engine) repairAuthority(ctx context.Context, who string, app v.Applicat
 		}
 	})
 	fail(len(changed) == 0 || len(changed) > app.Risk.MaxChangedResources || stable.Replicas > app.Risk.MaxReplicas, 409, "RISK_LIMIT", "repair exceeds current application limits")
-	addV := func(a v.Action) { versions = append(versions, must(auth.Check(ctx, who, app.Target, a)).Version) }
+	addV := func(a v.Action) { versions = append(versions, ct.Must(auth.Check(ctx, who, app.Target, a)).Version) }
 	each(workflow.StableActions(app, stable), func(a v.Action) {
-		doIf(changed[a.Resource()], func() { addV(a) }, func() { delete(changed, a.Resource()) })
+		ct.DoIf(changed[a.Resource()], func() { addV(a) }, func() { delete(changed, a.Resource()) })
 	})
 	fail(len(changed) != 0, 409, "MANUAL_INTERVENTION", "drift outside stable resources")
 	return v.Digest(versions), nil
 }
 func (e *Engine) Inspect(ctx context.Context, who string, t v.Target) (view v.Inspection, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t)
-	app, digest := must2(e.appSpec(ctx, t))
-	view, _ = must2(e.inspect(ctx, who, app, digest, &s))
+	app, digest := ct.Must2(e.appSpec(ctx, t))
+	view, _ = ct.Must2(e.inspect(ctx, who, app, digest, &s))
 	return view, nil
 }
 func (e *Engine) inspect(ctx context.Context, who string, app v.Application, digest string, s *v.TargetState) (view v.Inspection, policyVersion string, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	now, mode := e.now(), workflow.EffectivePatrol(app.Patrol).Mode
 	view = v.Inspection{Target: app.Target, Health: "Unknown", Status: "Skipped", Mode: mode, CheckedAt: now, Since: now, Differences: []v.Difference{}, Blocked: inspectable(s)}
 	req(view.Blocked != "", nil)
@@ -2827,12 +2759,12 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	topDiff := v.Difference{Resource: v.Resource{Kind: "DeliveryApplication", Name: applicationName(app.Target)}, Field: "topology", Expected: s.Application.TopologyDigest, Actual: top}
 	retIf(top != s.Application.TopologyDigest, func() { view.Blocked, view.Status = "TOPOLOGY_CHANGED", "Drifted" }, func() { view.Differences = append(view.Differences, topDiff) })
 	obs, oerr := driverAs[patrolDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot inspect stable resources").ObserveStable(ctx, app, ref)
-	retIf(oerr != nil, func() { view.Blocked, view.Status = "OBSERVATION_UNAVAILABLE", "Unknown" }, func() { check(oerr) })
-	obs.Target, obs.CheckedAt, obs.Since, obs.Mode, obs.Generation, obs.StableImage, obs.StableVersion, obs.StableRunID, obs.Differences = app.Target, now, now, mode, view.Generation, ref.Image, ref.Version, ref.RunID, pick(obs.Differences == nil, []v.Difference{}, obs.Differences)
+	retIf(oerr != nil, func() { view.Blocked, view.Status = "OBSERVATION_UNAVAILABLE", "Unknown" }, func() { ct.Check(oerr) })
+	obs.Target, obs.CheckedAt, obs.Since, obs.Mode, obs.Generation, obs.StableImage, obs.StableVersion, obs.StableRunID, obs.Differences = app.Target, now, now, mode, view.Generation, ref.Image, ref.Version, ref.RunID, ct.Pick(obs.Differences == nil, []v.Difference{}, obs.Differences)
 	view, catalog := obs, map[[2]string]string(nil)
 	match := func(img, cfg string) string {
 		if img == "" || img == ref.Image && cfg == ref.ConfigMap {
-			return pick(img == "", "", ref.Version)
+			return ct.Pick(img == "", "", ref.Version)
 		}
 		if catalog == nil {
 			catalog = map[[2]string]string{}
@@ -2840,7 +2772,7 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 				each(a.spec.Versions, func(x v.Artifact) {
 					k := [2]string{x.Image, x.ConfigMap}
 					_, seen := catalog[k]
-					catalog[k] = pick(seen, "", x.Version)
+					catalog[k] = ct.Pick(seen, "", x.Version)
 				})
 			}
 		}
@@ -2851,17 +2783,17 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	fields, old := driftFields(view), s.Inspection
 	each(workflow.StableActions(app, ref), func(a v.Action) {
 		step := v.RepairStep{Operation: a.Type, Resource: a.Resource()}
-		each(fields, func(d v.Difference) { addIf(&step.Fields, d.Resource == step.Resource && d.Repairable, d.Field) })
-		addIf(&view.RepairSteps, len(step.Fields) > 0 && ref.Adopted == nil, step)
+		each(fields, func(d v.Difference) { ct.AddIf(&step.Fields, d.Resource == step.Resource && d.Repairable, d.Field) })
+		ct.AddIf(&view.RepairSteps, len(step.Fields) > 0 && ref.Adopted == nil, step)
 	})
-	setIf(&view.Since, old != nil && sameObservation(*old, view), ptrOrZero(old).Since)
-	view.Blocked = firstCode(view.Status == "Healthy", "NO_DRIFT", view.Status != "Drifted" || len(fields) == 0, "HEALTH_ONLY", who == repairActor && (app.Approval.Required() > 0 || app.Approval.Mode == "evidence"), "APPROVAL_REQUIRED", who == repairActor && !app.Approval.Open(now), "WINDOW_CLOSED", in(mode, "ignore", "notify"), "POLICY_READ_ONLY", ref.Adopted != nil || slices.ContainsFunc(fields, func(d v.Difference) bool { return !d.Repairable }), "MANUAL_INTERVENTION", who == repairActor && mode == "approval", "CONFIRMATION_REQUIRED")
+	ct.SetIf(&view.Since, old != nil && sameObservation(*old, view), ct.Deref(old).Since)
+	view.Blocked = firstCode(view.Status == "Healthy", "NO_DRIFT", view.Status != "Drifted" || len(fields) == 0, "HEALTH_ONLY", who == repairActor && (app.Approval.Required() > 0 || app.Approval.Mode == "evidence"), "APPROVAL_REQUIRED", who == repairActor && !app.Approval.Open(now), "WINDOW_CLOSED", ct.OneOf(mode, "ignore", "notify"), "POLICY_READ_ONLY", ref.Adopted != nil || slices.ContainsFunc(fields, func(d v.Difference) bool { return !d.Repairable }), "MANUAL_INTERVENTION", who == repairActor && mode == "approval", "CONFIRMATION_REQUIRED")
 	if view.Blocked == "" {
 		policyVersion, err = e.repairAuthority(ctx, who, app, ref, fields)
-		setIf2(&view.Blocked, &err, err != nil, ptrOrZero(clientFault(err)).Code, nil)
+		setIf2(&view.Blocked, &err, err != nil, ct.Deref(clientFault(err)).Code, nil)
 		setIf2(&view.Allowed, &view.PreviewDigest, view.Blocked == "", true, v.Digest([]any{app.Target, digest, s.Application, fields, who, policyVersion}))
 	}
-	setIf(&view.Since, who == repairActor && old != nil && mode == "auto" && old.PreviewDigest != view.PreviewDigest, now)
+	ct.SetIf(&view.Since, who == repairActor && old != nil && mode == "auto" && old.PreviewDigest != view.PreviewDigest, now)
 	return view, policyVersion, nil
 }
 func (e *Engine) scheduleRepair(ctx context.Context, r *v.Run, now time.Time) {
@@ -2874,17 +2806,17 @@ func (e *Engine) scheduleRepair(ctx context.Context, r *v.Run, now time.Time) {
 		op, cancel := context.WithTimeout(ctx, 15*time.Second)
 		app, stable, job, observed := v.Application{}, v.VersionRef{}, r.Repair, (*v.Inspection)(nil)
 		checkFn := func() error {
-			return try(func() {
+			return ct.Try(func() {
 				fail(!e.now().Before(job.Deadline), 409, "REPAIR_TIMEOUT", "stable verification deadline elapsed")
-				check(e.stillLeader(op))
-				_, s := must2(e.target(op, r.Target, false))
+				ct.Check(e.stillLeader(op))
+				_, s := ct.Must2(e.target(op, r.Target, false))
 				spec, digest, aerr := e.appSpec(op, r.Target)
 				checkNF(aerr, 409, "APP_NOT_FOUND", "application declaration removed")
-				failAny(s.Run == nil || s.Run.ID != r.ID || s.Run.Finished() || s.Run.Subject != job.Actor || s.Run.Repair == nil || v.Digest(s.Run.Repair) != v.Digest(job) || s.Application == nil || s.Application.Mode != "active" || s.Application.Stable == nil || s.Application.Generation != job.Preview.Generation || s.Application.Stable.RunID != job.Preview.StableRunID || s.Application.RecoveryRun != "", 409, "PREVIEW_STALE", "the approved stable release changed", digest != job.ApplicationDigest || workflow.Topology(spec) != s.Application.TopologyDigest || !in(spec.Patrol.Mode, "approval", "auto") || job.Actor == repairActor && spec.Patrol.Mode != "auto", 409, "POLICY_CHANGED", "application policy or topology changed")
-				authority := must(e.repairAuthority(op, job.Actor, spec, *s.Application.Stable, job.Preview.Differences))
+				failAny(s.Run == nil || s.Run.ID != r.ID || s.Run.Finished() || s.Run.Subject != job.Actor || s.Run.Repair == nil || v.Digest(s.Run.Repair) != v.Digest(job) || s.Application == nil || s.Application.Mode != "active" || s.Application.Stable == nil || s.Application.Generation != job.Preview.Generation || s.Application.Stable.RunID != job.Preview.StableRunID || s.Application.RecoveryRun != "", 409, "PREVIEW_STALE", "the approved stable release changed", digest != job.ApplicationDigest || workflow.Topology(spec) != s.Application.TopologyDigest || !ct.OneOf(spec.Patrol.Mode, "approval", "auto") || job.Actor == repairActor && spec.Patrol.Mode != "auto", 409, "POLICY_CHANGED", "application policy or topology changed")
+				authority := ct.Must(e.repairAuthority(op, job.Actor, spec, *s.Application.Stable, job.Preview.Differences))
 				fail(authority != job.PolicyVersion || v.Digest([]any{r.Target, digest, s.Application, driftFields(job.Preview), job.Actor, authority}) != job.Preview.PreviewDigest, 409, "PREVIEW_STALE", "approved repair scope or authority changed")
 				if spec.Approval.Required() > 0 {
-					e.forwardApproval(op, must(policy.Snapshot(op, e.Policy)), r.Target, job.Actor, spec.Approval, r.Approval)
+					e.forwardApproval(op, ct.Must(policy.Snapshot(op, e.Policy)), r.Target, job.Actor, spec.Approval, r.Approval)
 				}
 				now := e.now()
 				failAny(!now.Before(job.Deadline), 409, "REPAIR_TIMEOUT", "stable verification deadline elapsed", !spec.Approval.Open(now), 409, "WINDOW_CLOSED", "change window closed before repair")
@@ -2893,17 +2825,17 @@ func (e *Engine) scheduleRepair(ctx context.Context, r *v.Run, now time.Time) {
 		}
 		err := checkFn()
 		if err == nil {
-			err = try(func() {
-				observed = must(driverAs[patrolDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot repair applications").RepairStable(op, app, stable, job.Preview, r.ID, checkFn))
+			err = ct.Try(func() {
+				observed = ct.Must(driverAs[patrolDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot repair applications").RepairStable(op, app, stable, job.Preview, r.ID, checkFn))
 			})
 		}
 		cancel()
-		code := pick(errClient(err) != nil, ptrOrZero(errClient(err)).Code, pick(observed == nil && !e.now().Before(job.Deadline), "REPAIR_TIMEOUT", ""))
+		code := ct.Pick(errClient(err) != nil, ct.Deref(errClient(err)).Code, ct.Pick(observed == nil && !e.now().Before(job.Deadline), "REPAIR_TIMEOUT", ""))
 		done := ctx.Err() == nil && (observed != nil || code != "")
-		doIf(done, func() {
+		ct.DoIf(done, func() {
 			logErr(ctx, e.lockedRun(ctx, r.Target, r.ID, func(row store.Record, state *v.TargetState, cur *v.Run) {
 				req(cur == nil || cur.Finished() || cur.Repair == nil, nil)
-				doIf(state.Pending != nil, func() { row = must(e.project(ctx, row, state)) })
+				ct.DoIf(state.Pending != nil, func() { row = ct.Must(e.project(ctx, row, state)) })
 				now, result := e.now(), v.Completed
 				if code != "" {
 					result, cur.Repair.Error, state.FailedRepair = v.Failed, code, cur.Repair.Preview.PreviewDigest
@@ -2921,21 +2853,21 @@ func (e *Engine) scheduleRepair(ctx context.Context, r *v.Run, now time.Time) {
 				e.retire(cur, row.Name)
 			}), "repair checkpoint deferred", "run", r.ID)
 		})
-		return done, pick(ctx.Err() == nil, e.now().Add(time.Second), time.Time{})
+		return done, ct.Pick(ctx.Err() == nil, e.now().Add(time.Second), time.Time{})
 	})
 }
 func (e *Engine) RollbackReadiness(ctx context.Context, who string, t v.Target, version string) (out v.Readiness, err error) {
-	defer catch(&err)
-	a := must(e.application(ctx, who, t))
+	defer ct.Catch(&err)
+	a := ct.Must(e.application(ctx, who, t))
 	inv(version != "" && !workflow.Version(version), "invalid releaseVersion")
 	return e.checkArtifacts(ctx, a, version)
 }
 func (a application) artifact(version string) *v.Artifact {
 	i := slices.IndexFunc(a.spec.Versions, func(x v.Artifact) bool { return x.Version == version })
-	return pick(i >= 0, func() *v.Artifact { return &a.spec.Versions[i] }, func() *v.Artifact { return nil })()
+	return ct.Pick(i >= 0, func() *v.Artifact { return &a.spec.Versions[i] }, func() *v.Artifact { return nil })()
 }
 func (e *Engine) checkArtifacts(ctx context.Context, a application, version string) (report v.Readiness, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	t, inspected := a.spec.Target, map[string]string{}
@@ -2943,20 +2875,20 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 	checkArt := func(role string, ref v.VersionRef, art *v.Artifact) bool {
 		x, code, ok := v.ArtifactCheck{Role: role, Version: ref.Version, Image: ref.Image, SourceRunID: ref.RunID, ConfigMap: ref.ConfigMap, ConfigStatus: "NotRequired"}, "", false
 		code, ok = inspected[ref.Image]
-		doIf(!ok, func() { code = e.Registry.CheckImage(ctx, t, ref.Image) }, func() { inspected[ref.Image] = code })
+		ct.DoIf(!ok, func() { code = e.Registry.CheckImage(ctx, t, ref.Image) }, func() { inspected[ref.Image] = code })
 		x.ImageStatus = cmp.Or(code, "Available")
 		if ref.ConfigMap != "" {
 			x.ConfigStatus = "CONFIG_UNVERIFIED"
 			if d, ok := e.Driver.(applicationDriver); ok && art != nil {
 				reuse, rerr := d.ReuseConfig(ctx, t, *art)
-				x.ConfigStatus = pick(rerr != nil, "CONFIG_CONFLICT", pick(reuse, "Available", "CreateFromPlan"))
+				x.ConfigStatus = ct.Pick(rerr != nil, "CONFIG_CONFLICT", ct.Pick(reuse, "Available", "CreateFromPlan"))
 			} else if vfy, ok := e.Driver.(interface {
 				VerifyConfig(context.Context, v.Target, v.VersionRef) string
 			}); ok && art == nil {
 				x.ConfigStatus = vfy.VerifyConfig(ctx, t, ref)
 			}
 		}
-		x.Ready = code == "" && in(x.ConfigStatus, "NotRequired", "Available", "CreateFromPlan")
+		x.Ready = code == "" && ct.OneOf(x.ConfigStatus, "NotRequired", "Available", "CreateFromPlan")
 		report.Ready, report.Checks = report.Ready && x.Ready, append(report.Checks, x)
 		return x.Ready
 	}
@@ -2981,42 +2913,42 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 			report.RollbackReady = report.RollbackReason == ""
 		}
 	}
-	setIf2(&report.RollbackReady, &report.RollbackReason, a.state.RecoveryRun != "" || a.busy(), false, pick(a.state.RecoveryRun != "", "RECOVERY_REQUIRED", "TARGET_BUSY"))
+	setIf2(&report.RollbackReady, &report.RollbackReason, a.state.RecoveryRun != "" || a.busy(), false, ct.Pick(a.state.RecoveryRun != "", "RECOVERY_REQUIRED", "TARGET_BUSY"))
 	return report, nil
 }
 func readinessError(report v.Readiness) error {
 	for _, x := range report.Checks {
 		if x.ImageStatus != "Available" || !x.Ready {
-			return v.Err(409, pick(x.ImageStatus != "Available", x.ImageStatus, x.ConfigStatus), "%s %s for %s is not verified", x.Role, pick(x.ImageStatus != "Available", "image", "config"), x.Version)
+			return v.Err(409, ct.Pick(x.ImageStatus != "Available", x.ImageStatus, x.ConfigStatus), "%s %s for %s is not verified", x.Role, ct.Pick(x.ImageStatus != "Available", "image", "config"), x.Version)
 		}
 	}
-	return pick[error](!report.Ready, v.Err(409, "ROLLBACK_NOT_READY", "verify the rollback chain: %s", report.RollbackReason), nil)
+	return ct.Pick[error](!report.Ready, v.Err(409, "ROLLBACK_NOT_READY", "verify the rollback chain: %s", report.RollbackReason), nil)
 }
 func checkProofTime(p *v.ArtifactProof, now time.Time) {
 	fail(p != nil && (p.CheckedAt.After(now) || now.Sub(p.CheckedAt) > 30*time.Second), 409, "ARTIFACT_CHECK_STALE", "request a fresh preview and verify availability again")
 }
 func (e *Engine) checkProof(a application, reqRow v.Request) {
-	doIf(a.spec.ArtifactPolicy.Mode == "enforce", func() {
+	ct.DoIf(a.spec.ArtifactPolicy.Mode == "enforce", func() {
 		p := reqRow.ArtifactProof
 		fail(p == nil || p.Key != v.Digest([]any{a.appDigest(), a.artifact(reqRow.Command.Input.ReleaseVersion)}), 409, "ARTIFACT_CHECK_STALE", "request a fresh preview and verify availability again")
 		checkProofTime(p, e.now())
 	})
 }
 func (e *Engine) monitorReadiness(ctx context.Context, t v.Target) error {
-	return try(func() {
-		ent := must(e.appSpecEnt(ctx, t))
+	return ct.Try(func() {
+		ent := ct.Must(e.appSpecEnt(ctx, t))
 		req(ent.spec.ArtifactPolicy.Mode == "", nil)
 		a := application{spec: ent.spec, digest: ent.digest, ent: ent}
 		e.loadAppState(ctx, &a, store.TargetIndex{})
 		req(a.state.Stable == nil || a.state.Mode != "active" || a.busy(), nil)
-		report := must(e.checkArtifacts(ctx, a, ""))
+		report := ct.Must(e.checkArtifacts(ctx, a, ""))
 		e.lockedCAS(ctx, t, a.digest, func(_ store.Record, s *v.TargetState) bool {
 			if s.Application == nil || v.Digest(*s.Application) != v.Digest(a.state) || !slices.Equal(s.RollbackLimits, a.limits) || s.Run != nil && !s.Run.Finished() {
 				return false
 			}
 			old := s.Readiness
 			s.Readiness = &report
-			e.emitIf(old == nil || old.Generation != report.Generation || old.RollbackReason != report.RollbackReason || old.Ready != report.Ready || v.Digest(old.Checks) != v.Digest(report.Checks), ctx, t, &s.Feed, v.DeliveryEvent{Type: "application.rollback_changed", RunID: a.state.Stable.RunID, Version: a.state.Stable.Version, Status: pick(report.RollbackReady && report.Ready, "Ready", pick(report.Ready, "NoPreviousVersion", "Unavailable")), Code: report.RollbackReason})
+			e.emitIf(old == nil || old.Generation != report.Generation || old.RollbackReason != report.RollbackReason || old.Ready != report.Ready || v.Digest(old.Checks) != v.Digest(report.Checks), ctx, t, &s.Feed, v.DeliveryEvent{Type: "application.rollback_changed", RunID: a.state.Stable.RunID, Version: a.state.Stable.Version, Status: ct.Pick(report.RollbackReady && report.Ready, "Ready", ct.Pick(report.Ready, "NoPreviousVersion", "Unavailable")), Code: report.RollbackReason})
 			return true
 		})
 	})
@@ -3034,27 +2966,27 @@ func metaRec(r store.Record) store.Record {
 	return r
 }
 func (e *Engine) seal(ctx context.Context, name string, p v.Archive) store.Record {
-	rec := must(store.Ensure(ctx, e.DB, store.Archives, cmp.Or(name, pageName(p)), p))
-	need(v.Digest(decSpecOK[v.Archive](rec, errArchiveVerify)) == v.Digest(p), errArchiveVerify)
+	rec := ct.Must(store.Ensure(ctx, e.DB, store.Archives, cmp.Or(name, pageName(p)), p))
+	ct.Ensure(v.Digest(decSpecOK[v.Archive](rec, errArchiveVerify)) == v.Digest(p), errArchiveVerify)
 	return rec
 }
 func (e *Engine) page(ctx context.Context, t v.Target, kind, name string) (p v.Archive, err error) {
-	defer catch(&err)
-	p = decSpecOK[v.Archive](must(e.DB.Get(ctx, store.Archives, name)), errArchivePage)
-	need(pageName(p) == name && p.Kind == kind && p.Target == t, errArchivePage)
+	defer ct.Catch(&err)
+	p = decSpecOK[v.Archive](ct.Must(e.DB.Get(ctx, store.Archives, name)), errArchivePage)
+	ct.Ensure(pageName(p) == name && p.Kind == kind && p.Target == t, errArchivePage)
 	return p, nil
 }
 func (e *Engine) emitIf(ok bool, ctx context.Context, t v.Target, l *v.EventLog, ev v.DeliveryEvent) {
-	doIf(ok, func() { check(e.emit(ctx, t, l, ev)) })
+	ct.DoIf(ok, func() { ct.Check(e.emit(ctx, t, l, ev)) })
 }
 func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.DeliveryEvent) (err error) {
-	defer catch(&err)
-	ev.Sequence, ev.At = log.Sequence+1, pick(ev.At.IsZero(), e.now(), ev.At)
+	defer ct.Catch(&err)
+	ev.Sequence, ev.At = log.Sequence+1, ct.Pick(ev.At.IsZero(), e.now(), ev.At)
 	ev.ID = fmt.Sprintf("%d.%s", ev.Sequence, v.Digest([]any{e.Cluster, t, ev})[:32])
-	doIf(e.EventHook != nil && e.EventHook.Matches(t, ev.Type), func() { ev.Hook = e.EventHook.Route() })
+	ct.DoIf(e.EventHook != nil && e.EventHook.Matches(t, ev.Type), func() { ev.Hook = e.EventHook.Route() })
 	for lane := range laneCount {
 		q := lane.state(log)
-		ifElse(ev.Hook != "" && eventLane(ev) == lane, func() { q.Oldest, q.Pending = pick(q.Pending == 0, ev.At, q.Oldest), q.Pending+1 }, func() { setIf(&q.Delivery.Ack, q.Delivery.Ack == log.Sequence, ev.Sequence) })
+		ifElse(ev.Hook != "" && eventLane(ev) == lane, func() { q.Oldest, q.Pending = ct.Pick(q.Pending == 0, ev.At, q.Oldest), q.Pending+1 }, func() { ct.SetIf(&q.Delivery.Ack, q.Delivery.Ack == log.Sequence, ev.Sequence) })
 	}
 	log.Sequence, log.Tail = ev.Sequence, append(log.Tail, ev)
 	if len(log.Tail) == pageEntries {
@@ -3069,37 +3001,37 @@ func trimEvents(log *v.EventLog) {
 	}
 }
 func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.TargetState) (err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	r := state.Run
 	req(r == nil, nil)
-	setIf(&before, before != nil && before.ID != r.ID, nil)
+	ct.SetIf(&before, before != nil && before.ID != r.ID, nil)
 	push := func(kv ...any) {
 		for i := 0; i < len(kv); i += 2 {
 			if kv[i].(bool) {
 				x := kv[i+1].(v.DeliveryEvent)
 				x.RunID, x.ExternalTaskID = r.ID, r.ExternalTaskID
-				setIf(&x.Version, r.Release != nil && x.Version == "", ptrOrZero(r.Release).Candidate.Version)
-				check(e.emit(ctx, r.Target, &state.Feed, x))
+				ct.SetIf(&x.Version, r.Release != nil && x.Version == "", ct.Deref(r.Release).Candidate.Version)
+				ct.Check(e.emit(ctx, r.Target, &state.Feed, x))
 			}
 		}
 	}
 	a, rel := r.Control.Assignment, r.Release
-	push(a != nil && (before == nil || !ptrEq(before.Control.Assignment, a)), v.DeliveryEvent{Type: "run.assignment_changed", Status: ptrOrZero(a).Status, Deadline: valPtr(ptrOrZero(a).Until)}, slices.ContainsFunc(r.History, func(rec v.Record) bool { return rec.Sequence == r.Sequence && rec.Event == "leaseExpired" }), v.DeliveryEvent{Type: "run.lease_expired", Status: r.Control.Mode, Code: "LEASE_EXPIRED"}, !r.Finished() && r.Control.Mode == v.Suspended && (before == nil || before.Control.Mode != v.Suspended || before.Control.Epoch != r.Control.Epoch), v.DeliveryEvent{Type: "run.intervention_required", Status: r.State, Code: "SUSPENDED"})
+	push(a != nil && (before == nil || !ptrEq(before.Control.Assignment, a)), v.DeliveryEvent{Type: "run.assignment_changed", Status: ct.Deref(a).Status, Deadline: new(ct.Deref(a).Until)}, slices.ContainsFunc(r.History, func(rec v.Record) bool { return rec.Sequence == r.Sequence && rec.Event == "leaseExpired" }), v.DeliveryEvent{Type: "run.lease_expired", Status: r.Control.Mode, Code: "LEASE_EXPIRED"}, !r.Finished() && r.Control.Mode == v.Suspended && (before == nil || before.Control.Mode != v.Suspended || before.Control.Epoch != r.Control.Epoch), v.DeliveryEvent{Type: "run.intervention_required", Status: r.State, Code: "SUSPENDED"})
 	eachPtr(r.Steps, func(a *v.Attempt) {
 		if out, wait := a.State == v.Unknown || a.Manual && operationTerminal(a.State), a.Type == "decision" && a.State == v.Waiting; out || wait || a.Review != nil {
 			var prev *v.Attempt
-			doIf(before != nil, func() { prev = before.Find(a.ID) })
+			ct.DoIf(before != nil, func() { prev = before.Find(a.ID) })
 			chg := out && (prev == nil || prev.State != a.State)
-			push(a.Review != nil && (prev == nil || prev.Review == nil || v.Digest(prev.Review) != v.Digest(a.Review)), v.DeliveryEvent{Type: "run.reviewed", StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: ptrOrZero(a.Review).Status, Digest: ptrOrZero(a.Review).Digest}, chg && a.State == v.Unknown && a.UndoOf != "", v.DeliveryEvent{Type: "recovery.failed", Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, chg, v.DeliveryEvent{Type: pick(a.State == v.Unknown, "operation.resolution_required", "operation.completed"), Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, wait && (prev == nil || prev.State != v.Waiting), v.DeliveryEvent{Type: pick(rel == nil, "operation.waiting_decision", "release.waiting_decision"), StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: r.State})
+			push(a.Review != nil && (prev == nil || prev.Review == nil || v.Digest(prev.Review) != v.Digest(a.Review)), v.DeliveryEvent{Type: "run.reviewed", StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: ct.Deref(a.Review).Status, Digest: ct.Deref(a.Review).Digest}, chg && a.State == v.Unknown && a.UndoOf != "", v.DeliveryEvent{Type: "recovery.failed", Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, chg, v.DeliveryEvent{Type: ct.Pick(a.State == v.Unknown, "operation.resolution_required", "operation.completed"), Status: a.State, OperationID: a.ID, Code: a.Code, StepID: a.StepID, Iteration: a.Iteration}, wait && (prev == nil || prev.State != v.Waiting), v.DeliveryEvent{Type: ct.Pick(rel == nil, "operation.waiting_decision", "release.waiting_decision"), StepID: a.StepID, Iteration: a.Iteration, Deadline: a.Deadline, Status: r.State})
 		}
 	})
-	inc, fin, rbFail := ptrOrZero(rel).Incident, r.Finished() && (before == nil || !before.Finished()), r.Restore != nil && r.Restore.State == v.Failed
-	finRel, res, finOp, la := fin && r.Repair == nil && rel != nil, ptrOrZero(rel).Result, fin && r.Repair == nil && rel == nil && (r.Revision > 0 || r.Restore != nil), ptrOrZero(workflow.Latest(r, "operation"))
-	push(rel != nil && inc != nil && rel.Candidate.RunID == r.ID && (before == nil || before.Release == nil || before.Release.Incident == nil), v.DeliveryEvent{Type: "release.circuit_opened", At: ptrOrZero(inc).At, StepID: ptrOrZero(inc).StepID, Status: ptrOrZero(inc).Action, Code: ptrOrZero(inc).Code}, fin && r.Repair != nil, v.DeliveryEvent{Type: pick(r.State == v.Completed, "application.repaired", "recovery.failed"), Status: r.State, Code: ptrOrZero(r.Repair).Error, Version: ptrOrZero(r.Repair).Preview.StableVersion}, finRel, v.DeliveryEvent{Type: "release.completed", Status: res, Code: r.State}, finRel && res == "RecoveryRequired", v.DeliveryEvent{Type: "release.recovery_required", Status: res, Code: r.State}, finRel && (res == "RecoveryRequired" || rbFail), v.DeliveryEvent{Type: "recovery.failed", Status: res, Code: r.State}, finOp, v.DeliveryEvent{Type: "operation.completed", Status: r.State, OperationID: la.ID, StepID: la.StepID, Code: la.Code}, finOp && rbFail, v.DeliveryEvent{Type: "recovery.failed", Status: r.State})
+	inc, fin, rbFail := ct.Deref(rel).Incident, r.Finished() && (before == nil || !before.Finished()), r.Restore != nil && r.Restore.State == v.Failed
+	finRel, res, finOp, la := fin && r.Repair == nil && rel != nil, ct.Deref(rel).Result, fin && r.Repair == nil && rel == nil && (r.Revision > 0 || r.Restore != nil), ct.Deref(workflow.Latest(r, "operation"))
+	push(rel != nil && inc != nil && rel.Candidate.RunID == r.ID && (before == nil || before.Release == nil || before.Release.Incident == nil), v.DeliveryEvent{Type: "release.circuit_opened", At: ct.Deref(inc).At, StepID: ct.Deref(inc).StepID, Status: ct.Deref(inc).Action, Code: ct.Deref(inc).Code}, fin && r.Repair != nil, v.DeliveryEvent{Type: ct.Pick(r.State == v.Completed, "application.repaired", "recovery.failed"), Status: r.State, Code: ct.Deref(r.Repair).Error, Version: ct.Deref(r.Repair).Preview.StableVersion}, finRel, v.DeliveryEvent{Type: "release.completed", Status: res, Code: r.State}, finRel && res == "RecoveryRequired", v.DeliveryEvent{Type: "release.recovery_required", Status: res, Code: r.State}, finRel && (res == "RecoveryRequired" || rbFail), v.DeliveryEvent{Type: "recovery.failed", Status: res, Code: r.State}, finOp, v.DeliveryEvent{Type: "operation.completed", Status: r.State, OperationID: la.ID, StepID: la.StepID, Code: la.Code}, finOp && rbFail, v.DeliveryEvent{Type: "recovery.failed", Status: r.State})
 	return nil
 }
 func (e *Engine) visitEvents(ctx context.Context, t v.Target, log *v.EventLog, after int64, fn func(v.DeliveryEvent) bool) error {
-	return try(func() {
+	return ct.Try(func() {
 		failAny(after < log.Floor, 410, "EVENT_CURSOR_EXPIRED", "events before this retention boundary are gone. Use agent_inbox with the same subscription to reconcile the gap", after > log.Sequence || log.Floor+int64(len(log.Pages)*pageEntries+len(log.Tail)) != log.Sequence, 409, "EVENT_LOG_INCOMPLETE", "event log sequence mismatch")
 		for after < log.Sequence {
 			n, items := int(after-log.Floor), log.Tail
@@ -3117,14 +3049,14 @@ func (e *Engine) visitEvents(ctx context.Context, t v.Target, log *v.EventLog, a
 	})
 }
 func (e *Engine) eventCursor(ctx context.Context, t v.Target, log *v.EventLog, cur string) (pos int64, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	part, _, ok := strings.Cut(cur, ".")
 	n, perr := strconv.ParseInt(part, 10, 64)
 	fail(!ok || perr != nil || n < 1 || n > log.Sequence, 400, "INVALID_CURSOR", "expected an event ID from the same target")
 	ret(n == log.Floor && log.FloorID == cur, &pos, n)
 	fail(n <= log.Floor, 410, "EVENT_CURSOR_EXPIRED", "refresh the application state and replay from start")
 	valid := false
-	check(e.visitEvents(ctx, t, log, n-1, func(x v.DeliveryEvent) bool {
+	ct.Check(e.visitEvents(ctx, t, log, n-1, func(x v.DeliveryEvent) bool {
 		valid = x.ID == cur
 		return false
 	}))
@@ -3137,13 +3069,13 @@ func subIdx(l *v.EventLog, w, n string) int {
 func getSub(log *v.EventLog, who, name string) (v.Subscription, bool) {
 	name = cmp.Or(name, inboxName)
 	i := subIdx(log, who, name)
-	return pick(i >= 0, func() v.Subscription { return log.Subscriptions[i] }, func() v.Subscription { return v.Subscription{Subject: who, Name: name} })(), i >= 0 || name == inboxName
+	return ct.Pick(i >= 0, func() v.Subscription { return log.Subscriptions[i] }, func() v.Subscription { return v.Subscription{Subject: who, Name: name} })(), i >= 0 || name == inboxName
 }
 func eventLane(x v.DeliveryEvent) deliveryLane {
-	return pick(in(x.Type, "release.circuit_opened", "recovery.failed", "release.recovery_required"), incidentLane, standardLane)
+	return ct.Pick(ct.OneOf(x.Type, "release.circuit_opened", "recovery.failed", "release.recovery_required"), incidentLane, standardLane)
 }
 func (l deliveryLane) state(log *v.EventLog) *v.WebhookState {
-	return pick(l == incidentLane, &log.Incidents, &log.Webhook)
+	return ct.Pick(l == incidentLane, &log.Incidents, &log.Webhook)
 }
 func (l deliveryLane) due(log *v.EventLog) bool {
 	q := l.state(log)
@@ -3151,19 +3083,19 @@ func (l deliveryLane) due(log *v.EventLog) bool {
 }
 func (e *Engine) queueDeliveries(t v.Target, log *v.EventLog) {
 	for lane, q := range e.eventQueues {
-		doIf(q != nil && deliveryLane(lane).due(log), func() { q.Add(t) })
+		ct.DoIf(q != nil && deliveryLane(lane).due(log), func() { q.Add(t) })
 	}
 }
 func (e *Engine) updateTarget(ctx context.Context, rec store.Record, s v.TargetState, prior int64) (updated store.Record, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	t := decSpecOK[v.Target](rec, errTargetMismatch)
-	need(tMeta(t).id == rec.Name, errTargetMismatch)
+	ct.Ensure(tMeta(t).id == rec.Name, errTargetMismatch)
 	fail(v.Size(s) > maxState, 422, "STATE_LIMIT", "target state exceeds capacity")
 	updated, err = e.DB.Update(ctx, store.Targets, rec, s)
 	call2(err == nil, e.trackDelivery, rec.Name, &s.Feed)
 	call2(s.Feed.Sequence > prior || s.Pending != nil, e.queueDeliveries, t, &s.Feed)
 	call2(s.Feed.Sequence > prior && err == nil, e.Telemetry.Published, ctx, s.Feed.Sequence-prior)
-	doIf(s.Feed.Sequence > prior, func() { e.broadcast(rec.Name) }, func() { e.broadcast(inboxWatch) })
+	ct.DoIf(s.Feed.Sequence > prior, func() { e.broadcast(rec.Name) }, func() { e.broadcast(inboxWatch) })
 	return updated, err
 }
 func (e *Engine) trackDelivery(name string, log *v.EventLog) {
@@ -3171,7 +3103,7 @@ func (e *Engine) trackDelivery(name string, log *v.EventLog) {
 	e.Telemetry.EventBacklog(name+"/incident", log.Incidents.Pending, log.Incidents.DeadCount, log.Incidents.Oldest)
 }
 func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane) (delay time.Duration, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s, terr := e.target(ctx, t, false)
 	ret(!noNF(terr), &delay, -1)
 	log, q := &s.Feed, lane.state(&s.Feed)
@@ -3180,17 +3112,17 @@ func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane
 	replay, item, dead, to, failure := q.Replay != nil && !q.Replay.Done && (!q.PreferLive || current.Ack >= log.Sequence || wait > 0), v.DeliveryEvent{}, v.DeadLetter{}, "", ""
 	if replay {
 		r := q.Replay
-		check(e.visitDead(ctx, t, q, r.After, func(x v.DeadLetter) bool {
-			doIf(x.Event.Sequence <= r.Through && x.Event.Hook == r.From && (r.EventID == "" || r.EventID == x.Event.ID), func() { dead, item, to = x, x.Event, r.To })
+		ct.Check(e.visitDead(ctx, t, q, r.After, func(x v.DeadLetter) bool {
+			ct.DoIf(x.Event.Sequence <= r.Through && x.Event.Hook == r.From && (r.EventID == "" || r.EventID == x.Event.ID), func() { dead, item, to = x, x.Event, r.To })
 			return dead.Event.ID == "" && x.Event.Sequence <= r.Through
 		}))
 	} else {
 		ret(wait > 0, &delay, wait)
 		item = e.nextHook(ctx, t, log, current.Ack, lane)
-		to = pick(q.Transfer != nil && q.Transfer.From == item.Hook && item.Sequence <= q.Transfer.Through, ptrOrZero(q.Transfer).To, item.Hook)
+		to = ct.Pick(q.Transfer != nil && q.Transfer.From == item.Hook && item.Sequence <= q.Transfer.Through, ct.Deref(q.Transfer).To, item.Hook)
 	}
-	doIf(item.ID != "", func() {
-		check(e.stillLeader(ctx))
+	ct.DoIf(item.ID != "", func() {
+		ct.Check(e.stillLeader(ctx))
 		tracing, finished := e.Telemetry.Delivery(ctx, "event_webhook", item.RunID)
 		failure = "RouteUnavailable"
 		if e.EventHook != nil && e.EventHook.Route() == to && e.EventHook.Matches(t, item.Type) {
@@ -3200,11 +3132,11 @@ func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane
 		}
 		finished(failure == "")
 		call2(failure == "", e.Telemetry.EventLag, ctx, e.now().Sub(item.At))
-		check(ctx.Err())
+		ct.Check(ctx.Err())
 	})
 	defer e.unlockTarget(e.lockTarget(t))
-	check(e.stillLeader(ctx))
-	row, state := must2(e.target(ctx, t, false))
+	ct.Check(e.stillLeader(ctx))
+	row, state := ct.Must2(e.target(ctx, t, false))
 	f, w, now := &state.Feed, lane.state(&state.Feed), e.now()
 	req(!replay && w.Delivery != current || f.Sequence < log.Sequence || !ptrEq(q.Transfer, w.Transfer) || !ptrEq(q.Replay, w.Replay), nil)
 	switch {
@@ -3217,17 +3149,17 @@ func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane
 			i, _ := slices.BinarySearchFunc(w.Pages, dead.Event.Sequence, func(p v.DeadPage, n int64) int { return cmp.Compare(p.End, n) })
 			items := e.deadPage(ctx, t, w, i)
 			j := slices.IndexFunc(items, func(d v.DeadLetter) bool { return d.Event.ID == dead.Event.ID })
-			need(j >= 0, errors.New("redrive lost its original event"))
+			ct.Ensure(j >= 0, errors.New("redrive lost its original event"))
 			ifElse(failure == "", func() { w.DeadCount, items = w.DeadCount-1, slices.Delete(items, j, j+1) }, func() { items[j].Attempts, items[j].Error, items[j].FailedAt = items[j].Attempts+1, failure, now })
 			ifElse(i == len(w.Pages), func() { w.Tail = items }, func() {
 				ifElse(len(items) == 0, func() { w.Pages = slices.Delete(w.Pages, i, i+1) }, func() {
 					w.Pages[i] = v.DeadPage{Name: e.seal(ctx, "", v.Archive{Kind: "dead", Target: t, Dead: items}).Name, End: items[len(items)-1].Event.Sequence}
 				})
 			})
-			r.After, r.LastError, r.Delivered, r.Failed, r.Done = dead.Event.Sequence, cmp.Or(failure, r.LastError), r.Delivered+pick(failure == "", 1, 0), r.Failed+pick(failure != "", 1, 0), r.EventID != "" || dead.Event.Sequence >= r.Through || w.DeadCount == 0
+			r.After, r.LastError, r.Delivered, r.Failed, r.Done = dead.Event.Sequence, cmp.Or(failure, r.LastError), r.Delivered+ct.Pick(failure == "", 1, 0), r.Failed+ct.Pick(failure != "", 1, 0), r.EventID != "" || dead.Event.Sequence >= r.Through || w.DeadCount == 0
 		}
 	case item.ID == "":
-		need(q.Pending == 0, errors.New("webhook queue is incomplete"))
+		ct.Ensure(q.Pending == 0, errors.New("webhook queue is incomplete"))
 		w.Delivery = v.EventDelivery{Ack: log.Sequence}
 		trimEvents(f)
 	default:
@@ -3238,15 +3170,15 @@ func (e *Engine) deliverEvent(ctx context.Context, t v.Target, lane deliveryLane
 		} else if attempts, rem := lw.Delivery.Attempts+1, item.At.Add(seconds(e.deliveryAgeLimit())).Sub(now); failure != "RouteUnavailable" && attempts < e.deliveryLimit() && rem > 0 {
 			lw.Delivery = v.EventDelivery{Ack: item.Sequence - 1, Attempts: attempts, LastError: failure, RetryAt: now.Add(min(rem, 5*time.Minute, time.Second<<min(attempts, 9)))}
 		} else {
-			check(e.quarantine(ctx, t, lw, v.DeadLetter{Event: item, Attempts: attempts, Error: failure, FailedAt: now}))
+			ct.Check(e.quarantine(ctx, t, lw, v.DeadLetter{Event: item, Attempts: attempts, Error: failure, FailedAt: now}))
 			e.advanceDelivery(ctx, t, f, item)
 		}
 	}
-	must(e.updateTarget(ctx, row, state, f.Sequence))
-	return pick(!lane.due(f), time.Duration(-1), pick(w.Replay != nil && !w.Replay.Done, 0, max(0, w.Delivery.RetryAt.Sub(now)))), nil
+	ct.Must(e.updateTarget(ctx, row, state, f.Sequence))
+	return ct.Pick(!lane.due(f), time.Duration(-1), ct.Pick(w.Replay != nil && !w.Replay.Done, 0, max(0, w.Delivery.RetryAt.Sub(now)))), nil
 }
 func (e *Engine) quarantine(ctx context.Context, t v.Target, q *v.WebhookState, dead v.DeadLetter) error {
-	return try(func() {
+	return ct.Try(func() {
 		q.Tail, q.DeadCount = append(q.Tail, dead), q.DeadCount+1
 		if len(q.Tail) == pageEntries {
 			q.Pages, q.Tail = append(q.Pages, v.DeadPage{Name: e.seal(ctx, "", v.Archive{Kind: "dead", Target: t, Dead: q.Tail}).Name, End: dead.Event.Sequence}), nil
@@ -3266,7 +3198,7 @@ func (e *Engine) deadPage(ctx context.Context, t v.Target, q *v.WebhookState, i 
 	return a.Dead
 }
 func (e *Engine) visitDead(ctx context.Context, t v.Target, q *v.WebhookState, after int64, fn func(v.DeadLetter) bool) error {
-	return try(func() {
+	return ct.Try(func() {
 		i, _ := slices.BinarySearchFunc(q.Pages, after+1, func(p v.DeadPage, n int64) int { return cmp.Compare(p.End, n) })
 		for ; i <= len(q.Pages); i++ {
 			each(e.deadPage(ctx, t, q, i), func(x v.DeadLetter) { req(x.Event.Sequence > after && !fn(x), nil) })
@@ -3274,19 +3206,19 @@ func (e *Engine) visitDead(ctx context.Context, t v.Target, q *v.WebhookState, a
 	})
 }
 func (e *Engine) route() string {
-	return pick(e.EventHook != nil, func() string { return e.EventHook.Route() }, func() string { return "" })()
+	return ct.Pick(e.EventHook != nil, func() string { return e.EventHook.Route() }, func() string { return "" })()
 }
 func (e *Engine) deliveryLimit() int {
-	h := as[interface{ MaxAttempts() int }](e.EventHook)
-	return pick(h != nil && h.MaxAttempts() > 0, func() int { return h.MaxAttempts() }, func() int { return 6 })()
+	h := ct.As[interface{ MaxAttempts() int }](e.EventHook)
+	return ct.Pick(h != nil && h.MaxAttempts() > 0, func() int { return h.MaxAttempts() }, func() int { return 6 })()
 }
 func (e *Engine) deliveryAgeLimit() int {
-	h := as[interface{ MaxPendingSeconds() int }](e.EventHook)
-	return pick(h != nil && h.MaxPendingSeconds() > 0, func() int { return h.MaxPendingSeconds() }, func() int { return 600 })()
+	h := ct.As[interface{ MaxPendingSeconds() int }](e.EventHook)
+	return ct.Pick(h != nil && h.MaxPendingSeconds() > 0, func() int { return h.MaxPendingSeconds() }, func() int { return 600 })()
 }
 func (e *Engine) nextHook(ctx context.Context, t v.Target, log *v.EventLog, after int64, lane deliveryLane) (item v.DeliveryEvent) {
-	check(e.visitEvents(ctx, t, log, after, func(x v.DeliveryEvent) bool {
-		setIf(&item, x.Hook != "" && eventLane(x) == lane, x)
+	ct.Check(e.visitEvents(ctx, t, log, after, func(x v.DeliveryEvent) bool {
+		ct.SetIf(&item, x.Hook != "" && eventLane(x) == lane, x)
 		return item.ID == ""
 	}))
 	return item
@@ -3295,29 +3227,29 @@ func (e *Engine) advanceDelivery(ctx context.Context, t v.Target, log *v.EventLo
 	lane := eventLane(x)
 	q, ack, oldest := lane.state(log), log.Sequence, time.Time{}
 	q.Pending--
-	need(q.Pending >= 0, errors.New("invalid event backlog"))
-	doIf(q.Pending != 0, func() {
+	ct.Ensure(q.Pending >= 0, errors.New("invalid event backlog"))
+	ct.DoIf(q.Pending != 0, func() {
 		next := e.nextHook(ctx, t, log, x.Sequence, lane)
-		need(next.ID != "", errors.New("missing pending webhook event"))
+		ct.Ensure(next.ID != "", errors.New("missing pending webhook event"))
 		ack, oldest = next.Sequence-1, next.At
 	})
 	q.Oldest, q.Delivery = oldest, v.EventDelivery{Ack: ack}
-	setIf(&q.Transfer, q.Transfer != nil && q.Transfer.Through <= ack, nil)
+	ct.SetIf(&q.Transfer, q.Transfer != nil && q.Transfer.Through <= ack, nil)
 	trimEvents(log)
 }
 func (e *Engine) WebhookStatus(ctx context.Context, who string, t v.Target, after string, limit int, laneName string) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t, "delivery")
 	pos, perr := int64(0), error(nil)
-	doIf(after != "", func() { pos, perr = strconv.ParseInt(after, 10, 64) })
+	ct.DoIf(after != "", func() { pos, perr = strconv.ParseInt(after, 10, 64) })
 	limit = pageArgs(limit, 30, 0, perr == nil && pos >= 0 && pos <= s.Feed.Sequence, "supply a webhook_status cursor and valid page size")
-	fail(!in(laneName, "", "standard", "incident"), 400, "INVALID_ARGUMENT", "lane must be standard or incident")
-	lane := pick(laneName == "incident", incidentLane, standardLane)
+	fail(!ct.OneOf(laneName, "", "standard", "incident"), 400, "INVALID_ARGUMENT", "lane must be standard or incident")
+	lane := ct.Pick(laneName == "incident", incidentLane, standardLane)
 	q, items, next := lane.state(&s.Feed), make([]v.DeadLetter, 0, limit), ""
-	out = M{"target": t, "route": e.route(), "maxAttempts": e.deliveryLimit(), "maxPendingSeconds": e.deliveryAgeLimit(), "pending": q.Pending, "deadCount": q.DeadCount, "delivery": q.Delivery, "lane": pick(lane == incidentLane, "incident", "standard"), "incidentPending": s.Feed.Incidents.Pending, "incidentDeadCount": s.Feed.Incidents.DeadCount}
+	out = M{"target": t, "route": e.route(), "maxAttempts": e.deliveryLimit(), "maxPendingSeconds": e.deliveryAgeLimit(), "pending": q.Pending, "deadCount": q.DeadCount, "delivery": q.Delivery, "lane": ct.Pick(lane == incidentLane, "incident", "standard"), "incidentPending": s.Feed.Incidents.Pending, "incidentDeadCount": s.Feed.Incidents.DeadCount}
 	putOpt(out, "migration", q.Transfer, "replay", q.Replay)
-	doIf(q.Pending > 0, func() { out["head"] = e.nextHook(ctx, t, &s.Feed, q.Delivery.Ack, lane) }, func() { out["oldestSeconds"] = max(0, int64(e.now().Sub(q.Oldest).Seconds())) })
-	check(e.visitDead(ctx, t, q, pos, func(x v.DeadLetter) bool {
+	ct.DoIf(q.Pending > 0, func() { out["head"] = e.nextHook(ctx, t, &s.Feed, q.Delivery.Ack, lane) }, func() { out["oldestSeconds"] = max(0, int64(e.now().Sub(q.Oldest).Seconds())) })
+	ct.Check(e.visitDead(ctx, t, q, pos, func(x v.DeadLetter) bool {
 		if len(items) == limit {
 			next = strconv.FormatInt(items[len(items)-1].Event.Sequence, 10)
 			return false
@@ -3329,9 +3261,9 @@ func (e *Engine) WebhookStatus(ctx context.Context, who string, t v.Target, afte
 }
 func (e *Engine) eventBatch(ctx context.Context, t v.Target, log *v.EventLog, sub v.Subscription, pos int64, limit int, scan int64) ([]v.DeliveryEvent, string) {
 	page, next := make([]v.DeliveryEvent, 0, limit), ""
-	check(e.visitEvents(ctx, t, log, pos, func(x v.DeliveryEvent) bool {
+	ct.Check(e.visitEvents(ctx, t, log, pos, func(x v.DeliveryEvent) bool {
 		next = x.ID
-		doIf(len(sub.Types) == 0 || slices.Contains(sub.Types, x.Type), func() { x.Hook = "" }, func() { page = append(page, x) })
+		ct.DoIf(len(sub.Types) == 0 || slices.Contains(sub.Types, x.Type), func() { x.Hook = "" }, func() { page = append(page, x) })
 		return len(page) < limit && x.Sequence-pos < scan
 	}))
 	return page, next
@@ -3339,27 +3271,27 @@ func (e *Engine) eventBatch(ctx context.Context, t v.Target, log *v.EventLog, su
 func (e *Engine) inboxItem(ctx context.Context, t v.Target, s *v.TargetState, sub v.Subscription, after string, limit int) M {
 	log, item := &s.Feed, M{"target": t, "acknowledged": sub.Ack, "latestSequence": s.Feed.Sequence, "floor": s.Feed.Floor}
 	putIf(item, sub.Name != inboxName, "subscription", sub.Name, len(sub.Types) > 0, "eventTypes", sub.Types)
-	pos, scan := pick(after == "start", log.Floor, max(sub.Ack, log.Floor)), log.Sequence
-	doIf(after != "" && after != "start", func() { pos = must(e.eventCursor(ctx, t, log, after)) })
+	pos, scan := ct.Pick(after == "start", log.Floor, max(sub.Ack, log.Floor)), log.Sequence
+	ct.DoIf(after != "" && after != "start", func() { pos = ct.Must(e.eventCursor(ctx, t, log, after)) })
 	setIf2(&limit, &scan, after == "", min(limit, inboxBatch), pageEntries)
-	doIf(after == "" && sub.Ack < log.Floor, func() { item["reconciliation"], item["reconcileDigest"] = e.reconcileGap(ctx, t, s, sub) })
+	ct.DoIf(after == "" && sub.Ack < log.Floor, func() { item["reconciliation"], item["reconcileDigest"] = e.reconcileGap(ctx, t, s, sub) })
 	item["events"], item["cursor"] = e.eventBatch(ctx, t, log, sub, pos, limit, scan)
 	return item
 }
 func (e *Engine) reconcileGap(ctx context.Context, t v.Target, s *v.TargetState, sub v.Subscription) (M, string) {
-	app, dig := must2(e.maintenanceApp(ctx, t))
-	head, ap := M{"target": t, "missed": s.Feed.Floor - sub.Ack, "through": s.Feed.FloorID, "availableVersions": len(app.Versions) + len(s.Catalog), "catalogDigest": v.Digest([]any{dig, s.Catalog}), "recentRegistrations": s.Catalog[max(0, len(s.Catalog)-5):], "archivedIdentities": s.PinHistory.Count, "nextActions": []string{"artifact_list", "release_history", "app_inspect"}}, ptrOrZero(s.Approval)
+	app, dig := ct.Must2(e.maintenanceApp(ctx, t))
+	head, ap := M{"target": t, "missed": s.Feed.Floor - sub.Ack, "through": s.Feed.FloorID, "availableVersions": len(app.Versions) + len(s.Catalog), "catalogDigest": v.Digest([]any{dig, s.Catalog}), "recentRegistrations": s.Catalog[max(0, len(s.Catalog)-5):], "archivedIdentities": s.PinHistory.Count, "nextActions": []string{"artifact_list", "release_history", "app_inspect"}}, ct.Deref(s.Approval)
 	put(head, s.Approval != nil, "approval", M{"status": approvalStatus(s.Approval, e.now()), "digest": ap.Digest, "deadline": ap.Deadline, "votes": ap.Votes})
 	if as := s.Application; as != nil {
 		head["application"] = as
 		if id := as.LastRelease; id != "" {
 			a := application{spec: app}
-			setIf(&a.current, s.Run != nil, &releaseView{RunRef: v.RunRef{ID: ptrOrZero(s.Run).ID, Target: ptrOrZero(s.Run).Target}, State: ptrOrZero(s.Run).State, Release: ptrOrZero(s.Run).Release})
+			ct.SetIf(&a.current, s.Run != nil, &releaseView{RunRef: v.RunRef{ID: ct.Deref(s.Run).ID, Target: ct.Deref(s.Run).Target}, State: ct.Deref(s.Run).State, Release: ct.Deref(s.Run).Release})
 			h, herr := e.historyEntry(ctx, &a, id)
 			fail(herr != nil, 409, "HISTORY_INCOMPLETE", "cannot reconcile the last release")
 			head["lastRelease"] = M{"runId": id, "runState": h.State, "result": h.Release.Result, "version": h.Release.Candidate.Version}
 		}
-		putIf(head, s.Inspection != nil && as.Generation == s.Inspection.Generation, "inspection", M{"health": ptrOrZero(s.Inspection).Health, "status": ptrOrZero(s.Inspection).Status, "generation": ptrOrZero(s.Inspection).Generation, "differences": ptrOrZero(s.Inspection).Differences}, s.Readiness != nil && as.Generation == s.Readiness.Generation, "rollback", M{"ready": ptrOrZero(s.Readiness).RollbackReady, "reason": ptrOrZero(s.Readiness).RollbackReason})
+		putIf(head, s.Inspection != nil && as.Generation == s.Inspection.Generation, "inspection", M{"health": ct.Deref(s.Inspection).Health, "status": ct.Deref(s.Inspection).Status, "generation": ct.Deref(s.Inspection).Generation, "differences": ct.Deref(s.Inspection).Differences}, s.Readiness != nil && as.Generation == s.Readiness.Generation, "rollback", M{"ready": ct.Deref(s.Readiness).RollbackReady, "reason": ct.Deref(s.Readiness).RollbackReason})
 	}
 	if s.Run != nil && !s.Run.Finished() {
 		head["activeRun"] = M{"runId": s.Run.ID, "runState": s.Run.State, "epoch": s.Run.Control.Epoch, "holder": s.Run.Control.Holder, "revision": s.Run.Revision, "blockingOperations": s.Run.Blockers(), "waiting": waitingSteps(s.Run)}
@@ -3367,28 +3299,28 @@ func (e *Engine) reconcileGap(ctx context.Context, t v.Target, s *v.TargetState,
 	return head, v.Digest([]any{sub, head})
 }
 func (e *Engine) targetBatch(ctx context.Context, who string, t v.Target, name, after string, limit int, wait time.Duration) (out M, err error) {
-	defer catch(&err)
-	check(workflow.Target(t))
+	defer ct.Catch(&err)
+	ct.Check(workflow.Target(t))
 	limit = pageArgs(limit, 30, wait, name == "" || workflow.Name(name), "invalid subscription, page size or wait")
-	check(e.pollWait(ctx, tMeta(t).id, wait, 2*time.Second, func(ctx context.Context, final bool) (bool, error) {
+	ct.Check(e.pollWait(ctx, tMeta(t).id, wait, 2*time.Second, func(ctx context.Context, final bool) (bool, error) {
 		out, err = e.eventPage(ctx, who, t, name, after, limit)
 		return err == nil && (final || out["cursor"] != ""), err
 	}))
 	return out, nil
 }
 func (e *Engine) eventPage(ctx context.Context, who string, t v.Target, name, after string, limit int) (out M, err error) {
-	defer catch(&err)
-	_, s := e.targetRead(ctx, who, t, pick(name != "" || after == "", []string{"subscribe"}, nil)...)
+	defer ct.Catch(&err)
+	_, s := e.targetRead(ctx, who, t, ct.Pick(name != "" || after == "", []string{"subscribe"}, nil)...)
 	sub, ok := getSub(&s.Feed, who, name)
 	fail(!ok, 404, "SUBSCRIPTION_NOT_FOUND", "subscription not found for this caller")
 	return e.inboxItem(ctx, t, &s, sub, after, limit), nil
 }
 func (e *Engine) TargetInbox(ctx context.Context, who string, t v.Target, name, after string, limit int, wait time.Duration) (M, error) {
 	item, err := e.targetBatch(ctx, who, t, name, after, limit, wait)
-	return pick[M](err == nil, M{"items": []M{item}}, nil), err
+	return ct.Pick[M](err == nil, M{"items": []M{item}}, nil), err
 }
 func (e *Engine) Inbox(ctx context.Context, who, name, after string, limit int, wait time.Duration) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	limit = pageArgs(limit, 20, wait, (name == "" || workflow.Name(name)) && (after == "" || validTargetCursor(after)), "invalid inbox page size, wait, subscription or target cursor")
 	return e.waitInbox(ctx, after, wait, func(ctx context.Context) (M, error) { return e.inboxPage(ctx, who, name, after, limit, "events") })
 }
@@ -3399,8 +3331,8 @@ func (e *Engine) waitInbox(ctx context.Context, after string, wait time.Duration
 	})
 }
 func (e *Engine) inboxPage(ctx context.Context, who, name, after string, limit int, view string) (out M, err error) {
-	defer catch(&err)
-	pendingOnly, auth := view != "events", must(policy.Snapshot(ctx, e.Policy))
+	defer ct.Catch(&err)
+	pendingOnly, auth := view != "events", ct.Must(policy.Snapshot(ctx, e.Policy))
 	type entry struct {
 		key     string
 		target  v.Target
@@ -3411,13 +3343,13 @@ func (e *Engine) inboxPage(ctx context.Context, who, name, after string, limit i
 		req(row.Name == watermark, nil)
 		bad := errors.New("invalid inbox target")
 		t := decSpecOK[v.Target](row, bad)
-		need(tMeta(t).id == row.Name && workflow.Target(t) == nil, bad)
+		ct.Ensure(tMeta(t).id == row.Name && workflow.Target(t) == nil, bad)
 		key := applicationName(t)
-		req(view != "actionable" && key <= after || !must(canTargetErr(ctx, auth, who, t, "read")) || !must(canTargetErr(ctx, auth, who, t, "subscribe")), nil)
+		req(view != "actionable" && key <= after || !ct.Must(canTargetErr(ctx, auth, who, t, "read")) || !ct.Must(canTargetErr(ctx, auth, who, t, "subscribe")), nil)
 		snap, pending := e.targetSnap(row, t), []v.PendingWork(nil)
 		if pendingOnly {
-			pending = pick(view == "actionable", func() []v.PendingWork { return e.actionable(ctx, auth, who, t, &snap.state) }, func() []v.PendingWork { return e.pendingWork(&snap.state) })()
-			doIf(view == "actionable" && len(pending) > 0, func() { key = workKey(pending[0], t) })
+			pending = ct.Pick(view == "actionable", func() []v.PendingWork { return e.actionable(ctx, auth, who, t, &snap.state) }, func() []v.PendingWork { return e.pendingWork(&snap.state) })()
+			ct.DoIf(view == "actionable" && len(pending) > 0, func() { key = workKey(pending[0], t) })
 			req(len(pending) == 0 || view == "actionable" && key <= after, nil)
 		} else if sub, ok := getSub(&snap.state.Feed, who, name); !ok || sub.Ack >= snap.state.Feed.Sequence {
 			return
@@ -3432,7 +3364,7 @@ func (e *Engine) inboxPage(ctx context.Context, who, name, after string, limit i
 		}
 		sub, _ := getSub(&x.snap.state.Feed, who, name)
 		item := M{"target": x.target, "error": v.Err(409, "INBOX_INCOMPLETE", "inspect the target and its retained history before acknowledging")}
-		_ = try(func() { item = e.inboxItem(ctx, x.target, &x.snap.state, sub, "", inboxBatch) })
+		_ = ct.Try(func() { item = e.inboxItem(ctx, x.target, &x.snap.state, sub, "", inboxBatch) })
 		items = append(items, item)
 	})
 	return pageOut(M{}, items, next), nil
@@ -3445,9 +3377,9 @@ func (a *application) attachCatalog(records []v.Registration) error {
 	if len(records) == 0 {
 		return nil
 	}
-	return try(func() {
+	return ct.Try(func() {
 		tmpl, n := workflow.ArtifactTemplate{}, len(a.spec.Versions)+len(records)
-		doIf(a.spec.ArtifactSource != nil, func() { tmpl = must(workflow.Template(a.spec.ArtifactSource)) })
+		ct.DoIf(a.spec.ArtifactSource != nil, func() { tmpl = ct.Must(workflow.Template(a.spec.ArtifactSource)) })
 		seen, configs, added := make(map[string]string, n), make(map[string]bool, n), 0
 		each(a.spec.Versions, func(x v.Artifact) {
 			do(func() { seen[x.Version] = vArtifactDigest(x) }, func() { mark(configs, x.ConfigMap) })
@@ -3463,7 +3395,7 @@ func (a *application) attachCatalog(records []v.Registration) error {
 				}
 			}
 		})
-		retIf(a.digest == "", func() { check(workflow.Application(a.spec)) })
+		retIf(a.digest == "", func() { ct.Check(workflow.Application(a.spec)) })
 		inv(len(a.spec.Versions) > 2*workflow.MaxVersions, "supply authorized versions or an artifact source within the catalog limits")
 		each(a.spec.Versions[len(a.spec.Versions)-added:], func(art v.Artifact) {
 			failAny(art.Replicas < a.spec.MinReady, 422, "INVALID_PLAN", fmt.Sprintf("invalid or duplicate artifact %q", art.Version), (art.ConfigMap != "") != (a.spec.Versions[0].ConfigMap != ""), 422, "INVALID_PLAN", "use versioned configuration for all artifacts or for none")
@@ -3471,7 +3403,7 @@ func (a *application) attachCatalog(records []v.Registration) error {
 	})
 }
 func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application, state *v.TargetState, now time.Time) (*pinIndex, func(version, image, origin, run string) bool) {
-	tmpl, ix := must(workflow.Template(app.ArtifactSource)), e.pinIndex(ctx, t, state.PinHistory)
+	tmpl, ix := ct.Must(workflow.Template(app.ArtifactSource)), e.pinIndex(ctx, t, state.PinHistory)
 	ix.validate(app)
 	cfg, ver := make(map[string]string, len(ix.configs)+len(app.Versions)+len(state.Catalog)+8), make(map[string][2]string, len(app.Versions)+len(state.Catalog)+8)
 	maps.Copy(cfg, ix.configs)
@@ -3485,7 +3417,7 @@ func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application
 		fail(state.Application != nil && state.Application.Mode != "active", 409, "APP_INACTIVE", "registration is disabled while the application is inactive")
 		digest, ok := strings.CutPrefix(image, app.ArtifactSource.Repository+"@")
 		fail(!ok, 422, "ARTIFACT_REJECTED", "image must be pinned to the configured repository")
-		art := must(tmpl.Expand(version, digest))
+		art := ct.Must(tmpl.Expand(version, digest))
 		id := vArtifactDigest(art)
 		if old, exists := ix.pins[version]; exists {
 			fail(old.ArtifactDigest != id || old.Digest != digest, 409, "ARTIFACT_CONFLICT", "version %s differs from its archived pin", version)
@@ -3504,13 +3436,13 @@ func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application
 	}
 }
 func (e *Engine) registration(ctx context.Context, reqRow v.Request, state *v.TargetState) *v.Run {
-	app, digest := must2(e.appSpec(ctx, reqRow.Target))
+	app, digest := ct.Must2(e.appSpec(ctx, reqRow.Target))
 	now, inp, first := e.now(), reqRow.Command.Input, len(state.Catalog)
 	ix, reg := e.pinRegistrar(ctx, reqRow.Target, app, state, now)
 	added := reg(inp.ReleaseVersion, inp.Image, "ci", reqRow.RunID)
 	e.catalogChanges(ctx, app, digest, state, ix, first)
 	r := e.auditRun(reqRow, false)
-	r.Event(now, reqRow.Subject, pick(added, "artifactRegistered", "alreadyRegistered"), reqRow.ID, inp.Image)
+	r.Event(now, reqRow.Subject, ct.Pick(added, "artifactRegistered", "alreadyRegistered"), reqRow.ID, inp.Image)
 	workflow.End(r, v.Completed, now)
 	return r
 }
@@ -3533,18 +3465,18 @@ func (e *Engine) SyncArtifacts(ctx context.Context, t v.Target, src v.ArtifactSo
 		}
 		e.registryChecks.del(t)
 	}
-	defer catch(&err)
+	defer ct.Catch(&err)
 	defer e.unlockTarget(e.lockTarget(t))
-	check(ctx.Err())
-	app, appDigest := must2(e.appSpec(ctx, t))
+	ct.Check(ctx.Err())
+	app, appDigest := ct.Must2(e.appSpec(ctx, t))
 	fail(app.ArtifactSource == nil || !sameSource(*app.ArtifactSource, src), 409, "SOURCE_CHANGED", "registry configuration changed")
-	rec, state := must2(e.target(ctx, t, true))
+	rec, state := ct.Must2(e.target(ctx, t, true))
 	fail(state.Pending != nil || len(state.AdoptionClaims) > 0, 409, "COMMAND_PENDING", "wait for command projection")
 	first, prior := len(state.Catalog), state.Feed.Sequence
 	ix, reg := e.pinRegistrar(ctx, t, app, &state, e.now())
 	each(slices.Sorted(maps.Keys(pins)), func(tag string) {
 		ok := false
-		ifElse(try(func() { ok = reg(tag, src.Repository+"@"+pins[tag], "registry", "") }) != nil, func() { rejected++ }, func() { added += pick(ok, 1, 0) })
+		ifElse(ct.Try(func() { ok = reg(tag, src.Repository+"@"+pins[tag], "registry", "") }) != nil, func() { rejected++ }, func() { added += ct.Pick(ok, 1, 0) })
 	})
 	retIf(added == 0, func() {
 		if rev := (catRev{appDigest, rec.UID, rec.Version}); rejected == 0 && rev[0] != "" && rev[1] != "" && rev[2] != "" && (state.Run == nil || state.Run.EndedAt != nil) {
@@ -3556,7 +3488,7 @@ func (e *Engine) SyncArtifacts(ctx context.Context, t v.Target, src v.ArtifactSo
 	e.catalogChanges(ctx, app, appDigest, &state, ix, first)
 	fail(v.Size(state) > maxState-(8<<10), 422, "STATE_LIMIT", "not enough room for artifact pins")
 	e.checkCapacity(ctx, state)
-	must(e.updateTarget(ctx, rec, state, prior))
+	ct.Must(e.updateTarget(ctx, rec, state, prior))
 	return added, rejected, nil
 }
 func (e *Engine) Source(ctx context.Context, t v.Target) (*v.ArtifactSource, error) {
@@ -3583,7 +3515,7 @@ func (e *Engine) Artifacts(ctx context.Context, who string, t v.Target, after st
 	if terr != nil && !errors.Is(terr, store.NotFound) {
 		return nil, terr
 	}
-	rev, list, hit := pick(hasTarget, catRev{ent.digest, rec.UID, rec.Version}, catRev{}), artifactListing{}, false
+	rev, list, hit := ct.Pick(hasTarget, catRev{ent.digest, rec.UID, rec.Version}, catRev{}), artifactListing{}, false
 	if rev[0] != "" && rev[1] != "" && rev[2] != "" {
 		if cached, ok := e.artifactPages.get(rev); ok {
 			if string(rec.Spec) != meta.specJSON {
@@ -3596,10 +3528,10 @@ func (e *Engine) Artifacts(ctx context.Context, who string, t v.Target, after st
 		}
 	}
 	if !hit {
-		if err = try(func() {
+		if err = ct.Try(func() {
 			a := application{spec: ent.spec, digest: ent.digest, ent: ent, state: v.ApplicationState{Mode: "active"}}
-			doIf(hasTarget, func() { e.applyTargetRec(ctx, &a, rec) })
-			check(a.attachCatalog(a.catalog))
+			ct.DoIf(hasTarget, func() { e.applyTargetRec(ctx, &a, rec) })
+			ct.Check(a.attachCatalog(a.catalog))
 			byName, rows := make(map[string]v.Registration, len(a.catalog)), make([]artifactRow, 0, len(a.spec.Versions))
 			each(a.catalog, func(item v.Registration) { byName[item.Version] = item })
 			inactive := len(byName)
@@ -3607,7 +3539,7 @@ func (e *Engine) Artifacts(ctx context.Context, who string, t v.Target, after st
 				m := M{"version": art.Version, "image": art.Image, "replicas": art.Replicas, "origin": "declaration"}
 				if item, ok := byName[art.Version]; ok {
 					inactive, m["artifactDigest"] = inactive-1, item.ArtifactDigest
-					doIf(item.Origin != "", func() { m["origin"], m["registeredAt"] = item.Origin, item.At }, func() { putStr(m, "runId", item.RunID) })
+					ct.DoIf(item.Origin != "", func() { m["origin"], m["registeredAt"] = item.Origin, item.At }, func() { putStr(m, "runId", item.RunID) })
 				} else {
 					m["artifactDigest"] = vArtifactDigest(art)
 				}
@@ -3615,12 +3547,12 @@ func (e *Engine) Artifacts(ctx context.Context, who string, t v.Target, after st
 			})
 			slices.SortFunc(rows, func(l, r artifactRow) int { return strings.Compare(l.version, r.version) })
 			list = artifactListing{inactive, inactive, len(rows), rows}
-			doIf(rev[0] != "" && rev[1] != "" && rev[2] != "", func() { e.artifactPages.put(rev, list) })
+			ct.DoIf(rev[0] != "" && rev[1] != "" && rev[2] != "", func() { e.artifactPages.put(rev, list) })
 		}); err != nil {
 			return nil, err
 		}
 	}
-	if limit = cmp.Or(limit, 30); (after != "" && !workflow.Version(after)) || limit < 1 || limit > contract.MaxPageSize {
+	if limit = cmp.Or(limit, 30); (after != "" && !workflow.Version(after)) || limit < 1 || limit > ct.MaxPageSize {
 		return nil, v.Err(400, "INVALID_PAGE", "invalid artifact cursor or page size")
 	}
 	out = make(M, 6)
@@ -3662,11 +3594,11 @@ func (e *Engine) pinIndex(ctx context.Context, t v.Target, h v.PinHistory) *pinI
 		if !ok {
 			prefix = &pinIndex{map[string]v.Registration{}, map[string]string{}, map[string]bool{}}
 			for key := h.Head; key != ""; {
-				need(!prefix.pages[key] && len(prefix.pins)+pageEntries <= h.Count, errors.New("inconsistent pin ledger"))
+				ct.Ensure(!prefix.pages[key] && len(prefix.pins)+pageEntries <= h.Count, errors.New("inconsistent pin ledger"))
 				prefix.pages[key] = true
 				pg, hit := e.pinBlocks.get(key)
-				doIf(!hit, func() { pg = must(e.page(ctx, t, "pins", key)) }, func() { e.pinBlocks.put(key, pg) })
-				need(pg.Target == t && len(pg.Pins) == pageEntries, errors.New("inconsistent pin page"))
+				ct.DoIf(!hit, func() { pg = ct.Must(e.page(ctx, t, "pins", key)) }, func() { e.pinBlocks.put(key, pg) })
+				ct.Ensure(pg.Target == t && len(pg.Pins) == pageEntries, errors.New("inconsistent pin page"))
 				add(prefix, pg.Pins)
 				key = pg.Previous
 			}
@@ -3675,7 +3607,7 @@ func (e *Engine) pinIndex(ctx context.Context, t v.Target, h v.PinHistory) *pinI
 		ix.pins, ix.configs, ix.pages = maps.Clone(prefix.pins), maps.Clone(prefix.configs), maps.Clone(prefix.pages)
 	}
 	add(ix, h.Tail)
-	need(len(ix.pins) == h.Count, errors.New("incomplete pin ledger"))
+	ct.Ensure(len(ix.pins) == h.Count, errors.New("incomplete pin ledger"))
 	return ix
 }
 func (ix *pinIndex) validate(app v.Application) {
@@ -3687,45 +3619,45 @@ func (ix *pinIndex) validate(app v.Application) {
 func (e *Engine) refs(ctx context.Context, t v.Target, s *v.TargetState) refSet {
 	p, seen := refSet{map[string]bool{}, map[string]bool{}, map[string]bool{}}, map[string]bool{"": true}
 	addVer := func(x *v.VersionRef) {
-		doIf(x != nil, func() { p.versions[x.Version] = true }, func() { mark(p.runs, x.RunID) }, func() { mark(p.configs, x.ConfigMap) })
+		ct.DoIf(x != nil, func() { p.versions[x.Version] = true }, func() { mark(p.runs, x.RunID) }, func() { mark(p.configs, x.ConfigMap) })
 	}
 	addRun := func(r *v.Run) {
-		doIf(r != nil, func() { p.runs[r.ID] = true }, func() {
-			doIf(r.Release != nil, func() { addVer(&r.Release.Candidate) }, func() { addVer(r.Release.Stable) })
-		}, func() { doIf(r.Restore != nil, func() { mark(p.runs, r.Restore.SourceRunID) }) })
+		ct.DoIf(r != nil, func() { p.runs[r.ID] = true }, func() {
+			ct.DoIf(r.Release != nil, func() { addVer(&r.Release.Candidate) }, func() { addVer(r.Release.Stable) })
+		}, func() { ct.DoIf(r.Restore != nil, func() { mark(p.runs, r.Restore.SourceRunID) }) })
 	}
 	load := func(id string) {
-		doIf(!seen[id], func() { seen[id] = true }, func() {
-			ifElse(s.Run != nil && s.Run.ID == id, func() { addRun(s.Run) }, func() { addRun(must(e.archivedRun(ctx, t, id))) })
+		ct.DoIf(!seen[id], func() { seen[id] = true }, func() {
+			ifElse(s.Run != nil && s.Run.ID == id, func() { addRun(s.Run) }, func() { addRun(ct.Must(e.archivedRun(ctx, t, id))) })
 		})
 	}
-	doIf(s.Approval != nil && in(s.Approval.Status, "Pending", "Approved") && e.now().Before(s.Approval.Deadline), func() { p.runs[s.Approval.ID] = true }, func() { mark(p.versions, s.Approval.ReleaseVersion) })
-	doIf(s.Run != nil, func() { p.runs[s.Run.ID] = true }, func() {
-		doIf(!s.Run.Finished() || s.Run.Control.Mode == v.Draining || len(s.Run.Blockers()) != 0, func() { addRun(s.Run) })
+	ct.DoIf(s.Approval != nil && ct.OneOf(s.Approval.Status, "Pending", "Approved") && e.now().Before(s.Approval.Deadline), func() { p.runs[s.Approval.ID] = true }, func() { mark(p.versions, s.Approval.ReleaseVersion) })
+	ct.DoIf(s.Run != nil, func() { p.runs[s.Run.ID] = true }, func() {
+		ct.DoIf(!s.Run.Finished() || s.Run.Control.Mode == v.Draining || len(s.Run.Blockers()) != 0, func() { addRun(s.Run) })
 	})
-	doIf(s.Pending != nil, func() { addRun(s.Pending.CatalogRun) })
-	doIf(s.Application != nil, func() { mark(p.runs, s.Application.LastRelease) }, func() { load(s.Application.RecoveryRun) }, func() {
-		each([]*v.VersionRef{s.Application.Stable, s.Application.Previous}, func(x *v.VersionRef) { doIf(x != nil, func() { addVer(x) }, func() { load(x.RunID) }) })
+	ct.DoIf(s.Pending != nil, func() { addRun(s.Pending.CatalogRun) })
+	ct.DoIf(s.Application != nil, func() { mark(p.runs, s.Application.LastRelease) }, func() { load(s.Application.RecoveryRun) }, func() {
+		each([]*v.VersionRef{s.Application.Stable, s.Application.Previous}, func(x *v.VersionRef) { ct.DoIf(x != nil, func() { addVer(x) }, func() { load(x.RunID) }) })
 	})
 	return p
 }
 func (e *Engine) trimReferenced(ctx context.Context, app v.Application, state *v.TargetState, ix *pinIndex, protected refSet) bool {
 	p, tmpl := workflow.EffectiveRetention(app.Retention), workflow.ArtifactTemplate{}
-	doIf(app.ArtifactSource != nil, func() { tmpl = must(workflow.Template(app.ArtifactSource)) })
+	ct.DoIf(app.ArtifactSource != nil, func() { tmpl = ct.Must(workflow.Template(app.ArtifactSource)) })
 	budget, now := p.KeepVersions, e.now()
-	each(state.Catalog, func(item v.Registration) { budget -= pick(protected.versions[item.Version], 1, 0) })
+	each(state.Catalog, func(item v.Registration) { budget -= ct.Pick(protected.versions[item.Version], 1, 0) })
 	budget, keep := max(1, budget), make([]v.Registration, 0, min(len(state.Catalog), p.KeepVersions+8))
 	for i := len(state.Catalog) - 1; i >= 0; i-- {
 		item, ok := state.Catalog[i], protected.versions[state.Catalog[i].Version]
 		if !ok && (p.VersionDays == 0 || item.At.AddDate(0, 0, p.VersionDays).After(now)) && budget > 0 {
 			a, eerr := tmpl.Expand(item.Version, item.Digest)
 			ok = eerr == nil && vArtifactDigest(a) == item.ArtifactDigest
-			budget -= pick(ok, 1, 0)
+			budget -= ct.Pick(ok, 1, 0)
 		}
 		if ok {
 			keep = append(keep, item)
 		} else if old, seen := ix.pins[item.Version]; seen {
-			need(old.ArtifactDigest == item.ArtifactDigest && old.Digest == item.Digest, errors.New("archived version mismatch"))
+			ct.Ensure(old.ArtifactDigest == item.ArtifactDigest && old.Digest == item.Digest, errors.New("archived version mismatch"))
 		} else {
 			h := &state.PinHistory
 			ix.pins[item.Version], h.Tail, h.Count = item, append(h.Tail, item), h.Count+1
@@ -3745,7 +3677,7 @@ func (e *Engine) trimReferenced(ctx context.Context, app v.Application, state *v
 }
 func (e *Engine) catalogChanges(ctx context.Context, app v.Application, digest string, s *v.TargetState, ix *pinIndex, first int) {
 	each(s.Catalog[first:], func(x v.Registration) {
-		check(e.emit(ctx, app.Target, &s.Feed, v.DeliveryEvent{Type: "artifact.registered", At: x.At, RunID: x.RunID, Version: x.Version, Digest: x.Digest, Status: x.Origin}))
+		ct.Check(e.emit(ctx, app.Target, &s.Feed, v.DeliveryEvent{Type: "artifact.registered", At: x.At, RunID: x.RunID, Version: x.Version, Digest: x.Digest, Status: x.Origin}))
 	})
 	protected, pending := e.refs(ctx, app.Target, s), []string(nil)
 	e.withMu(func() { pending = slices.Collect(maps.Keys(e.pending)) })
@@ -3753,33 +3685,33 @@ func (e *Engine) catalogChanges(ctx context.Context, app v.Application, digest s
 		if row, gerr := e.DB.Get(ctx, store.Requests, name); noNF(gerr) {
 			if reqRow := decSpec[v.Request](row); reqRow.Target == app.Target {
 				protected.runs[reqRow.RunID] = true
-				mark(protected.versions, pick(reqRow.Command.Kind != "register", reqRow.Command.Input.ReleaseVersion, ""))
+				mark(protected.versions, ct.Pick(reqRow.Command.Kind != "register", reqRow.Command.Input.ReleaseVersion, ""))
 			}
 		}
 	})
 	e.trimReferenced(ctx, app, s, ix, protected)
-	check((&application{spec: app, digest: digest}).attachCatalog(s.Catalog))
+	ct.Check((&application{spec: app, digest: digest}).attachCatalog(s.Catalog))
 }
 
 func (c configConsumers) reserve(t v.Target, name string) {
-	doIf(name != "", func() {
+	ct.DoIf(name != "", func() {
 		k := t.Namespace + "/" + name
 		old, ok := c[k]
-		c[k] = pick(ok && old != t, v.Target{}, t)
+		c[k] = ct.Pick(ok && old != t, v.Target{}, t)
 	})
 }
 func runResources(r *v.Run) []v.Resource {
 	used := map[v.Resource]bool{}
-	cfg := func(name string) { putMap(used, name != "", v.Resource{Kind: "ConfigMap", Name: name}, true) }
-	doIf(r.Release != nil, func() { cfg(r.Release.Candidate.ConfigMap) }, func() { cfg(ptrOrZero(r.Release.Stable).ConfigMap) })
+	cfg := func(name string) { ct.PutIf(used, name != "", v.Resource{Kind: "ConfigMap", Name: name}, true) }
+	ct.DoIf(r.Release != nil, func() { cfg(r.Release.Candidate.ConfigMap) }, func() { cfg(ct.Deref(r.Release.Stable).ConfigMap) })
 	each(r.Plan.Steps, func(s v.Step) {
-		do(func() { cfg(s.Action.ConfigMap) }, func() { putMap(used, s.Action.Resource().Kind != "", s.Action.Resource(), true) })
+		do(func() { cfg(s.Action.ConfigMap) }, func() { ct.PutIf(used, s.Action.Resource().Kind != "", s.Action.Resource(), true) })
 	})
 	eachPtr(r.Steps, func(st *v.Attempt) {
 		if ch := st.Change; ch != nil {
 			used[ch.Resource] = true
 			for _, f := range [2]v.Patch{ch.Before, ch.After} {
-				each(as[[]any](f["envFrom"]), func(x any) { cfg(as[string](as[M](as[M](x)["configMapRef"])["name"])) })
+				each(ct.As[[]any](f["envFrom"]), func(x any) { cfg(ct.As[string](ct.As[M](ct.As[M](x)["configMapRef"])["name"])) })
 			}
 		}
 	})
@@ -3788,7 +3720,7 @@ func runResources(r *v.Run) []v.Resource {
 func (e *Engine) Compact(ctx context.Context) (result error) {
 	started := time.Now()
 	defer func() { e.Telemetry.Sweep(ctx, started, result == nil) }()
-	defer catch(&result)
+	defer ct.Catch(&result)
 	targets, revisions, owners, configUsers := map[v.Target]*targetInventory{}, map[string][]store.Record{}, map[string]bool{}, configConsumers{}
 	targetOf := func(t v.Target) *targetInventory {
 		if targets[t] == nil {
@@ -3800,30 +3732,30 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 		each(res, func(r v.Resource) { call2(r.Kind == "ConfigMap", configUsers.reserve, t, r.Name) })
 	}
 	each([]string{store.Applications, store.Revisions, store.Archives, store.Targets, store.Requests, store.Runs, store.Notices, store.Bindings}, func(kind string) {
-		check(e.walk(ctx, kind, func(row store.Record) {
+		ct.Check(e.walk(ctx, kind, func(row store.Record) {
 			bad := fmt.Errorf("cannot validate %s %s for retention", kind, row.Name)
 			switch kind {
 			case store.Applications:
 				app := decSpecOK[v.Application](row, bad)
-				need(applicationName(app.Target) == row.Name, bad)
+				ct.Ensure(applicationName(app.Target) == row.Name, bad)
 				each(app.Versions, func(item v.Artifact) { configUsers.reserve(app.Target, item.ConfigMap) })
 			case store.Revisions:
 				rev := decSpecOK[v.Revision](row, bad)
-				need(v.RevisionName(rev.RunID, rev.Number, v.Digest(rev)) == row.Name, bad)
+				ct.Ensure(v.RevisionName(rev.RunID, rev.Number, v.Digest(rev)) == row.Name, bad)
 				revisions[rev.RunID] = append(revisions[rev.RunID], metaRec(row))
 			case store.Archives:
 				a := decSpecOK[v.Archive](row, bad)
 				x := targetOf(a.Target)
-				retIf(in(a.Kind, "pins", "events", "dead"), func() { need(pageName(a) == row.Name, bad) }, func() { x.pages = append(x.pages, metaRec(row)) })
-				need(a.Kind == "run" && a.Run != nil && summaryName(a.Run.ID) == row.Name && !a.Run.Ended.IsZero() && previewPattern.MatchString(a.Run.Digest), bad)
-				putMap(x.parents, a.Run.Release != nil, a.Run.ID, ptrOrZero(a.Run.Release).Parent)
+				retIf(ct.OneOf(a.Kind, "pins", "events", "dead"), func() { ct.Ensure(pageName(a) == row.Name, bad) }, func() { x.pages = append(x.pages, metaRec(row)) })
+				ct.Ensure(a.Kind == "run" && a.Run != nil && summaryName(a.Run.ID) == row.Name && !a.Run.Ended.IsZero() && previewPattern.MatchString(a.Run.Digest), bad)
+				ct.PutIf(x.parents, a.Run.Release != nil, a.Run.ID, ct.Deref(a.Run.Release).Parent)
 				x.summaries[a.Run.ID] = historyItem{row: metaRec(row), ended: a.Run.Ended}
 			case store.Targets:
 				req(row.Name == watermark, nil)
 				t, s := decOK[v.Target, v.TargetState](row, bad)
-				need(tMeta(t).id == row.Name, bad)
-				doIf(s.Run != nil, func() { owners[s.Run.ID] = true }, func() { reserveRes(t, runResources(s.Run)) })
-				doIf(s.Application != nil, func() { configUsers.reserve(t, ptrOrZero(s.Application.Stable).ConfigMap) }, func() { configUsers.reserve(t, ptrOrZero(s.Application.Previous).ConfigMap) })
+				ct.Ensure(tMeta(t).id == row.Name, bad)
+				ct.DoIf(s.Run != nil, func() { owners[s.Run.ID] = true }, func() { reserveRes(t, runResources(s.Run)) })
+				ct.DoIf(s.Application != nil, func() { configUsers.reserve(t, ct.Deref(s.Application.Stable).ConfigMap) }, func() { configUsers.reserve(t, ct.Deref(s.Application.Previous).ConfigMap) })
 				each(s.Catalog, func(pin v.Registration) { configUsers.reserve(t, pin.ConfigMap) })
 				targetOf(t).snapshot = metaRec(row)
 			case store.Requests:
@@ -3831,63 +3763,63 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				req(status.State == "Rejected", nil)
 				x, a := targetOf(reqRow.Target), reqRow.Command.Input.Action
 				x.requests[reqRow.RunID], owners[reqRow.RunID], x.pending = true, true, x.pending || status.State != "Applied"
-				doIf(status.State != "Applied" && a != nil, func() { configUsers.reserve(reqRow.Target, a.ConfigMap) }, func() {
-					configUsers.reserve(reqRow.Target, pick(a.Resource().Kind == "ConfigMap", a.Resource().Name, ""))
+				ct.DoIf(status.State != "Applied" && a != nil, func() { configUsers.reserve(reqRow.Target, a.ConfigMap) }, func() {
+					configUsers.reserve(reqRow.Target, ct.Pick(a.Resource().Kind == "ConfigMap", a.Resource().Name, ""))
 				}, func() { mark(x.requests, a.SourceRunID) })
 			case store.Runs:
 				ref, run := decOK[v.RunRef, v.Run](row, bad)
-				need(ref.ID == row.Name && (run.ID == "" || run.ID == ref.ID && run.Target == ref.Target && run.Subject == ref.Subject), bad)
+				ct.Ensure(ref.ID == row.Name && (run.ID == "" || run.ID == ref.ID && run.Target == ref.Target && run.Subject == ref.Subject), bad)
 				x, item := targetOf(ref.Target), historyItem{row: metaRec(row), held: true, resources: runResources(&run)}
 				owners[ref.ID] = true
-				setIf2(&item.ended, &item.held, run.EndedAt != nil, ptrOrZero(run.EndedAt), run.Control.Mode == v.Draining || len(run.Blockers()) > 0 || run.Restore != nil && run.Restore.State == v.Running)
-				doIf(run.Release != nil, func() { x.parents[ref.ID] = run.Release.Parent }, func() { item.incident = run.Release.Incident != nil && run.Release.Candidate.RunID == ref.ID })
-				putMap(x.requests, item.held && run.Restore != nil, ptrOrZero(run.Restore).SourceRunID, true)
+				setIf2(&item.ended, &item.held, run.EndedAt != nil, ct.Deref(run.EndedAt), run.Control.Mode == v.Draining || len(run.Blockers()) > 0 || run.Restore != nil && run.Restore.State == v.Running)
+				ct.DoIf(run.Release != nil, func() { x.parents[ref.ID] = run.Release.Parent }, func() { item.incident = run.Release.Incident != nil && run.Release.Candidate.RunID == ref.ID })
+				ct.PutIf(x.requests, item.held && run.Restore != nil, ct.Deref(run.Restore).SourceRunID, true)
 				reserveRes(ref.Target, item.resources)
 				x.runs[ref.ID] = item
 			case store.Notices:
 				n, s := decOK[notification.Notice, notification.Status](row, bad)
-				need(n.RunID == row.Name, bad)
+				ct.Ensure(n.RunID == row.Name, bad)
 				ifElse(s.Phase == "Delivered" && s.Event.Delivered != nil, func() { targetOf(n.Target).notices[n.RunID] = metaRec(row) }, func() { targetOf(n.Target).requests[n.RunID] = true })
 			case store.Bindings:
 				spec, st := decOK[v.Binding, v.BindingState](row, bad)
-				need(spec.Resource.BindingName(spec.Target.Namespace) == row.Name, bad)
+				ct.Ensure(spec.Resource.BindingName(spec.Target.Namespace) == row.Name, bad)
 				targetOf(spec.Target).bindings = append(targetOf(spec.Target).bindings, bindingItem{row, spec, st})
 			}
 		}))
 	})
 	var first error
 	eachMap(targets, func(t v.Target, x *targetInventory) {
-		check(ctx.Err())
+		ct.Check(ctx.Err())
 		if x.snapshot.Name == "" || x.pending {
 			return
 		}
-		if err := try(func() {
+		if err := ct.Try(func() {
 			snapshot, rec, state := x.snapshot, store.Record{}, v.TargetState{}
-			rec, state = must2(e.target(ctx, t, false))
-			need(sameRecord(rec, snapshot) && state.Pending == nil && len(state.AdoptionClaims) == 0, errRescan)
-			app, digest := must2(e.maintenanceApp(ctx, t))
-			need(digest != "" || state.Application == nil && len(state.Catalog) == 0, errRescan)
+			rec, state = ct.Must2(e.target(ctx, t, false))
+			ct.Ensure(sameRecord(rec, snapshot) && state.Pending == nil && len(state.AdoptionClaims) == 0, errRescan)
+			app, digest := ct.Must2(e.maintenanceApp(ctx, t))
+			ct.Ensure(digest != "" || state.Application == nil && len(state.Catalog) == 0, errRescan)
 			pol, protected, used, ix := workflow.EffectiveRetention(app.Retention), e.refs(ctx, t, &state), map[v.Resource]bool{}, e.pinIndex(ctx, t, state.PinHistory)
 			maps.Copy(protected.runs, x.requests)
 			ix.validate(app)
 			mutate := func(fns ...func()) {
 				defer e.unlockTarget(e.lockTarget(t))
-				check(e.stillLeader(ctx))
-				need(sameRecord(must(e.DB.Get(ctx, store.Targets, snapshot.Name)), snapshot), errRescan)
-				_, dig := must2(e.maintenanceApp(ctx, app.Target))
-				need(dig == digest, errRescan)
+				ct.Check(e.stillLeader(ctx))
+				ct.Ensure(sameRecord(ct.Must(e.DB.Get(ctx, store.Targets, snapshot.Name)), snapshot), errRescan)
+				_, dig := ct.Must2(e.maintenanceApp(ctx, app.Target))
+				ct.Ensure(dig == digest, errRescan)
 				var pending []string
 				e.withMu(func() { pending = slices.Collect(maps.Keys(e.pending)) })
 				each(pending, func(name string) {
 					row, gerr := e.DB.Get(ctx, store.Requests, name)
-					need(gerr == nil && decSpecOK[v.Request](row, errRescan).Target != app.Target, errRescan)
+					ct.Ensure(gerr == nil && decSpecOK[v.Request](row, errRescan).Target != app.Target, errRescan)
 				})
 				do(fns...)
 			}
 			rm, now, expire, floor := func(kind string, row store.Record) { mutate(func() { e.rm(ctx, kind, row) }) }, e.now(), map[string]bool{}, state.HistoryFloor
 			keepRun := func(id string) bool { return x.runs[id].row.Name != "" || protected.runs[id] }
 			eachMap(x.summaries, func(id string, h historyItem) {
-				putMap(expire, !keepRun(id) && !h.ended.AddDate(0, 0, pol.ArchiveDays).After(now), id, true)
+				ct.PutIf(expire, !keepRun(id) && !h.ended.AddDate(0, 0, pol.ArchiveDays).After(now), id, true)
 			})
 			if state.Application != nil && len(expire) > 0 {
 				for seen, id := map[string]bool{}, state.Application.LastRelease; id != "" && id != floor; {
@@ -3896,7 +3828,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 						break
 					}
 					parent, ok := x.parents[id]
-					need(ok && !seen[id], errors.New("incomplete or cyclic release history"))
+					ct.Ensure(ok && !seen[id], errors.New("incomplete or cyclic release history"))
 					seen[id], id = true, parent
 				}
 			}
@@ -3913,57 +3845,59 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					}
 				}
 			}
-			doIf(digest != "" && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted, func() {
+			ct.DoIf(digest != "" && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted, func() {
 				mutate(func() {
 					prior, changed := state.Feed.Sequence, false
-					doIf(digest != "", func() { changed = e.trimReferenced(ctx, app, &state, ix, protected) })
+					ct.DoIf(digest != "", func() { changed = e.trimReferenced(ctx, app, &state, ix, protected) })
 					for lane := range laneCount {
 						if drop[lane][0] > 0 {
 							q := lane.state(&state.Feed)
 							q.Pages, q.DeadCount, changed = q.Pages[drop[lane][0]:], q.DeadCount-drop[lane][1], true
 						}
 					}
-					doIf(changed || floor != state.HistoryFloor, func() { state.HistoryFloor = floor }, func() { snapshot = must(e.updateTarget(ctx, rec, state, prior)) })
+					ct.DoIf(changed || floor != state.HistoryFloor, func() { state.HistoryFloor = floor }, func() { snapshot = ct.Must(e.updateTarget(ctx, rec, state, prior)) })
 				})
 			})
 			each(state.Feed.Pages, func(k v.EventPage) { ix.pages[k.Name] = true })
 			for lane := range laneCount {
 				each(lane.state(&state.Feed).Pages, func(k v.DeadPage) { ix.pages[k.Name] = true })
 			}
-			each(x.pages, func(pg store.Record) { doIf(!ix.pages[pg.Name], func() { rm(store.Archives, pg) }) })
+			each(x.pages, func(pg store.Record) { ct.DoIf(!ix.pages[pg.Name], func() { rm(store.Archives, pg) }) })
 			for i, id := range slices.SortedFunc(maps.Keys(x.runs), func(a, b string) int { return cmp.Or(x.runs[b].ended.Compare(x.runs[a].ended), strings.Compare(b, a)) }) {
 				item := x.runs[id]
 				if i < pol.KeepRuns || protected.runs[id] || item.held || item.ended.IsZero() || item.ended.AddDate(0, 0, pol.HistoryDays).After(now) || item.incident && x.notices[id].Name == "" {
 					each(item.resources, func(res v.Resource) { used[res] = true })
 					continue
 				}
-				row := must(e.DB.Get(ctx, store.Runs, id))
-				need(sameRecord(row, item.row), errRescan)
+				row := ct.Must(e.DB.Get(ctx, store.Runs, id))
+				ct.Ensure(sameRecord(row, item.row), errRescan)
 				r := decStat[v.Run](row)
-				need(r.Finished() && r.ID == id && r.Target == app.Target && len(r.Blockers()) == 0 && r.Control.Mode != v.Draining, errRescan)
-				sum := v.RunSummary{ID: r.ID, ExternalTaskID: r.ExternalTaskID, Subject: r.Subject, Kind: pick(r.Repair != nil, "repair", pick(r.Restore != nil, "rollback", pick(r.Release != nil, "release", pick(r.Revision == 0 && len(r.History) > 0, func() string { return r.History[len(r.History)-1].Event }, func() string { return "workflow" })()))), State: r.State, Created: r.Created, Ended: *r.EndedAt, Digest: v.Digest(&r), Revision: r.Revision, Revisions: r.Revisions, Release: ptr(r.Release), Restore: slimRestore(r.Restore)}
-				doIf(sum.Release != nil, func() { sum.Release.Protection = nil })
-				each(runResources(&r), func(res v.Resource) { addIf(&sum.Configs, res.Kind == "ConfigMap", res.Name) })
+				ct.Ensure(r.Finished() && r.ID == id && r.Target == app.Target && len(r.Blockers()) == 0 && r.Control.Mode != v.Draining, errRescan)
+				sum := v.RunSummary{ID: r.ID, ExternalTaskID: r.ExternalTaskID, Subject: r.Subject, Kind: ct.Pick(r.Repair != nil, "repair", ct.Pick(r.Restore != nil, "rollback", ct.Pick(r.Release != nil, "release", ct.Pick(r.Revision == 0 && len(r.History) > 0, func() string { return r.History[len(r.History)-1].Event }, func() string { return "workflow" })()))), State: r.State, Created: r.Created, Ended: *r.EndedAt, Digest: v.Digest(&r), Revision: r.Revision, Revisions: r.Revisions, Release: ptr(r.Release), Restore: slimRestore(r.Restore)}
+				ct.DoIf(sum.Release != nil, func() { sum.Release.Protection = nil })
+				each(runResources(&r), func(res v.Resource) { ct.AddIf(&sum.Configs, res.Kind == "ConfigMap", res.Name) })
 				slices.Sort(sum.Configs)
 				archived := e.seal(ctx, summaryName(id), v.Archive{Kind: "run", Target: r.Target, Run: &sum})
-				mutate(func() { need(sameRecord(must(e.DB.Get(ctx, store.Archives, archived.Name)), archived), errRescan) }, func() { e.rm(ctx, store.Runs, row) })
+				mutate(func() {
+					ct.Ensure(sameRecord(ct.Must(e.DB.Get(ctx, store.Archives, archived.Name)), archived), errRescan)
+				}, func() { e.rm(ctx, store.Runs, row) })
 				e.runTargets.del(id)
 				each(revisions[id], func(rev store.Record) { rm(store.Revisions, rev) })
 				delete(x.runs, id)
 			}
 			eachMap(x.notices, func(id string, row store.Record) { call2(!keepRun(id), rm, store.Notices, row) })
 			eachMap(expire, func(id string, _ bool) { rm(store.Archives, x.summaries[id].row) })
-			driver := as[interface {
+			driver := ct.As[interface {
 				ConfigUsers(context.Context, v.Target) (map[string]bool, error)
 				RetireBinding(context.Context, v.Binding, v.BindingState) (bool, error)
 			}](e.Driver)
 			req(driver == nil || state.Run != nil && (!state.Run.Finished() || len(state.Run.Blockers()) > 0 || state.Run.Control.Mode == v.Draining) || state.Application != nil && state.Application.RecoveryRun != "", nil)
 			each(app.Slots, func(slot v.Slot) { used[v.Resource{Kind: "Deployment", Name: slot.Deployment}] = true })
 			used[v.Resource{Kind: "Service", Name: app.Service}], used[v.Resource{Kind: "Service", Name: app.PreviewService}] = true, true
-			putMap(used, app.Route != nil, v.Resource{Kind: "HTTPRoute", Name: ptrOrZero(app.Route).Name}, true)
+			ct.PutIf(used, app.Route != nil, v.Resource{Kind: "HTTPRoute", Name: ct.Deref(app.Route).Name}, true)
 			each(app.Versions, func(a v.Artifact) { protected.configs[a.ConfigMap] = true })
 			each(state.Catalog, func(a v.Registration) { protected.configs[a.ConfigMap] = true })
-			doIf(state.Run != nil, func() { each(runResources(state.Run), func(res v.Resource) { used[res] = true }) })
+			ct.DoIf(state.Run != nil, func() { each(runResources(state.Run), func(res v.Resource) { used[res] = true }) })
 			var users map[string]bool
 			each(x.bindings, func(b bindingItem) {
 				bs, res := b.state, b.spec.Resource
@@ -3978,13 +3912,15 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					}
 					p := bs.Config
 					prot = prot || !pol.CleanConfigs || p.Created.IsZero() || p.Created.AddDate(0, 0, pol.HistoryDays).After(now) || protected.runs[p.RunID]
-					doIf(!prot && users == nil, func() { users = must(driver.ConfigUsers(ctx, app.Target)) })
+					ct.DoIf(!prot && users == nil, func() { users = ct.Must(driver.ConfigUsers(ctx, app.Target)) })
 					if prot = prot || users[res.Name]; prot || p.CleanupAfter.IsZero() || p.CleanupAfter.After(now) {
-						doIf(prot != p.CleanupAfter.IsZero(), func() { p.CleanupAfter = pick(prot, time.Time{}, now.Add(time.Hour)) }, func() { mutate(func() { must(e.DB.Update(ctx, store.Bindings, b.row, bs)) }) })
+						ct.DoIf(prot != p.CleanupAfter.IsZero(), func() { p.CleanupAfter = ct.Pick(prot, time.Time{}, now.Add(time.Hour)) }, func() { mutate(func() { ct.Must(e.DB.Update(ctx, store.Bindings, b.row, bs)) }) })
 						return
 					}
 				}
-				mutate(func() { need(sameRecord(b.row, must(e.DB.Get(ctx, store.Bindings, b.row.Name))), errRescan) }, func() { doIf(must(driver.RetireBinding(ctx, b.spec, bs)), func() { e.rm(ctx, store.Bindings, b.row) }) })
+				mutate(func() { ct.Ensure(sameRecord(b.row, ct.Must(e.DB.Get(ctx, store.Bindings, b.row.Name))), errRescan) }, func() {
+					ct.DoIf(ct.Must(driver.RetireBinding(ctx, b.spec, bs)), func() { e.rm(ctx, store.Bindings, b.row) })
+				})
 			})
 		}); err != nil && !errors.Is(err, errRescan) {
 			slog.Warn("target maintenance deferred", "target", t, "error", safe(err))
@@ -3993,47 +3929,48 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 	})
 	for id, rows := range revisions {
 		if !owners[id] {
-			first = cmp.Or(first, try(func() {
+			first = cmp.Or(first, ct.Try(func() {
 				e.globalMu.Lock()
 				defer e.globalMu.Unlock()
 				hasPending := false
 				e.withMu(func() { hasPending = len(e.pending) > 0 })
 				req(hasPending, nil)
-				check(e.stillLeader(ctx))
-				doIf(!noNF(errOnly(e.DB.Get(ctx, store.Runs, id))), func() { each(rows, func(row store.Record) { e.rm(ctx, store.Revisions, row) }) })
+				ct.Check(e.stillLeader(ctx))
+				ct.DoIf(!noNF(ct.ErrOnly(e.DB.Get(ctx, store.Runs, id))), func() { each(rows, func(row store.Record) { e.rm(ctx, store.Revisions, row) }) })
 			}))
 		}
 	}
 	return first
 }
 func (e *Engine) stillLeader(ctx context.Context) error {
-	return pick(ctx.Err() != nil || e.CheckLeader == nil, func() error { return ctx.Err() }, func() error { return e.CheckLeader(ctx) })()
+	return ct.Pick(ctx.Err() != nil || e.CheckLeader == nil, func() error { return ctx.Err() }, func() error { return e.CheckLeader(ctx) })()
 }
 func (e *Engine) rm(ctx context.Context, kind string, row store.Record) {
-	doIf(noNF(e.DB.Delete(ctx, kind, row)), func() { e.Telemetry.Removed(ctx, kind) })
+	ct.DoIf(noNF(e.DB.Delete(ctx, kind, row)), func() { e.Telemetry.Removed(ctx, kind) })
 }
 func (e *Engine) maintenanceApp(ctx context.Context, t v.Target) (v.Application, string, error) {
 	a, digest, err := e.appSpec(ctx, t)
 	nf := errors.Is(err, store.NotFound)
-	return pick(nf, v.Application{Target: t}, a), pick(nf, "", digest), pick[error](nf, nil, err)
+	return ct.Pick(nf, v.Application{Target: t}, a), ct.Pick(nf, "", digest), ct.Pick[error](nf, nil, err)
 }
 func (e *Engine) RetentionStatus(ctx context.Context, who string, t v.Target) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t)
-	app, _ := must2(e.maintenanceApp(ctx, t))
+	app, _ := ct.Must2(e.maintenanceApp(ctx, t))
 	p, refs, occ, size, runs, summaries := workflow.EffectiveRetention(app.Retention), e.refs(ctx, t, &s), len(s.Catalog), v.Size(s), 0, 0
 	warning := occ*100 >= p.KeepVersions*p.WarnPercent || len(app.Versions)*100 >= workflow.MaxVersions*p.WarnPercent || size*100 >= maxState*p.WarnPercent
-	checks(e.walk(ctx, store.Runs, func(row store.Record) { runs += pick(decSpec[v.RunRef](row).Target == t, 1, 0) }), e.walk(ctx, store.Archives, func(row store.Record) {
+	ct.Check(e.walk(ctx, store.Runs, func(row store.Record) { runs += ct.Pick(decSpec[v.RunRef](row).Target == t, 1, 0) }))
+	ct.Check(e.walk(ctx, store.Archives, func(row store.Record) {
 		req(!strings.HasPrefix(row.Name, "history-"), nil)
 		a := decSpec[v.Archive](row)
-		summaries += pick(a.Target == t && a.Run != nil, 1, 0)
+		summaries += ct.Pick(a.Target == t && a.Run != nil, 1, 0)
 	}))
 	return M{"target": t, "policy": p, "warning": warning, "stateBytes": size, "stateLimit": maxState, "versions": M{"declared": len(app.Versions), "registered": occ, "archivedIdentities": s.PinHistory.Count, "protected": slices.Sorted(maps.Keys(refs.versions)), "remaining": max(0, p.KeepVersions-occ), "limit": workflow.MaxVersions}, "events": M{"floor": s.Feed.Floor, "latestSequence": s.Feed.Sequence, "retained": s.Feed.Sequence - s.Feed.Floor, "subscriptions": len(s.Feed.Subscriptions), "webhookPending": s.Feed.Webhook.Pending + s.Feed.Incidents.Pending, "deadLetters": s.Feed.Webhook.DeadCount + s.Feed.Incidents.DeadCount, "incidentDelivery": s.Feed.Incidents.Delivery, "delivery": s.Feed.Webhook.Delivery}, "history": M{"runs": runs, "archived": summaries, "truncated": s.HistoryFloor != ""}}, nil
 }
 func (e *Engine) Archives(ctx context.Context, who string, t v.Target, category, after string, limit int) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t)
-	limit = pageArgs(limit, 30, 0, in(category, "runs", "pins") && (after == "" || category == "runs" && workflow.Name(after) || category == "pins" && workflow.Version(after)), "expected a runs or pins category with a valid cursor and page size")
+	limit = pageArgs(limit, 30, 0, ct.OneOf(category, "runs", "pins") && (after == "" || category == "runs" && workflow.Name(after) || category == "pins" && workflow.Version(after)), "expected a runs or pins category with a valid cursor and page size")
 	out = M{"target": t, "category": category}
 	if category == "pins" {
 		ix := e.pinIndex(ctx, t, s.PinHistory)
@@ -4051,17 +3988,17 @@ func (e *Engine) Archives(ctx context.Context, who string, t v.Target, category,
 	items, next := walkPage(e, ctx, store.Archives, after, limit, func(x v.RunSummary) string { return x.ID }, func(row store.Record, p *orderedPage[v.RunSummary]) {
 		req(!strings.HasPrefix(row.Name, "history-") || row.Name <= summaryName(after), nil)
 		if a := decSpec[v.Archive](row); a.Target == t {
-			need(a.Kind == "run" && a.Run != nil && summaryName(a.Run.ID) == row.Name, errors.New("invalid run archive"))
+			ct.Ensure(a.Kind == "run" && a.Run != nil && summaryName(a.Run.ID) == row.Name, errors.New("invalid run archive"))
 			p.add(*a.Run)
 		}
 	})
 	return pageOut(out, items, next), nil
 }
 func (e *Engine) tagAt(ts time.Time) string {
-	return pick(e.RestoreFloor.IsZero() || ts.After(e.RestoreFloor.Add(maxIDSkew)), "", "dr"+v.Hash(e.RestoreFloor.UTC().Format(time.RFC3339Nano))[:24]+"-")
+	return ct.Pick(e.RestoreFloor.IsZero() || ts.After(e.RestoreFloor.Add(maxIDSkew)), "", "dr"+v.Hash(e.RestoreFloor.UTC().Format(time.RFC3339Nano))[:24]+"-")
 }
 func (e *Engine) RequestIDTag() string {
-	return pick(e.RestoreFloor.IsZero(), "", e.tagAt(e.now().Truncate(time.Second)))
+	return ct.Pick(e.RestoreFloor.IsZero(), "", e.tagAt(e.now().Truncate(time.Second)))
 }
 func reqTime(id string, now time.Time) time.Time {
 	failAny(id == "", 400, "REQUEST_ID_REQUIRED", "Idempotency-Key is required", !keyPattern.MatchString(id), 400, "REQUEST_ID_INVALID", "expected UTC timestamp and unique suffix, e.g. 20261226T073000Z-orders-01")
@@ -4070,26 +4007,26 @@ func reqTime(id string, now time.Time) time.Time {
 	return ts
 }
 func (e *Engine) cutoff(ctx context.Context) (t time.Time, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	if rec, gerr := e.DB.Get(ctx, store.Targets, watermark); noNF(gerr) {
-		t = ptrOrZero(decStat[v.TargetState](rec).Cutoff)
+		t = ct.Deref(decStat[v.TargetState](rec).Cutoff)
 	}
 	return t, nil
 }
 func (e *Engine) validNewID(ctx context.Context, id string, now time.Time) (expires time.Time, err error) {
-	defer catch(&err)
-	ts, cut := reqTime(id, now), must(e.cutoff(ctx))
+	defer ct.Catch(&err)
+	ts, cut := reqTime(id, now), ct.Must(e.cutoff(ctx))
 	expires = ts.Add(e.Retention)
 	fail(!expires.After(now) || !ts.After(cut) || !strings.HasPrefix(id[len(v.TimeLayout)+1:], e.tagAt(ts)), 410, "REQUEST_ID_EXPIRED", "request ID expired, inspect existing runs and do not issue a replacement automatically")
 	return expires, nil
 }
 func (e *Engine) Collect(ctx context.Context) (err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	now, cutoff := e.now(), time.Time{}
 	func() {
 		defer e.unlockTarget(e.lockTargetID(watermark))
-		cutoff = pick(e.RestoreFloor.After(now.Add(-e.Retention)), e.RestoreFloor, now.Add(-e.Retention))
-		markRow := must(store.Ensure(ctx, e.DB, store.Targets, watermark, v.Target{Namespace: "agentcd", App: "retention"}))
+		cutoff = ct.Pick(e.RestoreFloor.After(now.Add(-e.Retention)), e.RestoreFloor, now.Add(-e.Retention))
+		markRow := ct.Must(store.Ensure(ctx, e.DB, store.Targets, watermark, v.Target{Namespace: "agentcd", App: "retention"}))
 		cur := decStat[v.TargetState](markRow)
 		adv := !e.RestoreFloor.IsZero() && (cur.RestoredAt == nil || cur.RestoredAt.Before(e.RestoreFloor))
 		if cur.Cutoff != nil && !cur.Cutoff.Before(cutoff) {
@@ -4097,13 +4034,13 @@ func (e *Engine) Collect(ctx context.Context) (err error) {
 				return
 			}
 		}
-		setIf(&cur.RestoredAt, adv, valPtr(e.RestoreFloor))
+		ct.SetIf(&cur.RestoredAt, adv, new(e.RestoreFloor))
 		cur.Cutoff = &cutoff
-		must(e.DB.Update(ctx, store.Targets, markRow, cur))
+		ct.Must(e.DB.Update(ctx, store.Targets, markRow, cur))
 	}()
 	return e.walk(ctx, store.Requests, func(row store.Record) {
 		reqRow, status := dec[v.Request, v.RequestState](row)
-		req(!in(status.State, "Applied", "Rejected") || reqRow.Expires.After(now) || reqTime(reqRow.ID, reqRow.Received).After(cutoff), nil)
+		req(!ct.OneOf(status.State, "Applied", "Rejected") || reqRow.Expires.After(now) || reqTime(reqRow.ID, reqRow.Received).After(cutoff), nil)
 		defer e.unlockTarget(e.lockTarget(reqRow.Target))
 		// BUG-20 (STAB-05): treat a deleted/absent target as idle instead of aborting Collect.
 		_, state, terr := e.target(ctx, reqRow.Target, false)
@@ -4120,7 +4057,7 @@ func validTargetCursor(s string) bool {
 }
 func pageArgs(limit, def int, wait time.Duration, ok bool, msg string) int {
 	limit = cmp.Or(limit, def)
-	fail(!ok || limit < 1 || limit > contract.MaxPageSize || wait < 0 || wait > 30*time.Second, 400, "INVALID_PAGE", msg)
+	fail(!ok || limit < 1 || limit > ct.MaxPageSize || wait < 0 || wait > 30*time.Second, 400, "INVALID_PAGE", msg)
 	return limit
 }
 func pageOut(out M, items any, next string) M {
@@ -4130,20 +4067,20 @@ func pageOut(out M, items any, next string) M {
 }
 func slimRestore(rb *v.Restore) *v.Restore {
 	cp := ptr(rb)
-	doIf(cp != nil, func() { cp.Operations = nil })
+	ct.DoIf(cp != nil, func() { cp.Operations = nil })
 	return cp
 }
 func canAct(ctx context.Context, a policy.Access, who string, t v.Target, act string) bool {
-	return errOnly(a.Check(ctx, who, t, v.Action{Type: act})) == nil
+	return ct.ErrOnly(a.Check(ctx, who, t, v.Action{Type: act})) == nil
 }
 func canTargetErr(ctx context.Context, auth policy.Access, who string, t v.Target, act string) (bool, error) {
 	_, err := auth.Check(ctx, who, t, v.Action{Type: act})
 	var f *v.Error
-	return err == nil, pick[error](err != nil && !(errors.As(err, &f) && f.Status == 403), err, nil)
+	return err == nil, ct.Pick[error](err != nil && !(errors.As(err, &f) && f.Status == 403), err, nil)
 }
 func makeInv(tool string, args M, req, choices []string) invocation {
-	role := contract.ToolRole(tool)
-	return invocation{RequiresRole: pick(role != "core", role, ""), Tool: tool, Arguments: args, Required: req, Choices: choices}
+	role := ct.ToolRole(tool)
+	return invocation{RequiresRole: ct.Pick(role != "core", role, ""), Tool: tool, Arguments: args, Required: req, Choices: choices}
 }
 func (p *orderedPage[T]) accepts(k string) bool {
 	return k > p.after && (len(p.items) <= p.limit || k < p.key(p.items[p.limit]))
@@ -4156,11 +4093,11 @@ func (p *orderedPage[T]) add(item T) {
 	}
 }
 func (e *Engine) walk(ctx context.Context, kind string, fn func(store.Record)) error {
-	return store.Walk(ctx, e.DB, kind, func(row store.Record) error { return try(func() { fn(row) }) })
+	return store.Walk(ctx, e.DB, kind, func(row store.Record) error { return ct.Try(func() { fn(row) }) })
 }
 func walkPage[T any](e *Engine, ctx context.Context, kind, after string, limit int, key func(T) string, fn func(store.Record, *orderedPage[T])) ([]T, string) {
 	p := orderedPage[T]{after, limit, key, make([]T, 0, limit+1)}
-	check(e.walk(ctx, kind, func(row store.Record) { fn(row, &p) }))
+	ct.Check(e.walk(ctx, kind, func(row store.Record) { fn(row, &p) }))
 	if len(p.items) <= p.limit {
 		return p.items, ""
 	}
@@ -4168,7 +4105,7 @@ func walkPage[T any](e *Engine, ctx context.Context, kind, after string, limit i
 }
 func (e *Engine) pollWait(ctx context.Context, key string, wait, step time.Duration, probe func(context.Context, bool) (bool, error)) error {
 	if ctx = store.Polling(ctx); wait == 0 {
-		return errOnly(probe(ctx, true))
+		return ct.ErrOnly(probe(ctx, true))
 	}
 	for deadline := time.Now().Add(wait); ; {
 		ch, done := e.watch(key)
@@ -4211,10 +4148,10 @@ func (e *Engine) decodeAppEnt(row store.Record, t v.Target) (ent *appEnt, err er
 	if c, ok := getVer(&e.apps, row); ok && c.spec.Target == t {
 		return c, nil
 	}
-	err = try(func() {
+	err = ct.Try(func() {
 		var app v.Application
-		failAny(contract.Strict(row.Spec, &app) != nil || app.Target != t, 422, "INVALID_APPLICATION", fmt.Sprintf("invalid application declaration for %s", t), len(app.Versions) > workflow.MaxVersions, 422, "INVALID_PLAN", "too many static versions")
-		check(workflow.Application(app))
+		failAny(ct.Strict(row.Spec, &app) != nil || app.Target != t, 422, "INVALID_APPLICATION", fmt.Sprintf("invalid application declaration for %s", t), len(app.Versions) > workflow.MaxVersions, 422, "INVALID_PLAN", "too many static versions")
+		ct.Check(workflow.Application(app))
 		app.Risk, app.Versions, app.Slots, app.Percentages = workflow.EffectiveRisk(app), slices.Clip(app.Versions), slices.Clip(app.Slots), slices.Clip(app.Percentages)
 		dig, st, meta := v.Digest([]any{row.UID, app}), v.ApplicationState{Mode: "active"}, tMeta(t)
 		adig := v.Digest([]any{dig, st})
@@ -4227,22 +4164,22 @@ func (r *releaseView) buildHist() {
 	if rel := r.Release; rel != nil {
 		m := M{"runId": r.ID, "runState": r.State, "createdAt": r.Created, "endedAt": r.EndedAt, "result": rel.Result, "candidate": rel.Candidate, "from": rel.Stable, "promotedAt": rel.PromotedAt, "restoredAt": rel.RestoredAt}
 		putOpt(m, "externalTaskId", r.ExternalTaskID, "outcome", rel.FinalOutcome, "rollbackLimits", rel.RollbackLimits, "incident", rel.Incident, "protection", rel.Protection, "rollback", r.Restore)
-		putIf(m, len(rel.RollbackLimits) > 0, "rollbackScope", v.RollbackScope, in(rel.Result, "Adopted", "Promoted"), "effectiveVersion", rel.Candidate.Version, rel.Result == "Restored" && rel.Stable != nil, "effectiveVersion", ptrOrZero(rel.Stable).Version, r.Restore != nil && r.Restore.SourceRunID != "", "from", rel.Candidate, r.Restore != nil && r.Restore.SourceRunID != "", "restoredTarget", rel.Stable)
+		putIf(m, len(rel.RollbackLimits) > 0, "rollbackScope", v.RollbackScope, ct.OneOf(rel.Result, "Adopted", "Promoted"), "effectiveVersion", rel.Candidate.Version, rel.Result == "Restored" && rel.Stable != nil, "effectiveVersion", ct.Deref(rel.Stable).Version, r.Restore != nil && r.Restore.SourceRunID != "", "from", rel.Candidate, r.Restore != nil && r.Restore.SourceRunID != "", "restoredTarget", rel.Stable)
 		r.histTmpl = m
 	}
 }
 func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 	if c, ok := getVer(&e.targets, rec); ok {
-		need(c.target == t, errTargetMismatch)
+		ct.Ensure(c.target == t, errTargetMismatch)
 		return c
 	}
 	var st v.TargetState
-	check(decodeTarget(rec, t, &st))
+	ct.Check(decodeTarget(rec, t, &st))
 	st.RollbackLimits, st.Catalog = slices.Clip(st.RollbackLimits), slices.Clip(st.Catalog)
 	snap := &targetSnap{target: t, meta: tMeta(t), state: st, cluster: e.Cluster}
-	doIf(st.Application != nil, func() { snap.stateAny = *st.Application })
+	ct.DoIf(st.Application != nil, func() { snap.stateAny = *st.Application })
 	if r := st.Run; r != nil {
-		need(r.Target == t, errRunMismatch)
+		ct.Ensure(r.Target == t, errRunMismatch)
 		snap.runView = &releaseView{ExternalTaskID: r.ExternalTaskID, RunRef: v.RunRef{ID: r.ID, Target: r.Target, Subject: r.Subject}, State: r.State, Revision: r.Revision, Created: r.Created, EndedAt: r.EndedAt, Release: r.Release, Restore: r.Restore}
 		snap.runView.buildHist()
 		base := func(k string) M {
@@ -4256,11 +4193,11 @@ func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 			s := &r.Steps[i]
 			dec := s.State == v.Waiting && s.Type == "decision"
 			latest[s.StepID], hasDecDeadline = i, hasDecDeadline || dec && s.Deadline != nil
-			addIf(&snap.active, in(s.State, v.Started, v.Waiting), s.StepID)
-			addIf(&snap.decIndices, dec, i)
-			addIf(&snap.unknownIDs, s.State == v.Unknown, s.ID)
-			addIf(&sumAttempts, in(s.State, v.Unknown, v.Started, v.Waiting) || (s.Manual || s.Job != nil) && i == len(r.Steps)-1, makeFact(*s))
-			snap.hasRestore = snap.hasRestore || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil && in(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
+			ct.AddIf(&snap.active, ct.OneOf(s.State, v.Started, v.Waiting), s.StepID)
+			ct.AddIf(&snap.decIndices, dec, i)
+			ct.AddIf(&snap.unknownIDs, s.State == v.Unknown, s.ID)
+			ct.AddIf(&sumAttempts, ct.OneOf(s.State, v.Unknown, v.Started, v.Waiting) || (s.Manual || s.Job != nil) && i == len(r.Steps)-1, makeFact(*s))
+			snap.hasRestore = snap.hasRestore || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil && ct.OneOf(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
 		}
 		if len(snap.decIndices) == 1 {
 			a := &r.Steps[snap.decIndices[0]]
@@ -4273,7 +4210,7 @@ func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 					remIDs, remSteps, staticPlan = append(remIDs, s.ID), append(remSteps, s), staticPlan && (!ok || r.Steps[idx].State != v.Ready && r.Steps[idx].RetryAt == nil)
 				}
 			}
-			setIf(&snap.remPlan, staticPlan, &v.Plan{Protect: r.Plan.Protect, Steps: remSteps})
+			ct.SetIf(&snap.remPlan, staticPlan, &v.Plan{Protect: r.Plan.Protect, Steps: remSteps})
 		}
 		snap.hasGateReviews, snap.issuesStatic, snap.outcomeStatic = r.Release != nil && r.Release.ApprovalPolicy.Required() > 0 && r.Restore == nil && !r.Finished() && r.Control.Mode == v.Managed, len(snap.decIndices) == 0 || r.Restore != nil || r.Release == nil || r.Release.Incident != nil || r.Release.ApprovalPolicy.StartUTC == "" && r.Release.ApprovalPolicy.EndUTC == "" && r.Release.ApprovalPolicy.Required() == 0, r.Finished() || !hasDecDeadline && (r.Control.Mode != v.Delegated || r.Control.LeaseUntil == nil)
 		snap.ctxTmpl = e.buildBaseCtx(r, snap.blockers, remIDs, sumAttempts, latest, snap.cursor, snap.hasGateReviews, snap.issuesStatic, snap.outcomeStatic)
@@ -4282,7 +4219,7 @@ func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 	return snap
 }
 func (e *Engine) buildBaseCtx(r *v.Run, blockers, remIDs []string, attempts []attemptFact, latest map[string]int, cur string, hasGates, staticIssues, staticOutcome bool) M {
-	ctx := M{"cluster": e.Cluster, "runId": r.ID, "target": tMeta(r.Target).val, "runState": r.State, "appliedRevision": r.Revision, "controlEpoch": r.Control.Epoch, "control": r.Control, "cursor": cur, "finished": r.Finished(), "archived": r.Archived, "submittedBy": r.Subject, "blockingOperations": pick(len(blockers) > 0, blockers, emptyStrings), "remainingSteps": pick(len(remIDs) > 0, remIDs, emptyStrings), "issues": emptyDiags}
+	ctx := M{"cluster": e.Cluster, "runId": r.ID, "target": tMeta(r.Target).val, "runState": r.State, "appliedRevision": r.Revision, "controlEpoch": r.Control.Epoch, "control": r.Control, "cursor": cur, "finished": r.Finished(), "archived": r.Archived, "submittedBy": r.Subject, "blockingOperations": ct.Pick(len(blockers) > 0, blockers, emptyStrings), "remainingSteps": ct.Pick(len(remIDs) > 0, remIDs, emptyStrings), "issues": emptyDiags}
 	putOpt(ctx, "externalTaskId", r.ExternalTaskID, "rollback", slimRestore(r.Restore), "attempts", attempts)
 	if rel := r.Release; rel != nil {
 		vref := func(x v.VersionRef) M {
@@ -4290,7 +4227,7 @@ func (e *Engine) buildBaseCtx(r *v.Run, blockers, remIDs []string, attempts []at
 		}
 		rs := M{"result": rel.Result, "strategy": rel.Strategy, "candidate": vref(rel.Candidate)}
 		putOpt(rs, "protection", rel.Protection, "incident", rel.Incident, "rollbackLimits", rel.RollbackLimits)
-		putIf(rs, rel.Stable != nil, "stable", vref(ptrOrZero(rel.Stable)), rel.FinalOutcome == nil, "risk", rel.Risk)
+		putIf(rs, rel.Stable != nil, "stable", vref(ct.Deref(rel.Stable)), rel.FinalOutcome == nil, "risk", rel.Risk)
 		ctx["release"] = rs
 		put(ctx, !hasGates, "reviews", emptyGates)
 		if r.Restore == nil && !r.Finished() && rel.Incident == nil {
@@ -4298,9 +4235,9 @@ func (e *Engine) buildBaseCtx(r *v.Run, blockers, remIDs []string, attempts []at
 				if gate := &r.Steps[i]; gate.Type == "decision" && gate.State == v.Waiting && !gate.Manual {
 					if idx := workflow.Index(r.Plan, gate.StepID); idx >= 1 {
 						li, ok := latest[r.Plan.Steps[idx-1].ID]
-						ready, stage := pick(latest == nil, workflow.Latest(r, r.Plan.Steps[idx-1].ID), pick(ok, &r.Steps[li], nil)), pick(rel.Stable == nil, "bootstrap", rel.Strategy)
+						ready, stage := ct.Pick(latest == nil, workflow.Latest(r, r.Plan.Steps[idx-1].ID), ct.Pick(ok, &r.Steps[li], nil)), ct.Pick(rel.Stable == nil, "bootstrap", rel.Strategy)
 						if workflow.Done(ready) && ready.EndedAt != nil && (stage != "canary" || idx >= 2 && r.Plan.Steps[idx-2].Action.Traffic != nil && r.Plan.Steps[idx-2].Action.Traffic.Percent != nil) {
-							ctx["stage"], ctx["configuredTrafficPercent"], ctx["decisionDeadline"], ctx["stageReadyAt"] = stage, pick(stage == "canary", ptrOrZero(ptrOrZero(r.Plan.Steps[max(0, idx-2)].Action.Traffic).Percent), 100), gate.Deadline, ready.EndedAt
+							ctx["stage"], ctx["configuredTrafficPercent"], ctx["decisionDeadline"], ctx["stageReadyAt"] = stage, ct.Pick(stage == "canary", ct.Deref(ct.Deref(r.Plan.Steps[max(0, idx-2)].Action.Traffic).Percent), 100), gate.Deadline, ready.EndedAt
 							put(ctx, ready.Type == "routeReady", "routeAcceptedAt", ready.EndedAt)
 						}
 					}
@@ -4311,14 +4248,14 @@ func (e *Engine) buildBaseCtx(r *v.Run, blockers, remIDs []string, attempts []at
 	} else {
 		putOpt(ctx, "rollbackLimits", runLimits(r))
 	}
-	doIf(staticIssues, func() { putOpt(ctx, "issues", e.explainWithLatest(r, latest)) })
-	doIf(staticOutcome, func() { ctx["outcome"] = deliveryOutcome(r, time.Time{}) })
+	ct.DoIf(staticIssues, func() { putOpt(ctx, "issues", e.explainWithLatest(r, latest)) })
+	ct.DoIf(staticOutcome, func() { ctx["outcome"] = deliveryOutcome(r, time.Time{}) })
 	return ctx
 }
 func (e *Engine) application(ctx context.Context, who string, t v.Target) (a application, err error) {
-	defer catch(&err)
-	check(tMeta(t).err)
-	a.auth = must(e.readAccess(ctx, who, t))
+	defer ct.Catch(&err)
+	ct.Check(tMeta(t).err)
+	a.auth = ct.Must(e.readAccess(ctx, who, t))
 	ent, aerr := e.appSpecEnt(ctx, t)
 	checkNF(aerr, 404, "APP_NOT_FOUND", "no application is registered for %s", t)
 	a.ent, a.spec, a.digest, a.cachedDigest, a.sumTmpl = ent, ent.spec, ent.digest, ent.activeDigest, ent.activeSum
@@ -4328,8 +4265,8 @@ func (e *Engine) application(ctx context.Context, who string, t v.Target) (a app
 func (e *Engine) applyTargetRec(ctx context.Context, a *application, rec store.Record) {
 	snap := e.targetSnap(rec, a.spec.Target)
 	st := &snap.state
-	setIf(&a.state, st.Application != nil, ptrOrZero(st.Application))
-	doIf(st.PinHistory.Count != 0 && len(a.spec.Versions) > 0, func() { e.pinIndex(ctx, a.spec.Target, st.PinHistory).validate(a.spec) })
+	ct.SetIf(&a.state, st.Application != nil, ct.Deref(st.Application))
+	ct.DoIf(st.PinHistory.Count != 0 && len(a.spec.Versions) > 0, func() { e.pinIndex(ctx, a.spec.Target, st.PinHistory).validate(a.spec) })
 	a.limits, a.historyFloor, a.catalog, a.targetRecord, a.current, a.snap = st.RollbackLimits, st.HistoryFloor, st.Catalog, rec, snap.runView, snap
 	if a.digest != "" {
 		if p := snap.sumCache.Load(); p != nil && p.appDig == a.digest {
@@ -4353,13 +4290,13 @@ func (e *Engine) loadAppState(ctx context.Context, a *application, index store.T
 func (a *application) busy() bool       { return a.current != nil && a.current.EndedAt == nil }
 func (a application) appDigest() string { return v.Digest([]any{a.digest, a.state}) }
 func (a application) idleSlot() v.Slot {
-	return pick(a.state.Stable != nil && a.state.Stable.Slot == a.spec.Slots[0], a.spec.Slots[1], a.spec.Slots[0])
+	return ct.Pick(a.state.Stable != nil && a.state.Stable.Slot == a.spec.Slots[0], a.spec.Slots[1], a.spec.Slots[0])
 }
 func (a *application) buildSummary(dig string) M {
 	out := M{"target": tMeta(a.spec.Target).val, "state": a.state, "appDigest": dig, "strategy": a.spec.Strategy, "nextSlot": a.idleSlot()}
 	put(out, len(a.limits) > 0, "rollbackScope", v.RollbackScope)
 	putOpt(out, "rollbackLimits", a.limits)
-	doIf(a.busy(), func() { out["activeRunId"], out["runState"] = a.current.ID, a.current.State }, func() { putOpt(out, "protection", ptrOrZero(a.current.Release).Protection) })
+	ct.DoIf(a.busy(), func() { out["activeRunId"], out["runState"] = a.current.ID, a.current.State }, func() { putOpt(out, "protection", ct.Deref(a.current.Release).Protection) })
 	return out
 }
 func (a *application) summary() M {
@@ -4369,24 +4306,24 @@ func (a *application) summary() M {
 	return a.buildSummary(cmp.Or(a.cachedDigest, a.appDigest()))
 }
 func (e *Engine) targetRead(ctx context.Context, who string, t v.Target, extra ...string) (policy.Access, v.TargetState) {
-	check(workflow.Target(t))
-	auth := must(e.readAccess(ctx, who, t))
-	each(extra, func(act string) { must(auth.Check(ctx, who, t, v.Action{Type: act})) })
+	ct.Check(workflow.Target(t))
+	auth := ct.Must(e.readAccess(ctx, who, t))
+	each(extra, func(act string) { ct.Must(auth.Check(ctx, who, t, v.Action{Type: act})) })
 	_, s, terr := e.target(ctx, t, false)
 	noNF(terr)
 	return auth, s
 }
 func (e *Engine) Applications(ctx context.Context, who, after string, limit int) (out M, err error) {
-	defer catch(&err)
-	limit, auth, rows, next := pageArgs(limit, 30, 0, true, "invalid page size"), must(policy.Snapshot(ctx, e.Policy)), make([]store.Record, 0, min(limit+1, 32)), ""
-	check(store.Walk(ctx, e.DB, store.Applications, func(row store.Record) error {
+	defer ct.Catch(&err)
+	limit, auth, rows, next := pageArgs(limit, 30, 0, true, "invalid page size"), ct.Must(policy.Snapshot(ctx, e.Policy)), make([]store.Record, 0, min(limit+1, 32)), ""
+	ct.Check(store.Walk(ctx, e.DB, store.Applications, func(row store.Record) error {
 		ns, app, ok := strings.Cut(row.Name, ".")
 		t := v.Target{Namespace: ns, App: app}
 		if row.Name <= after || !ok || tMeta(t).err != nil {
 			return nil
 		}
 		ok, cerr := canTargetErr(ctx, auth, who, t, "read")
-		addIf(&rows, cerr == nil && ok, row)
+		ct.AddIf(&rows, cerr == nil && ok, row)
 		return cerr
 	}))
 	slices.SortFunc(rows, func(a, b store.Record) int { return strings.Compare(a.Name, b.Name) })
@@ -4411,7 +4348,7 @@ func (e *Engine) Applications(ctx context.Context, who, after string, limit int)
 		ent, derr := e.decodeAppEnt(row, t)
 		if derr != nil {
 			var f *v.Error
-			need(errors.As(derr, &f) && f.Status == 422, derr)
+			ct.Ensure(errors.As(derr, &f) && f.Status == 422, derr)
 			items[i] = M{"target": tMeta(t).val, "error": f}
 			continue
 		}
@@ -4422,43 +4359,43 @@ func (e *Engine) Applications(ctx context.Context, who, after string, limit int)
 	return pageOut(make(M, 2), items, next), nil
 }
 func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, view string) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	retIf(view == "diagnosis", func() { out, err = e.Diagnose(ctx, who, t) })
-	a, all := must(e.application(ctx, who, t)), view == "" || view == "all"
-	fail(!all && !in(view, "summary", "permissions", "live"), 400, "INVALID_ARGUMENT", "unknown application view")
+	a, all := ct.Must(e.application(ctx, who, t)), view == "" || view == "all"
+	fail(!all && !ct.OneOf(view, "summary", "permissions", "live"), 400, "INVALID_ARGUMENT", "unknown application view")
 	out, app := a.summary(), a.spec
 	out["artifactPolicy"], out["approval"], out["windowOpen"] = app.ArtifactPolicy, app.Approval, app.Approval.Open(e.now())
 	if all || view == "summary" {
 		app.Versions, app.ArtifactSource = slices.Clone(app.Versions), ptr(app.ArtifactSource)
 		eachPtr(app.Versions, func(ver *v.Artifact) { ver.Config = nil })
-		doIf(app.ArtifactSource != nil, func() { app.ArtifactSource.Config = nil })
+		ct.DoIf(app.ArtifactSource != nil, func() { app.ArtifactSource.Config = nil })
 		out["application"] = app
 		req(!all, nil)
 	}
 	out["risk"] = app.Risk
 	if all || view == "permissions" {
 		allowed := make([]string, 0, len(allPermActions))
-		each(allPermActions, func(k string) { addIf(&allowed, canAct(ctx, a.auth, who, t, k), k) })
+		each(allPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, a.auth, who, t, k), k) })
 		has := func(k string) bool { return slices.Contains(allowed, k) }
-		out["grants"], out["managedPlan"], out["canSubscribe"], out["rules"], out["patrol"], out["retention"], out["constraints"], out["canRegister"], out["canAdoptPlan"], out["canPlan"] = allowed, true, has("subscribe"), must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention), "Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.", a.state.Mode == "active" && app.ArtifactSource != nil && has("register"), a.canAdopt() && has("adopt"), a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		out["grants"], out["managedPlan"], out["canSubscribe"], out["rules"], out["patrol"], out["retention"], out["constraints"], out["canRegister"], out["canAdoptPlan"], out["canPlan"] = allowed, true, has("subscribe"), ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention), "Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.", a.state.Mode == "active" && app.ArtifactSource != nil && has("register"), a.canAdopt() && has("adopt"), a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		req(!all, nil)
 	}
-	st := ptrOrZero(a.snap).state
+	st := ct.Deref(a.snap).state
 	live, insp := e.liveTarget(ctx, t, st.Run)
 	cands, d := []v.AdoptionCandidate(nil), driverAs[applicationDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "application inspection requires a lifecycle executor")
-	if ad := as[interface {
+	if ad := ct.As[interface {
 		AdoptionCandidate(context.Context, v.Application, v.Slot) (*v.AdoptionCandidate, error)
 	}](e.Driver); ad != nil && a.canAdopt() && canAct(ctx, a.auth, who, t, "adopt") {
 		cands = []v.AdoptionCandidate{}
 		for _, slot := range a.spec.Slots {
-			if errOnly(a.auth.Check(ctx, who, t, v.Action{Type: "deploy", Name: slot.Deployment})) != nil {
+			if ct.ErrOnly(a.auth.Check(ctx, who, t, v.Action{Type: "deploy", Name: slot.Deployment})) != nil {
 				continue
 			}
-			item, r := must(ad.AdoptionCandidate(ctx, a.spec, slot)), v.Resource{Kind: "Deployment", Name: slot.Deployment}
-			if row, found := must2(e.getOpt(ctx, store.Bindings, r.BindingName(t.Namespace))); item != nil && (!found || checkClaim(row, t, v.Baseline{Resource: r, UID: item.UID}) == nil) {
+			item, r := ct.Must(ad.AdoptionCandidate(ctx, a.spec, slot)), v.Resource{Kind: "Deployment", Name: slot.Deployment}
+			if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, r.BindingName(t.Namespace))); item != nil && (!found || checkClaim(row, t, v.Baseline{Resource: r, UID: item.UID}) == nil) {
 				item.MatchingVersions = []string{}
 				for _, x := range a.spec.Versions {
-					addIf(&item.MatchingVersions, x.Image == item.Image && x.Replicas == item.Replicas, x.Version)
+					ct.AddIf(&item.MatchingVersions, x.Image == item.Image && x.Replicas == item.Replicas, x.Version)
 				}
 				cands = append(cands, *item)
 			}
@@ -4468,25 +4405,25 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 	putIf(out, st.Readiness != nil && st.Readiness.Generation == a.state.Generation, "lastReadiness", st.Readiness, st.Inspection != nil && st.Application != nil && st.Inspection.Generation == st.Application.Generation, "lastInspection", st.Inspection, cands != nil, "adoptionCandidates", cands)
 	putOpt(out, "drift", live["drift"])
 	chk := func(k, issue string, cerr error) { putIf(out, true, k, cerr == nil, cerr != nil, issue, safe(cerr)) }
-	doIf(app.Route != nil, func() { out["route"] = app.Route }, func() { chk("gatewayReady", "gatewayIssue", d.GatewayStatus(ctx, t, app.Route.Gateway)) })
-	doIf(a.state.Stable != nil && !a.busy(), func() { chk("stableVerified", "stableIssue", insp.CheckStable(ctx, app, *a.state.Stable)) })
-	doIf(all, func() { out["diagnosis"] = must(e.diagnose(ctx, who, t, a.auth, st, a.spec, a.digest, nil)) })
+	ct.DoIf(app.Route != nil, func() { out["route"] = app.Route }, func() { chk("gatewayReady", "gatewayIssue", d.GatewayStatus(ctx, t, app.Route.Gateway)) })
+	ct.DoIf(a.state.Stable != nil && !a.busy(), func() { chk("stableVerified", "stableIssue", insp.CheckStable(ctx, app, *a.state.Stable)) })
+	ct.DoIf(all, func() { out["diagnosis"] = ct.Must(e.diagnose(ctx, who, t, a.auth, st, a.spec, a.digest, nil)) })
 	return out, nil
 }
 func (e *Engine) Run(ctx context.Context, who, id string) (out v.Response, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	r, _ := e.readRunSnap(store.Polling(ctx), who, id, false)
-	e.describe(ctx, must(e.readAccess(ctx, who, r.Target)), who, r, &out)
+	e.describe(ctx, ct.Must(e.readAccess(ctx, who, r.Target)), who, r, &out)
 	return out, nil
 }
 func (e *Engine) runReadError(ctx context.Context, who, id string, err error) error {
 	if !errors.Is(err, store.NotFound) {
 		return err
 	}
-	return try(func() {
-		a := decSpecOK[v.Archive](must(e.DB.Get(ctx, store.Archives, summaryName(id))), store.NotFound)
-		need(a.Kind == "run" && a.Run != nil && a.Run.ID == id && workflow.Target(a.Target) == nil, store.NotFound)
-		check(e.readable(ctx, who, a.Target))
+	return ct.Try(func() {
+		a := decSpecOK[v.Archive](ct.Must(e.DB.Get(ctx, store.Archives, summaryName(id))), store.NotFound)
+		ct.Ensure(a.Kind == "run" && a.Run != nil && a.Run.ID == id && workflow.Target(a.Target) == nil, store.NotFound)
+		ct.Check(e.readable(ctx, who, a.Target))
 		fail(true, 410, "RUN_ARCHIVED", "full run expired, read the summary with archive_list for %s/%s", a.Target.Namespace, a.Target.App)
 	})
 }
@@ -4503,18 +4440,18 @@ func (e *Engine) readRunSnap(ctx context.Context, who, id string, readOnly bool)
 	} else {
 		r, err = e.archivedRun(ctx, ent.target, id)
 	}
-	check(e.runReadError(ctx, who, id, err))
+	ct.Check(e.runReadError(ctx, who, id, err))
 	return r, nil
 }
 func (e *Engine) Revision(ctx context.Context, who, id string, n int) (rev v.Revision, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	r, _ := e.readRunSnap(ctx, who, id, false)
-	check(e.readable(ctx, who, r.Target))
-	need(n > 0 && n <= len(r.Revisions), store.NotFound)
+	ct.Check(e.readable(ctx, who, r.Target))
+	ct.Ensure(n > 0 && n <= len(r.Revisions), store.NotFound)
 	return e.revEntry(ctx, r.Revisions[n-1]).rev, nil
 }
 func (e *Engine) Target(ctx context.Context, who string, t v.Target) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	auth, st := e.targetRead(ctx, who, t)
 	out, _ = e.liveTarget(ctx, t, st.Run)
 	if st.Run != nil {
@@ -4523,23 +4460,23 @@ func (e *Engine) Target(ctx context.Context, who string, t v.Target) (out M, err
 		desc.Run, out["current"] = nil, desc
 	}
 	allowed := make([]string, 0, len(targetPermActions))
-	each(targetPermActions, func(k string) { addIf(&allowed, canAct(ctx, auth, who, t, k), k) })
+	each(targetPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, auth, who, t, k), k) })
 	out["allowedActions"] = allowed
 	return out, nil
 }
 func (e *Engine) liveTarget(ctx context.Context, t v.Target, run *v.Run) (M, executor.Inspection) {
 	var bindings []executor.BoundResource
-	check(e.walk(ctx, store.Bindings, func(row store.Record) {
+	ct.Check(e.walk(ctx, store.Bindings, func(row store.Record) {
 		b := decSpec[v.Binding](row)
 		reqAny(b.Target != t, nil, row.Name != b.Resource.BindingName(t.Namespace), errors.New("binding identity mismatch"))
 		bindings = append(bindings, executor.BoundResource{Binding: b, UID: decStat[v.BindingState](row).UID})
 	}))
-	insp := must(e.Driver.Observe(ctx, t, bindings))
+	insp := ct.Must(e.Driver.Observe(ctx, t, bindings))
 	out := M{"target": t, "live": insp.Live()}
 	if run != nil {
 		if verr := insp.Verify(ctx, run); verr != nil {
 			var f *v.Error
-			need(errors.As(verr, &f), verr)
+			ct.Ensure(errors.As(verr, &f), verr)
 			out["drift"] = f
 		}
 	}
@@ -4549,7 +4486,7 @@ func (e *Engine) historyEntry(ctx context.Context, a *application, id string) (r
 	t := a.spec.Target
 	if a.current != nil && a.current.ID == id {
 		ok := a.current.Target == t && a.current.Release != nil
-		return pick(ok, a.current, nil), pick[error](ok, nil, store.NotFound)
+		return ct.Pick(ok, a.current, nil), ct.Pick[error](ok, nil, store.NotFound)
 	}
 	s, hit := e.runViews.get(id)
 	if !hit && !workflow.Name(id) {
@@ -4558,31 +4495,31 @@ func (e *Engine) historyEntry(ctx context.Context, a *application, id string) (r
 	row, gerr := e.DB.Get(ctx, store.Runs, id)
 	if gerr == nil && hit && row.UID != "" && row.Version != "" && s.uid == row.UID && s.ver == row.Version && s.specLen == len(row.Spec) && s.statusLen == len(row.Status) {
 		ok := s.val.ID == id && s.val.Target == t && s.val.Release != nil
-		return pick(ok, s.val, nil), pick[error](ok, nil, store.NotFound)
+		return ct.Pick(ok, s.val, nil), ct.Pick[error](ok, nil, store.NotFound)
 	}
-	err = try(func() {
+	err = ct.Try(func() {
 		if errors.Is(gerr, store.NotFound) {
-			ar := decSpec[v.Archive](must(e.DB.Get(ctx, store.Archives, summaryName(id))))
+			ar := decSpec[v.Archive](ct.Must(e.DB.Get(ctx, store.Archives, summaryName(id))))
 			r := ar.Run
-			need(ar.Kind == "run" && ar.Target == t && r != nil && r.ID == id && r.Release != nil && !r.Ended.IsZero(), store.NotFound)
+			ct.Ensure(ar.Kind == "run" && ar.Target == t && r != nil && r.ID == id && r.Release != nil && !r.Ended.IsZero(), store.NotFound)
 			res = &releaseView{ExternalTaskID: r.ExternalTaskID, RunRef: v.RunRef{ID: id, Subject: r.Subject, Target: t}, Created: r.Created, EndedAt: &r.Ended, State: r.State, Release: r.Release, Restore: r.Restore}
 			res.buildHist()
 			return
 		}
-		check(gerr)
+		ct.Check(gerr)
 		ref, r := dec[v.RunRef, releaseView](row)
-		need(ref.Target == t && ref.ID == id, store.NotFound)
+		ct.Ensure(ref.Target == t && ref.ID == id, store.NotFound)
 		fail(r.RunRef != ref || r.EndedAt == nil, 409, "HISTORY_INCOMPLETE", "inconsistent archived release")
 		res = &r
 		res.buildHist()
 		putVer(&e.runViews, row, res)
-		need(res.Release != nil, store.NotFound)
+		ct.Ensure(res.Release != nil, store.NotFound)
 	})
 	return res, err
 }
 func (e *Engine) ReleaseHistory(ctx context.Context, who string, t v.Target, after string, limit int) (out M, err error) {
-	defer catch(&err)
-	a, limit := must(e.application(ctx, who, t)), pageArgs(limit, 30, 0, true, "invalid page size")
+	defer ct.Catch(&err)
+	a, limit := ct.Must(e.application(ctx, who, t)), pageArgs(limit, 30, 0, true, "invalid page size")
 	var seenBuf [16]string
 	var seenMap map[string]bool
 	if limit > 15 {
@@ -4641,10 +4578,10 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		}
 		out.RunID, out.ExternalTaskID, out.Revision, out.Epoch, out.RunState, out.Run, out.Next = r.ID, r.ExternalTaskID, r.Revision, r.Control.Epoch, r.State, r, []string{"run_context", "app_inspect"}
 	}
-	inv = make([]invocation, 0, pick(wantInv, 6, 0))
+	inv = make([]invocation, 0, ct.Pick(wantInv, 6, 0))
 	if r.Repair != nil {
-		addIf(&inv, wantInv, makeInv("app_repair", M{"target": tMeta(r.Target).val, "mode": "preview"}, nil, nil))
-		doIf(out != nil, func() { out.Next = append(out.Next, "app_repair") })
+		ct.AddIf(&inv, wantInv, makeInv("app_repair", M{"target": tMeta(r.Target).val, "mode": "preview"}, nil, nil))
+		ct.DoIf(out != nil, func() { out.Next = append(out.Next, "app_repair") })
 		return inv
 	}
 	now, blockers, unknownIDs, restorable := e.now(), []string(nil), []string(nil), false
@@ -4662,13 +4599,13 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		}
 	} else {
 		blockers = r.Blockers()
-		doIf(out != nil, func() { out.Blockers = blockers })
+		ct.DoIf(out != nil, func() { out.Blockers = blockers })
 		for i := range r.Steps {
 			s := &r.Steps[i]
-			doIf(out != nil && in(s.State, v.Started, v.Waiting), func() { out.Active = append(out.Active, s.StepID) })
-			addIf(&openDec, s.State == v.Waiting && s.Type == "decision" && (s.Deadline == nil || now.Before(*s.Deadline)), s)
-			addIf(&unknownIDs, s.State == v.Unknown, s.ID)
-			restorable = restorable || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil && in(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
+			ct.DoIf(out != nil && ct.OneOf(s.State, v.Started, v.Waiting), func() { out.Active = append(out.Active, s.StepID) })
+			ct.AddIf(&openDec, s.State == v.Waiting && s.Type == "decision" && (s.Deadline == nil || now.Before(*s.Deadline)), s)
+			ct.AddIf(&unknownIDs, s.State == v.Unknown, s.ID)
+			restorable = restorable || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil && ct.OneOf(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
 		}
 	}
 	waiting, unresolved := len(openDec) > 0, len(unknownIDs) > 0
@@ -4719,7 +4656,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		if name != "resume" && name != "handback" {
 			var m M
 			if snap != nil {
-				m = pick(name == "takeover", snap.takeoverArg, pick(name == "cancel", snap.cancelArg, pick(name == "pause", snap.pauseArg, M(nil))))
+				m = ct.Pick(name == "takeover", snap.takeoverArg, ct.Pick(name == "cancel", snap.cancelArg, ct.Pick(name == "pause", snap.pauseArg, M(nil))))
 			}
 			if m == nil {
 				m = argM("control", name)
@@ -4729,7 +4666,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		}
 		addPos := func(id string, iter int) {
 			p := v.Position{StepID: id, Iteration: iter}
-			addIf(&inv, checkResumePosition(r, &p) == nil, makeInv("run_control", argM("control", name, "resumeAt", p), nil, nil))
+			ct.AddIf(&inv, checkResumePosition(r, &p) == nil, makeInv("run_control", argM("control", name, "resumeAt", p), nil, nil))
 		}
 		if r.Restore != nil {
 			addPos("rollback", r.Restore.Cursor+1)
@@ -4739,7 +4676,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		addPos("$end", 1)
 	}
 	addRB := func(ok bool, perm string, arg M) {
-		addIf(&inv, add(ok, "release_rollback", perm, "rollback") && wantInv, makeInv("release_rollback", arg, nil, nil))
+		ct.AddIf(&inv, add(ok, "release_rollback", perm, "rollback") && wantInv, makeInv("release_rollback", arg, nil, nil))
 	}
 	if r.Finished() {
 		if r.Release != nil && r.Release.PromotedAt != nil && r.Restore == nil {
@@ -4762,8 +4699,8 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		added := false
 		for _, g := range e.gateReviews(r) {
 			if g.Status == "Pending" && !hasVoted(g.Votes, who) || g.Status == "Expired" && (g.Deadline == nil || now.Before(*g.Deadline)) && r.Release.Incident == nil {
-				doIf(!added, func() { added = add(true, "run_review") })
-				addIf(&inv, wantInv, makeInv("run_review", argM("stepId", g.StepID, "iteration", g.Iteration, "approvalDigest", g.Digest), reqReview, chReview))
+				ct.DoIf(!added, func() { added = add(true, "run_review") })
+				ct.AddIf(&inv, wantInv, makeInv("run_review", argM("stepId", g.StepID, "iteration", g.Iteration, "approvalDigest", g.Digest), reqReview, chReview))
 			}
 		}
 	}
@@ -4775,10 +4712,10 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 			arg = argM()
 		}
 		it := makeInv("run_coordinate", arg, reqModeReason, choices)
-		setIf(&it.Inputs, slices.Contains(choices, "offer"), offerInputs)
+		ct.SetIf(&it.Inputs, slices.Contains(choices, "offer"), offerInputs)
 		inv = append(inv, it)
 	}
-	if add(unresolved && pick(r.Control.Mode == v.Draining, r.Control.Handoff != nil && r.Control.Handoff.Reason != "delegation expired" && (r.Control.Handoff.Subject == who || r.Control.Holder == who), r.Control.Holder == who), "resolve", "control", "resolve") && wantInv {
+	if add(unresolved && ct.Pick(r.Control.Mode == v.Draining, r.Control.Handoff != nil && r.Control.Handoff.Reason != "delegation expired" && (r.Control.Handoff.Subject == who || r.Control.Holder == who), r.Control.Holder == who), "resolve", "control", "resolve") && wantInv {
 		for _, id := range unknownIDs {
 			inv = append(inv, makeInv("run_control", argM("control", "resolve", "operationId", id), reqResolve, chResolve))
 		}
@@ -4791,7 +4728,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 	if a := r.Control.Assignment; a != nil {
 		if live := assigned(r.Control, now); !live || a.Owner != who || !can("coordinate") {
 			rep := live && a.Owner != who || mode == v.Delegated && r.Control.Holder != who
-			ctrl(rep || mode != v.Delegated, "takeover", pick(rep, "replace", ""))
+			ctrl(rep || mode != v.Delegated, "takeover", ct.Pick(rep, "replace", ""))
 			addRB(r.Control.Holder == who && r.Restore == nil && restorable, "control", argM())
 			return inv
 		}
@@ -4813,7 +4750,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 					g := e.gateReview(r, a)
 					canCont = g == nil || g.Status == "Approved"
 				}
-				if ent := decideTbl[pick(r.Release != nil, 1, 0)][pick(canCont, 1, 0)+pick(canTake, 2, 0)+pick(canStop, 4, 0)]; len(ent.ch) > 0 {
+				if ent := decideTbl[ct.Pick(r.Release != nil, 1, 0)][ct.Pick(canCont, 1, 0)+ct.Pick(canTake, 2, 0)+ct.Pick(canStop, 4, 0)]; len(ent.ch) > 0 {
 					it := makeInv("run_decide", decArg(a), reqDecision, ent.ch)
 					it.Inputs = ent.in
 					inv = append(inv, it)
@@ -4822,16 +4759,16 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		}
 		ctrl(true, "pause")
 	case v.Delegated:
-		addIf(&inv, add(len(blockers) == 0 && len(r.Steps) < workflow.MaxAttemptHistory, "operation_submit", "operation") && wantInv, makeInv("operation_submit", argM(), reqAction, nil))
+		ct.AddIf(&inv, add(len(blockers) == 0 && len(r.Steps) < workflow.MaxAttemptHistory, "operation_submit", "operation") && wantInv, makeInv("operation_submit", argM(), reqAction, nil))
 		ctrl(true, "renew")
 		ctrl(!blocked, "handback")
 		ctrl(true, "pause")
 	case v.Suspended:
 		ctrl(!blocked, "resume")
 	}
-	if r.Restore == nil && restorable && add(true, "release_rollback", pick(hasDecide, "decide", "control"), "rollback") && wantInv {
-		addIf(&inv, !hasDecide, makeInv("release_rollback", argM(), nil, nil))
-		for _, a := range pick(hasDecide, openDec, nil) {
+	if r.Restore == nil && restorable && add(true, "release_rollback", ct.Pick(hasDecide, "decide", "control"), "rollback") && wantInv {
+		ct.AddIf(&inv, !hasDecide, makeInv("release_rollback", argM(), nil, nil))
+		for _, a := range ct.Pick(hasDecide, openDec, nil) {
 			inv = append(inv, makeInv("release_rollback", decArg(a), nil, nil))
 		}
 	}
@@ -4839,14 +4776,14 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 }
 func makeFact(a v.Attempt) attemptFact {
 	f := attemptFact{BusinessVerdict: a.BusinessVerdict, PolicyVersion: a.PolicyVersion, ID: a.ID, Step: a.StepID, Action: a.Type, Actor: a.Actor, State: a.State, Iteration: a.Iteration, Attempt: a.Number, Revision: a.Revision, Epoch: a.Epoch, Manual: a.Manual, Dispatched: a.Sent, Code: a.Code, Message: a.Message, RetryAt: a.RetryAt, Deadline: a.Deadline, UndoOf: a.UndoOf, Evidence: a.Evidence, Decision: a.Decision, DecidedBy: a.DecidedBy, Reason: a.DecisionReason, EvidenceRefs: a.EvidenceRefs}
-	doIf(a.Job != nil, func() { f.Effect, f.Template = &a.Job.Effect, a.Job.Template })
-	setIf(&f.Resource, a.Change != nil, ptrOrZero(a.Change).Resource.String())
+	ct.DoIf(a.Job != nil, func() { f.Effect, f.Template = &a.Job.Effect, a.Job.Template })
+	ct.SetIf(&f.Resource, a.Change != nil, ct.Deref(a.Change).Resource.String())
 	return f
 }
 func (e *Engine) explainWithLatest(r *v.Run, latest map[string]int) []diagnosis {
 	issues := []diagnosis{}
-	addIf(&issues, r.Repair != nil && r.Repair.Error != "", diagnosis{Code: ptrOrZero(r.Repair).Error, Detail: "Stable verification did not complete.", Recovery: "Use app_repair with mode=preview. Check current ownership and authorization before approving another repair."})
-	addIf(&issues, r.Release != nil && r.Release.Incident != nil, diagnosis{Code: ptrOrZero(ptrOrZero(r.Release).Incident).Code, Detail: ptrOrZero(ptrOrZero(r.Release).Incident).Reason, Recovery: "Inspect release.incident and rollback progress, then verify the stable version with app_inspect (view=live)."})
+	ct.AddIf(&issues, r.Repair != nil && r.Repair.Error != "", diagnosis{Code: ct.Deref(r.Repair).Error, Detail: "Stable verification did not complete.", Recovery: "Use app_repair with mode=preview. Check current ownership and authorization before approving another repair."})
+	ct.AddIf(&issues, r.Release != nil && r.Release.Incident != nil, diagnosis{Code: ct.Deref(ct.Deref(r.Release).Incident).Code, Detail: ct.Deref(ct.Deref(r.Release).Incident).Reason, Recovery: "Inspect release.incident and rollback progress, then verify the stable version with app_inspect (view=live)."})
 	for i := range r.Steps {
 		a := &r.Steps[i]
 		if a.UndoOf == "" && !a.Manual && (latest != nil && latest[a.StepID] != i || latest == nil && workflow.Latest(r, a.StepID) != a) {
@@ -4873,24 +4810,24 @@ func (e *Engine) explainWithLatest(r *v.Run, latest map[string]int) []diagnosis 
 		}
 		issues = append(issues, d)
 	}
-	rec := firstCode(!r.Finished() && r.Control.Mode == v.Draining, "Wait for in-flight operations or resolve unknown outcomes before the next writer takes over.", !r.Finished() && r.Control.Mode == v.Delegated, "The holder can operate, renew or hand back using this control epoch.", !r.Finished() && r.Control.Mode == v.Suspended, pick(r.Release != nil && r.Release.Incident != nil && r.Restore == nil, "The circuit is open. Roll back recorded changes, or cancel if no changes were made.", "Resolve blockers, then select a permitted resume position or request takeover."))
-	addIf(&issues, rec != "", diagnosis{Code: strings.ToUpper(r.Control.Mode), Detail: pick(r.Control.Mode == v.Delegated, r.Control.Holder, r.Control.Reason), Recovery: rec})
+	rec := firstCode(!r.Finished() && r.Control.Mode == v.Draining, "Wait for in-flight operations or resolve unknown outcomes before the next writer takes over.", !r.Finished() && r.Control.Mode == v.Delegated, "The holder can operate, renew or hand back using this control epoch.", !r.Finished() && r.Control.Mode == v.Suspended, ct.Pick(r.Release != nil && r.Release.Incident != nil && r.Restore == nil, "The circuit is open. Roll back recorded changes, or cancel if no changes were made.", "Resolve blockers, then select a permitted resume position or request takeover."))
+	ct.AddIf(&issues, rec != "", diagnosis{Code: strings.ToUpper(r.Control.Mode), Detail: ct.Pick(r.Control.Mode == v.Delegated, r.Control.Holder, r.Control.Reason), Recovery: rec})
 	return issues
 }
 func (e *Engine) Context(ctx context.Context, who, id, view string) (out M, err error) {
-	defer catch(&err)
-	fail(!in(view, "", "summary", "full"), 400, "INVALID_ARGUMENT", "unknown context view")
+	defer ct.Catch(&err)
+	fail(!ct.OneOf(view, "", "summary", "full"), 400, "INVALID_ARGUMENT", "unknown context view")
 	r, snap := e.readRunSnap(store.Polling(ctx), who, id, view != "full")
-	return e.contextView(ctx, must(e.readAccess(ctx, who, r.Target)), who, view, r, snap), nil
+	return e.contextView(ctx, ct.Must(e.readAccess(ctx, who, r.Target)), who, view, r, snap), nil
 }
 func (e *Engine) WaitContext(ctx context.Context, who, id, view, after string, wait time.Duration, until string) (out M, err error) {
 	if after == "" && wait == 0 && until == "" {
 		return e.Context(ctx, who, id, view)
 	}
-	defer catch(&err)
-	fail(!in(view, "", "summary", "full"), 400, "INVALID_ARGUMENT", "unknown context view")
-	r, wake := must2(e.awaitSnapshot(ctx, who, id, after, wait, until, true))
-	out = e.contextView(ctx, must(e.readAccess(ctx, who, r.Target)), who, view, r, nil)
+	defer ct.Catch(&err)
+	fail(!ct.OneOf(view, "", "summary", "full"), 400, "INVALID_ARGUMENT", "unknown context view")
+	r, wake := ct.Must2(e.awaitSnapshot(ctx, who, id, after, wait, until, true))
+	out = e.contextView(ctx, ct.Must(e.readAccess(ctx, who, r.Target)), who, view, r, nil)
 	out["reason"], out["timedOut"], out["changed"] = wake.Reason, wake.TimedOut, wake.Changed
 	return out, nil
 }
@@ -4912,21 +4849,21 @@ func (e *Engine) contextView(ctx context.Context, auth policy.Access, who, view 
 		return out
 	}
 	var d v.Response
-	inv, facts, applied, assessments, remIDs, pending := e.runActions(ctx, auth, who, r, snap, &d, true), pick[[]attemptFact](full, []attemptFact{}, nil), []M{}, []M{}, []string{}, []M{}
+	inv, facts, applied, assessments, remIDs, pending := e.runActions(ctx, auth, who, r, snap, &d, true), ct.Pick[[]attemptFact](full, []attemptFact{}, nil), []M{}, []M{}, []string{}, []M{}
 	r = d.Run
 	for i, a := range r.Steps {
-		keep := in(a.State, v.Unknown, v.Started, v.Waiting)
-		addIf(&facts, pick(full, keep || i >= len(r.Steps)-8 || a.RetryAt != nil, keep || (a.Manual || a.Job != nil) && i == len(r.Steps)-1), makeFact(a))
-		addIf(&applied, full && a.Change != nil && a.State == v.Succeeded, M{"operationId": a.ID, "stepId": a.StepID, "type": a.Type, "resource": ptrOrZero(a.Change).Resource.String(), "uid": ptrOrZero(a.Change).UID, "removed": ptrOrZero(a.Change).Remove, "undoOf": a.UndoOf})
-		addIf(&assessments, full && a.BusinessVerdict != "", M{"stepId": a.StepID, "iteration": a.Iteration, "reportedBy": a.DecidedBy, "at": a.EndedAt, "verdict": a.BusinessVerdict, "reason": a.DecisionReason, "evidenceRefs": a.EvidenceRefs})
+		keep := ct.OneOf(a.State, v.Unknown, v.Started, v.Waiting)
+		ct.AddIf(&facts, ct.Pick(full, keep || i >= len(r.Steps)-8 || a.RetryAt != nil, keep || (a.Manual || a.Job != nil) && i == len(r.Steps)-1), makeFact(a))
+		ct.AddIf(&applied, full && a.Change != nil && a.State == v.Succeeded, M{"operationId": a.ID, "stepId": a.StepID, "type": a.Type, "resource": ct.Deref(a.Change).Resource.String(), "uid": ct.Deref(a.Change).UID, "removed": ct.Deref(a.Change).Remove, "undoOf": a.UndoOf})
+		ct.AddIf(&assessments, full && a.BusinessVerdict != "", M{"stepId": a.StepID, "iteration": a.Iteration, "reportedBy": a.DecidedBy, "at": a.EndedAt, "verdict": a.BusinessVerdict, "reason": a.DecisionReason, "evidenceRefs": a.EvidenceRefs})
 	}
 	if !r.Finished() && r.Restore == nil {
 		for i, s := range r.Plan.Steps {
 			if a := workflow.Latest(r, s.ID); !workflow.Done(a) {
-				addIf(&remIDs, !full, s.ID)
+				ct.AddIf(&remIDs, !full, s.ID)
 				if full {
 					p := M{"stepId": s.ID, "type": s.Action.Type, "needs": workflow.Needs(r.Plan, i)}
-					putIf(p, s.Action.Resource().Kind != "", "resource", s.Action.Resource().String(), a != nil, "iteration", ptrOrZero(a).Iteration, a != nil, "state", ptrOrZero(a).State, a != nil && a.Deadline != nil, "deadline", ptrOrZero(a).Deadline)
+					putIf(p, s.Action.Resource().Kind != "", "resource", s.Action.Resource().String(), a != nil, "iteration", ct.Deref(a).Iteration, a != nil, "state", ct.Deref(a).State, a != nil && a.Deadline != nil, "deadline", ct.Deref(a).Deadline)
 					pending = append(pending, p)
 				}
 			}
@@ -4943,11 +4880,11 @@ func (e *Engine) contextView(ctx context.Context, auth policy.Access, who, view 
 }
 func waitingSteps(r *v.Run) []attemptFact {
 	steps := []attemptFact{}
-	each(r.Steps, func(a v.Attempt) { addIf(&steps, a.State == v.Waiting && a.Type == "decision", makeFact(a)) })
+	each(r.Steps, func(a v.Attempt) { ct.AddIf(&steps, a.State == v.Waiting && a.Type == "decision", makeFact(a)) })
 	return steps
 }
 func (e *Engine) Diagnose(ctx context.Context, who string, t v.Target) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	auth, s := e.targetRead(ctx, who, t)
 	spec, dig, aerr := e.appSpec(ctx, t)
 	return e.diagnose(ctx, who, t, auth, s, spec, dig, aerr)
@@ -4957,14 +4894,14 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 	add := func(kv ...any) {
 		for i := 0; i < len(kv); i += 5 {
 			ok, tool, args := kv[i].(bool), kv[i+3].(string), kv[i+4]
-			addIf(&issues, ok, diagnosis{Code: kv[i+1].(string), Recovery: kv[i+2].(string)})
-			addIf(&acts, ok && tool != "", makeInv(tool, pick(args != nil, func() M { return args.(M) }, func() M { return tArgs })(), nil, nil))
+			ct.AddIf(&issues, ok, diagnosis{Code: kv[i+1].(string), Recovery: kv[i+2].(string)})
+			ct.AddIf(&acts, ok && tool != "", makeInv(tool, ct.Pick(args != nil, func() M { return args.(M) }, func() M { return tArgs })(), nil, nil))
 		}
 	}
 	if r := s.Run; r != nil {
 		run := M{"runId": r.ID, "runState": r.State, "finished": r.Finished(), "revision": r.Revision, "control": r.Control, "submittedBy": r.Subject, "outcome": deliveryOutcome(r, e.now()), "cursor": cursor(r), "waiting": waitingSteps(r), "blockingOperations": r.Blockers(), "recentEvents": r.History[max(0, len(r.History)-5):], "reviews": e.gateReviews(r)}
 		putOpt(run, "externalTaskId", r.ExternalTaskID, "rollback", r.Restore)
-		putIf(run, r.Release != nil, "version", ptrOrZero(r.Release).Candidate.Version, r.Release != nil, "result", ptrOrZero(r.Release).Result, r.Release != nil && r.Release.Incident != nil, "incident", ptrOrZero(ptrOrZero(r.Release).Incident), r.Release != nil && r.Release.Protection != nil, "protection", ptrOrZero(r.Release).Protection)
+		putIf(run, r.Release != nil, "version", ct.Deref(r.Release).Candidate.Version, r.Release != nil, "result", ct.Deref(r.Release).Result, r.Release != nil && r.Release.Incident != nil, "incident", ct.Deref(ct.Deref(r.Release).Incident), r.Release != nil && r.Release.Protection != nil, "protection", ct.Deref(r.Release).Protection)
 		out["run"], issues, acts = run, append(issues, e.explainWithLatest(r, nil)...), append(acts, e.runActions(ctx, auth, who, r, nil, nil, true)...)
 	}
 	if a := s.Approval; a != nil {
@@ -4973,7 +4910,7 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 		add(st == "Pending", "APPROVAL_PENDING", "Check independent votes and expiry before issuing a managed change.", "approval_get", nil)
 	}
 	put(out, s.Application != nil, "application", s.Application)
-	add(s.Application != nil && s.Application.RecoveryRun != "", "RECOVERY_REQUIRED", "Inspect the recovery run and outstanding effects. Do not submit a new version.", "run_context", M{"runId": ptrOrZero(s.Application).RecoveryRun}, s.CapacityWarning, "CAPACITY_WARNING", "Review protected versions and storage capacity.", "retention_status", nil)
+	add(s.Application != nil && s.Application.RecoveryRun != "", "RECOVERY_REQUIRED", "Inspect the recovery run and outstanding effects. Do not submit a new version.", "run_context", M{"runId": ct.Deref(s.Application).RecoveryRun}, s.CapacityWarning, "CAPACITY_WARNING", "Review protected versions and storage capacity.", "retention_status", nil)
 	if canAct(ctx, auth, who, t, "delivery") {
 		q, p := &s.Feed.Webhook, &s.Feed.Incidents
 		out["delivery"] = M{"pending": q.Pending + p.Pending, "deadCount": q.DeadCount + p.DeadCount, "lastError": q.Delivery.LastError, "incidentLastError": p.Delivery.LastError}
@@ -4986,7 +4923,7 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 	} else {
 		view, _, ierr := e.inspect(ctx, who, spec, digest, &s)
 		out["managed"], out["inspection"] = true, view
-		drifted := ierr == nil && in(view.Status, "Drifted", "Unhealthy")
+		drifted := ierr == nil && ct.OneOf(view.Status, "Drifted", "Unhealthy")
 		add(ierr != nil, "OBSERVATION_UNAVAILABLE", "Refresh the live deployment, service and routing evidence.", "app_inspect", nil, drifted, "STABLE_DRIFT", "Inspect the current repair preview and the blocked reason. Recheck health after any repair.", "app_repair", M{"mode": "preview", "target": t}, ierr == nil && !drifted && view.Blocked == "NO_STABLE_VERSION", "NO_STABLE_VERSION", "Check the catalog or inspect an adoption baseline.", "app_inspect", nil)
 		if s.Application != nil && s.Application.Stable != nil {
 			if inspectable(&s) == "" {
@@ -5000,17 +4937,17 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 	}
 	out["issues"], out["actions"] = issues, acts
 	_, err = e.readAccess(ctx, who, t)
-	return pick(err == nil, out, nil), err
+	return ct.Pick(err == nil, out, nil), err
 }
 func deliveryOutcome(r *v.Run, now time.Time) v.DeliveryOutcome {
 	if r.Finished() && r.Release != nil && r.Release.FinalOutcome != nil {
 		return *r.Release.FinalOutcome
 	}
-	out := v.DeliveryOutcome{DeliveryOutcome: pick(r.Finished(), r.State, "InProgress"), BusinessVerdict: "NotEvaluated", ExternalTaskID: r.ExternalTaskID, Recovery: "NotRequired", ResourceVerification: "NotVerified", RequiresAction: len(runWork(r, now)) > 0}
-	setIf(&out.DurationSeconds, r.Finished(), max(0, int64(ptrOrZero(r.EndedAt).Sub(r.Created)/time.Second)))
-	setIf2(&out.RollbackScope, &out.Recovery, r.Restore != nil, v.RollbackScope, pick(ptrOrZero(r.Restore).State == v.Completed, pick(r.Finished() && r.State == v.Completed, v.Succeeded, v.Running), ptrOrZero(r.Restore).State))
-	setIf(&out.DeliveryOutcome, r.Restore != nil && r.Restore.State == v.Completed && out.Recovery == v.Succeeded, "Restored")
-	setIf(&out.RequestedVersion, r.Repair != nil, ptrOrZero(r.Repair).Preview.StableVersion)
+	out := v.DeliveryOutcome{DeliveryOutcome: ct.Pick(r.Finished(), r.State, "InProgress"), BusinessVerdict: "NotEvaluated", ExternalTaskID: r.ExternalTaskID, Recovery: "NotRequired", ResourceVerification: "NotVerified", RequiresAction: len(runWork(r, now)) > 0}
+	ct.SetIf(&out.DurationSeconds, r.Finished(), max(0, int64(ct.Deref(r.EndedAt).Sub(r.Created)/time.Second)))
+	setIf2(&out.RollbackScope, &out.Recovery, r.Restore != nil, v.RollbackScope, ct.Pick(ct.Deref(r.Restore).State == v.Completed, ct.Pick(r.Finished() && r.State == v.Completed, v.Succeeded, v.Running), ct.Deref(r.Restore).State))
+	ct.SetIf(&out.DeliveryOutcome, r.Restore != nil && r.Restore.State == v.Completed && out.Recovery == v.Succeeded, "Restored")
+	ct.SetIf(&out.RequestedVersion, r.Repair != nil, ct.Deref(r.Repair).Preview.StableVersion)
 	if r.Repair != nil && r.State == v.Completed && r.Finished() {
 		out.ResourceVerification, out.DeliveryOutcome, out.StableVersion = "Passed", "Repaired", out.RequestedVersion
 	}
@@ -5019,15 +4956,15 @@ func deliveryOutcome(r *v.Run, now time.Time) v.DeliveryOutcome {
 	}
 	if rel := r.Release; rel != nil {
 		out.RollbackScope, out.RequestedVersion, out.DeliveryOutcome = v.RollbackScope, rel.Candidate.Version, cmp.Or(rel.Result, out.DeliveryOutcome)
-		setIf2(&out.PreviousVersion, &out.StableVersion, rel.Stable != nil, ptrOrZero(rel.Stable).Version, ptrOrZero(rel.Stable).Version)
-		setIf(&out.StableVersion, rel.PromotedAt != nil && rel.Result != "Restored" || rel.Result == "Adopted", rel.Candidate.Version)
-		doIf(r.Restore != nil && r.Restore.SourceRunID != "", func() { out.PreviousVersion, out.RequestedVersion = rel.Candidate.Version, out.StableVersion }, func() { setIf(&out.StableVersion, rel.Result != "Restored", rel.Candidate.Version) })
-		setIf(&out.Circuit, rel.Incident != nil, ptrOrZero(rel.Incident).Code)
+		setIf2(&out.PreviousVersion, &out.StableVersion, rel.Stable != nil, ct.Deref(rel.Stable).Version, ct.Deref(rel.Stable).Version)
+		ct.SetIf(&out.StableVersion, rel.PromotedAt != nil && rel.Result != "Restored" || rel.Result == "Adopted", rel.Candidate.Version)
+		ct.DoIf(r.Restore != nil && r.Restore.SourceRunID != "", func() { out.PreviousVersion, out.RequestedVersion = rel.Candidate.Version, out.StableVersion }, func() { ct.SetIf(&out.StableVersion, rel.Result != "Restored", rel.Candidate.Version) })
+		ct.SetIf(&out.Circuit, rel.Incident != nil, ct.Deref(rel.Incident).Code)
 		for _, a := range r.Steps {
 			setIf2(&out.BusinessVerdict, &out.VerdictSource, a.Type == "decision" && a.State == v.Succeeded && a.BusinessVerdict != "" && (a.BusinessVerdict != "Passed" || a.StepID == "review100" && a.Decision == "continue"), a.BusinessVerdict, "ExternalAgent")
 		}
-		setIf(&out.ResourceVerification, rel.Result == "Promoted" && r.Finished() && r.State == v.Completed && r.Restore == nil && rel.Incident == nil || rel.Result == "Adopted" && r.Finished() || rel.Result == "Restored" && out.Recovery == v.Succeeded, "Passed")
-		setIf2(&out.RequiresAction, &out.Recovery, rel.Result == "RecoveryRequired", true, pick(r.Restore == nil, "Required", out.Recovery))
+		ct.SetIf(&out.ResourceVerification, rel.Result == "Promoted" && r.Finished() && r.State == v.Completed && r.Restore == nil && rel.Incident == nil || rel.Result == "Adopted" && r.Finished() || rel.Result == "Restored" && out.Recovery == v.Succeeded, "Passed")
+		setIf2(&out.RequiresAction, &out.Recovery, rel.Result == "RecoveryRequired", true, ct.Pick(r.Restore == nil, "Required", out.Recovery))
 	}
 	return out
 }
@@ -5046,40 +4983,40 @@ func (e *Engine) Actionable(ctx context.Context, who string, t *v.Target, after 
 	return e.workQuery(ctx, who, t, after, limit, wait, "actionable")
 }
 func (e *Engine) workQuery(ctx context.Context, who string, t *v.Target, after string, limit int, wait time.Duration, view string) (out M, err error) {
-	defer catch(&err)
+	defer ct.Catch(&err)
 	curOK := after == "" || t == nil && view == "pending" && validTargetCursor(after)
 	if p := strings.SplitN(after, "-", 4); !curOK && t == nil && view == "actionable" && len(p) == 4 && p[0] == "act" && len(p[1]) == 1 && p[1] >= "0" && p[1] <= "3" && len(p[2]) == 19 {
 		stamp, serr := strconv.ParseInt(p[2], 10, 64)
 		curOK = serr == nil && stamp >= 0 && validTargetCursor(p[3])
 	}
-	limit = pageArgs(limit, 20, wait, curOK, pick(view == "actionable", "use an actionable fleet cursor, a valid page size and at most 30 seconds", "pending work uses a fleet target cursor only"))
-	doIf(t != nil, func() { check(workflow.Target(*t)) })
+	limit = pageArgs(limit, 20, wait, curOK, ct.Pick(view == "actionable", "use an actionable fleet cursor, a valid page size and at most 30 seconds", "pending work uses a fleet target cursor only"))
+	ct.DoIf(t != nil, func() { ct.Check(workflow.Target(*t)) })
 	read := func(ctx context.Context) (M, error) {
 		if t == nil {
 			return e.inboxPage(ctx, who, "", after, limit, view)
 		}
 		items := []M{}
-		rerr := try(func() {
+		rerr := ct.Try(func() {
 			auth, s := e.targetRead(ctx, who, *t, "subscribe")
-			work := pick(view == "actionable", func() []v.PendingWork { return e.actionable(ctx, auth, who, *t, &s) }, func() []v.PendingWork { return e.pendingWork(&s) })()
-			addIf(&items, len(work) > 0, M{"target": *t, "pending": work})
+			work := ct.Pick(view == "actionable", func() []v.PendingWork { return e.actionable(ctx, auth, who, *t, &s) }, func() []v.PendingWork { return e.pendingWork(&s) })()
+			ct.AddIf(&items, len(work) > 0, M{"target": *t, "pending": work})
 		})
-		return pick[M](rerr == nil, M{"items": items}, nil), rerr
+		return ct.Pick[M](rerr == nil, M{"items": items}, nil), rerr
 	}
-	return pick(view == "actionable", func() (M, error) { return e.waitInbox(ctx, after, wait, read) }, func() (M, error) { return read(ctx) })()
+	return ct.Pick(view == "actionable", func() (M, error) { return e.waitInbox(ctx, after, wait, read) }, func() (M, error) { return read(ctx) })()
 }
 func (e *Engine) pendingWork(s *v.TargetState) (out []v.PendingWork) {
 	now := e.now()
-	doIf(s.Run == nil || s.Run.Repair == nil || !s.Run.Finished() || s.FailedRepair != "", func() { out = runWork(s.Run, now) }, func() { eachPtr(out, func(w *v.PendingWork) { w.ExternalTaskID = s.Run.ExternalTaskID }) })
+	ct.DoIf(s.Run == nil || s.Run.Repair == nil || !s.Run.Finished() || s.FailedRepair != "", func() { out = runWork(s.Run, now) }, func() { eachPtr(out, func(w *v.PendingWork) { w.ExternalTaskID = s.Run.ExternalTaskID }) })
 	if a := s.Approval; a != nil {
 		st := approvalStatus(a, now)
-		addIf(&out, in(st, "Pending", "Approved"), v.PendingWork{Type: "approval", Status: st, Digest: a.Digest, Deadline: &a.Deadline})
+		ct.AddIf(&out, ct.OneOf(st, "Pending", "Approved"), v.PendingWork{Type: "approval", Status: st, Digest: a.Digest, Deadline: &a.Deadline})
 	}
 	if app := s.Application; app != nil {
-		addIf(&out, app.RecoveryRun != "" && (s.Run == nil || app.RecoveryRun != s.Run.ID), v.PendingWork{Type: "recovery", RunID: app.RecoveryRun, Status: "RecoveryRequired"})
+		ct.AddIf(&out, app.RecoveryRun != "" && (s.Run == nil || app.RecoveryRun != s.Run.ID), v.PendingWork{Type: "recovery", RunID: app.RecoveryRun, Status: "RecoveryRequired"})
 		if x := s.Inspection; x != nil && app.Generation == x.Generation && app.Mode == "active" && x.Mode != "ignore" && (s.Run == nil || s.Run.Finished()) {
-			addIf(&out, s.OpenDrift != "" || x.Status == "Drifted", v.PendingWork{Type: "drift", Digest: s.OpenDrift, Status: x.Status, RunID: x.StableRunID, Code: x.Blocked})
-			addIf(&out, s.OpenDrift == "" && in(x.Status, "Unhealthy", "Unknown"), v.PendingWork{Type: "health", Status: x.Status, RunID: x.StableRunID, Code: x.Blocked})
+			ct.AddIf(&out, s.OpenDrift != "" || x.Status == "Drifted", v.PendingWork{Type: "drift", Digest: s.OpenDrift, Status: x.Status, RunID: x.StableRunID, Code: x.Blocked})
+			ct.AddIf(&out, s.OpenDrift == "" && ct.OneOf(x.Status, "Unhealthy", "Unknown"), v.PendingWork{Type: "health", Status: x.Status, RunID: x.StableRunID, Code: x.Blocked})
 		}
 	}
 	return out
@@ -5089,38 +5026,38 @@ func runWork(r *v.Run, now time.Time) (out []v.PendingWork) {
 		return nil
 	}
 	if r.Finished() {
-		addIf(&out, r.Release != nil && r.Release.Result == "RecoveryRequired" || r.Restore != nil && r.Restore.State == v.Failed || r.Repair != nil && r.State != v.Completed, v.PendingWork{Type: "recovery", RunID: r.ID, Status: "RecoveryRequired"})
+		ct.AddIf(&out, r.Release != nil && r.Release.Result == "RecoveryRequired" || r.Restore != nil && r.Restore.State == v.Failed || r.Repair != nil && r.State != v.Completed, v.PendingWork{Type: "recovery", RunID: r.ID, Status: "RecoveryRequired"})
 		return out
 	}
 	each(r.Steps, func(a v.Attempt) {
-		addIf(&out, a.State == v.Unknown, v.PendingWork{Type: "resolution", RunID: r.ID, OperationID: a.ID, StepID: a.StepID, Iteration: a.Iteration, Status: a.State, Code: a.Code})
+		ct.AddIf(&out, a.State == v.Unknown, v.PendingWork{Type: "resolution", RunID: r.ID, OperationID: a.ID, StepID: a.StepID, Iteration: a.Iteration, Status: a.State, Code: a.Code})
 	})
 	if len(out) > 0 || r.Control.Mode == v.Delegated && len(r.Blockers()) > 0 {
 		return out
 	}
-	if in(r.Control.Mode, v.Suspended, v.Delegated) {
-		work := v.PendingWork{Type: "intervention", RunID: r.ID, Status: r.Control.Mode, Deadline: r.Control.LeaseUntil, Code: pick(r.Control.Reason == "delegation expired" || r.Control.LeaseUntil != nil && !now.Before(*r.Control.LeaseUntil), "LEASE_EXPIRED", "")}
-		setIf(&work.Deadline, r.Release != nil && r.Release.Protection != nil && r.Release.Incident == nil && (work.Deadline == nil || r.Release.Protection.Deadline.Before(*work.Deadline)), valPtr(ptrOrZero(ptrOrZero(r.Release).Protection).Deadline))
+	if ct.OneOf(r.Control.Mode, v.Suspended, v.Delegated) {
+		work := v.PendingWork{Type: "intervention", RunID: r.ID, Status: r.Control.Mode, Deadline: r.Control.LeaseUntil, Code: ct.Pick(r.Control.Reason == "delegation expired" || r.Control.LeaseUntil != nil && !now.Before(*r.Control.LeaseUntil), "LEASE_EXPIRED", "")}
+		ct.SetIf(&work.Deadline, r.Release != nil && r.Release.Protection != nil && r.Release.Incident == nil && (work.Deadline == nil || r.Release.Protection.Deadline.Before(*work.Deadline)), new(ct.Deref(ct.Deref(r.Release).Protection).Deadline))
 		return append(out, work)
 	}
 	if r.Control.Mode != v.Draining && r.Restore == nil && (r.Release == nil || r.Release.Incident == nil) {
 		for i := range r.Steps {
 			s := &r.Steps[i]
-			addIf(&out, s.State == v.Waiting && s.Type == "decision" && (s.Deadline == nil || now.Before(*s.Deadline)), v.PendingWork{Type: "decision", RunID: r.ID, StepID: s.StepID, Iteration: s.Iteration, Status: s.State, Deadline: s.Deadline})
+			ct.AddIf(&out, s.State == v.Waiting && s.Type == "decision" && (s.Deadline == nil || now.Before(*s.Deadline)), v.PendingWork{Type: "decision", RunID: r.ID, StepID: s.StepID, Iteration: s.Iteration, Status: s.State, Deadline: s.Deadline})
 		}
 	}
 	return out
 }
 func workKey(w v.PendingWork, t v.Target) string {
 	pri, ok := workPri[w.Type]
-	return fmt.Sprintf("act-%d-%019d-%s", pick(ok, pri, 2), pick(w.Deadline != nil, ptrOrZero(w.Deadline).UnixNano(), int64(1<<63-1)), applicationName(t))
+	return fmt.Sprintf("act-%d-%019d-%s", ct.Pick(ok, pri, 2), ct.Pick(w.Deadline != nil, ct.Deref(w.Deadline).UnixNano(), int64(1<<63-1)), applicationName(t))
 }
 func (e *Engine) actionable(ctx context.Context, auth policy.Access, who string, t v.Target, s *v.TargetState) (out []v.PendingWork) {
 	can, r, now, choices := func(k string) bool { return canAct(ctx, auth, who, t, k) }, s.Run, e.now(), []invocation(nil)
 	add := func(ok bool, w v.PendingWork, tool, act string) {
 		if ok {
-			role := contract.ToolRole(tool)
-			w.Tool, w.Action, w.RequiresRole = tool, act, pick(role != "core", role, "")
+			role := ct.ToolRole(tool)
+			w.Tool, w.Action, w.RequiresRole = tool, act, ct.Pick(role != "core", role, "")
 			out = append(out, w)
 		}
 	}
@@ -5132,13 +5069,13 @@ func (e *Engine) actionable(ctx context.Context, auth policy.Access, who string,
 			return
 		}
 		if w.Type == "drift" || w.Type != "health" && r != nil && r.ID == w.RunID && r.Repair != nil {
-			add((w.Type != "drift" || s.Inspection != nil && in(s.Inspection.Mode, "approval", "auto")) && can("repair"), w, "app_repair", "preview")
+			add((w.Type != "drift" || s.Inspection != nil && ct.OneOf(s.Inspection.Mode, "approval", "auto")) && can("repair"), w, "app_repair", "preview")
 			return
 		}
 		if w.Type == "health" || r == nil || r.ID != w.RunID {
 			return
 		}
-		doIf(choices == nil, func() { choices = e.runActions(ctx, auth, who, r, nil, nil, true) })
+		ct.DoIf(choices == nil, func() { choices = e.runActions(ctx, auth, who, r, nil, nil, true) })
 		choose := func(tool, mode, act string) bool {
 			ok := slices.ContainsFunc(choices, func(a invocation) bool {
 				return a.Tool == tool && (mode == "" || a.Arguments["control"] == mode || slices.Contains(a.Choices, mode))
@@ -5154,7 +5091,7 @@ func (e *Engine) actionable(ctx context.Context, auth policy.Access, who string,
 			add(true, w, "run_review", "review")
 		case assigned(r.Control, now) && r.Control.Assignment.Owner != who:
 			if a := r.Control.Assignment; a.OfferedTo == who && choose("run_coordinate", "accept", "") {
-				w.Type, w.Deadline = "offer", pick(w.Deadline == nil || a.Until.Before(*w.Deadline), &a.Until, w.Deadline)
+				w.Type, w.Deadline = "offer", ct.Pick(w.Deadline == nil || a.Until.Before(*w.Deadline), &a.Until, w.Deadline)
 				add(true, w, "run_coordinate", "accept")
 			}
 		case r.Control.Holder != who || r.Control.Assignment != nil && !assigned(r.Control, now):
@@ -5177,17 +5114,17 @@ func (e *Engine) ListView(ctx context.Context, who, kind, after string, limit in
 	return e.ListByTask(ctx, who, kind, after, limit, t, view, "")
 }
 func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit int, t *v.Target, view, external string) (res Page, err error) {
-	defer catch(&err)
-	failAny(external != "" && !externalTaskPattern.MatchString(external), 400, "INVALID_ARGUMENT", "invalid externalTaskId", view != "" && (kind != store.Requests || !in(view, "unresolved", "recent")), 400, "INVALID_ARGUMENT", "unknown request view", view != "" && after != "" && (len(after) != 63 || after[18:23] != ".req-" || errOnly(strconv.ParseUint(after[:18], 10, 64)) != nil || errOnly(hex.DecodeString(after[23:])) != nil), 400, "INVALID_PAGE", "use the returned request cursor")
-	need(in(kind, store.Runs, store.Requests), store.NotFound)
-	limit, auth, allowed, active, res := pageArgs(limit, 30, 0, true, "limit must be in 1..100"), must(policy.Snapshot(ctx, e.Policy)), map[v.Target]bool{}, map[v.Target]*targetSnap(nil), Page{Items: []Summary{}}
+	defer ct.Catch(&err)
+	failAny(external != "" && !externalTaskPattern.MatchString(external), 400, "INVALID_ARGUMENT", "invalid externalTaskId", view != "" && (kind != store.Requests || !ct.OneOf(view, "unresolved", "recent")), 400, "INVALID_ARGUMENT", "unknown request view", view != "" && after != "" && (len(after) != 63 || after[18:23] != ".req-" || ct.ErrOnly(strconv.ParseUint(after[:18], 10, 64)) != nil || ct.ErrOnly(hex.DecodeString(after[23:])) != nil), 400, "INVALID_PAGE", "use the returned request cursor")
+	ct.Ensure(ct.OneOf(kind, store.Runs, store.Requests), store.NotFound)
+	limit, auth, allowed, active, res := pageArgs(limit, 30, 0, true, "limit must be in 1..100"), ct.Must(policy.Snapshot(ctx, e.Policy)), map[v.Target]bool{}, map[v.Target]*targetSnap(nil), Page{Items: []Summary{}}
 	res.Items, res.Next = walkPage(e, ctx, kind, after, limit, func(s Summary) string { return s.Cursor }, func(row store.Record, p *orderedPage[Summary]) {
 		req(view == "" && !p.accepts(row.Name), nil)
 		var item Summary
 		if kind == store.Requests {
 			reqRow, st := dec[v.Request, v.RequestState](row)
 			req(reqRow.Subject != who, nil)
-			cur := pick(view != "", strconv.FormatInt(999999999999999999-reqRow.Received.UnixMicro(), 10)+"."+row.Name, row.Name)
+			cur := ct.Pick(view != "", strconv.FormatInt(999999999999999999-reqRow.Received.UnixMicro(), 10)+"."+row.Name, row.Name)
 			item = Summary{ExternalTaskID: reqRow.ExternalTaskID, RunID: reqRow.RunID, RequestID: reqRow.ID, Kind: reqRow.Command.Kind, Digest: reqRow.Digest, OperationID: st.OperationID, Target: reqRow.Target, Created: reqRow.Received, Expires: &reqRow.Expires, State: cmp.Or(st.State, "Pending"), Cursor: cur}
 		} else {
 			run := decStat[releaseView](row)
@@ -5196,7 +5133,7 @@ func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit 
 		}
 		req(view != "" && !p.accepts(item.Cursor) || external != "" && item.ExternalTaskID != external || t != nil && item.Target != *t, nil)
 		_, seen := allowed[item.Target]
-		doIf(!seen, func() { allowed[item.Target] = must(canTargetErr(ctx, auth, who, item.Target, "read")) })
+		ct.DoIf(!seen, func() { allowed[item.Target] = ct.Must(canTargetErr(ctx, auth, who, item.Target, "read")) })
 		req(!allowed[item.Target], nil)
 		if view == "unresolved" && item.State != "Pending" {
 			req(item.State != "Applied" || item.RunID == "", nil)
@@ -5205,11 +5142,11 @@ func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit 
 				visit := func(r store.Record) {
 					req(r.Name == watermark, nil)
 					rt := decSpec[v.Target](r)
-					need(r.Name == tMeta(rt).id && (t == nil || rt == *t), errTargetMismatch)
+					ct.Ensure(r.Name == tMeta(rt).id && (t == nil || rt == *t), errTargetMismatch)
 					active[rt] = e.targetSnap(r, rt)
 				}
 				if t == nil {
-					check(e.walk(ctx, store.Targets, visit))
+					ct.Check(e.walk(ctx, store.Targets, visit))
 				} else if r, gerr := e.DB.Get(ctx, store.Targets, tMeta(*t).id); noNF(gerr) {
 					visit(r)
 				}
@@ -5219,7 +5156,7 @@ func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit 
 			r := snap.state.Run
 			open := r != nil && r.ID == item.RunID && (!r.Finished() || r.Restore != nil && r.Restore.State == v.Failed || r.Repair != nil && snap.state.FailedRepair != "")
 			req(!open && (snap.state.Application == nil || snap.state.Application.RecoveryRun != item.RunID), nil)
-			item.RunState = pick(open, ptrOrZero(r).State, "RecoveryRequired")
+			item.RunState = ct.Pick(open, ct.Deref(r).State, "RecoveryRequired")
 		}
 		p.add(item)
 	})
@@ -5227,9 +5164,9 @@ func (e *Engine) ListByTask(ctx context.Context, who, kind, after string, limit 
 }
 func (e *Engine) watch(id string) (<-chan struct{}, func()) {
 	e.watchMu.Lock()
-	setIf(&e.watchers, e.watchers == nil, map[string]*runWatch{})
+	ct.SetIf(&e.watchers, e.watchers == nil, map[string]*runWatch{})
 	w := e.watchers[id]
-	doIf(w == nil, func() { w = &runWatch{changed: make(chan struct{})} }, func() { e.watchers[id] = w })
+	ct.DoIf(w == nil, func() { w = &runWatch{changed: make(chan struct{})} }, func() { e.watchers[id] = w })
 	w.count++
 	e.watchMu.Unlock()
 	return w.changed, func() {
@@ -5241,7 +5178,7 @@ func (e *Engine) watch(id string) (<-chan struct{}, func()) {
 }
 func (e *Engine) broadcast(id string) {
 	e.watchMu.Lock()
-	doIf(e.watchers[id] != nil, func() { close(e.watchers[id].changed) }, func() { delete(e.watchers, id) })
+	ct.DoIf(e.watchers[id] != nil, func() { close(e.watchers[id].changed) }, func() { delete(e.watchers, id) })
 	e.watchMu.Unlock()
 }
 func cursor(r *v.Run) string {
@@ -5266,7 +5203,7 @@ func (e *Engine) snapshotStep(pctx context.Context, ent *targetMeta, who, id str
 			if c.state.Run != nil && c.state.Run.ID == id {
 				r, cur = c.state.Run, c.cursor
 			}
-		} else if perr := try(func() {
+		} else if perr := ct.Try(func() {
 			if snap := e.targetSnap(row, ent.target); snap.state.Run != nil && snap.state.Run.ID == id {
 				r, cur = snap.state.Run, snap.cursor
 			}
@@ -5276,7 +5213,7 @@ func (e *Engine) snapshotStep(pctx context.Context, ent *targetMeta, who, id str
 	}
 	if r == nil {
 		var perr error
-		if r, perr = pick(readOnly, e.archivedRun, e.runAt)(pctx, ent.target, id); perr != nil {
+		if r, perr = ct.Pick(readOnly, e.archivedRun, e.runAt)(pctx, ent.target, id); perr != nil {
 			return nil, Delta{}, false, e.runReadError(pctx, who, id, perr)
 		}
 	}
@@ -5284,7 +5221,7 @@ func (e *Engine) snapshotStep(pctx context.Context, ent *targetMeta, who, id str
 		return nil, Delta{}, false, err
 	}
 	cur = cmp.Or(cur, cursor(r))
-	setIf(after, *after == "" && wait > 0, cur)
+	ct.SetIf(after, *after == "" && wait > 0, cur)
 	seq := int64(-1)
 	if *after != "" {
 		seq = r.Sequence
@@ -5301,10 +5238,10 @@ func (e *Engine) snapshotStep(pctx context.Context, ent *targetMeta, who, id str
 		}
 	}
 	changed, finished := cur != *after, r.Finished()
-	out := Delta{RunID: id, ExternalTaskID: r.ExternalTaskID, Cursor: cur, Changed: changed, Finished: finished, Archived: r.Archived, State: r.State, Revision: r.Revision, Epoch: r.Control.Epoch, Reason: pick(finished, "finished", pick(!filtered && changed, "change", "unchanged")), Events: emptyRecords, Attempts: emptyFacts}
+	out := Delta{RunID: id, ExternalTaskID: r.ExternalTaskID, Cursor: cur, Changed: changed, Finished: finished, Archived: r.Archived, State: r.State, Revision: r.Revision, Epoch: r.Control.Epoch, Reason: ct.Pick(finished, "finished", ct.Pick(!filtered && changed, "change", "unchanged")), Events: emptyRecords, Attempts: emptyFacts}
 	if !finished && filtered {
 		for _, work := range runWork(r, e.now()) {
-			if kind := pick(work.Type == "decision", "decision", "intervention"); until == "action" || until == kind {
+			if kind := ct.Pick(work.Type == "decision", "decision", "intervention"); until == "action" || until == kind {
 				out.Reason = kind
 				break
 			}
@@ -5316,15 +5253,15 @@ func (e *Engine) snapshotStep(pctx context.Context, ent *targetMeta, who, id str
 	setIf2(&out.TimedOut, &out.Reason, wait > 0 && out.Reason == "unchanged", true, "timeout")
 	if !full {
 		if filtered || changed || finished {
-			out.Outcome = valPtr(deliveryOutcome(r, e.now()))
+			out.Outcome = new(deliveryOutcome(r, e.now()))
 		}
-		doIf(changed, func() { out.Control, out.Rollback = &r.Control, slimRestore(r.Restore) }, func() { each(r.Steps, func(s v.Attempt) { addIf(&out.Attempts, s.ChangedAt > seq, makeFact(s)) }) }, func() { each(r.History, func(ev v.Record) { addIf(&out.Events, ev.Sequence > seq, ev) }) })
+		ct.DoIf(changed, func() { out.Control, out.Rollback = &r.Control, slimRestore(r.Restore) }, func() { each(r.Steps, func(s v.Attempt) { ct.AddIf(&out.Attempts, s.ChangedAt > seq, makeFact(s)) }) }, func() { each(r.History, func(ev v.Record) { ct.AddIf(&out.Events, ev.Sequence > seq, ev) }) })
 	}
 	return r, out, true, nil
 }
 func (e *Engine) awaitSnapshot(ctx context.Context, who, id, after string, wait time.Duration, until string, full bool) (finalRun *v.Run, finalOut Delta, err error) {
-	if !contract.ValidUntil(until) || wait < 0 || wait > 30*time.Second {
-		return nil, Delta{}, pick(!contract.ValidUntil(until), v.Err(400, "INVALID_ARGUMENT", "unknown watch condition"), v.Err(400, "INVALID_WAIT", "wait must be at most 30 seconds"))
+	if !ct.ValidUntil(until) || wait < 0 || wait > 30*time.Second {
+		return nil, Delta{}, ct.Pick(!ct.ValidUntil(until), v.Err(400, "INVALID_ARGUMENT", "unknown watch condition"), v.Err(400, "INVALID_WAIT", "wait must be at most 30 seconds"))
 	}
 	filtered, ctx := until != "" && until != "change", store.Polling(ctx)
 	ent, terr := e.runTargetEnt(ctx, id)

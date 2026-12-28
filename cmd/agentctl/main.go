@@ -104,9 +104,7 @@ func run(ctx context.Context, argv []string) (err error) {
 		roles := fs.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "")
 		contract.Check(fs.Parse(argv[1:]))
 		contract.Ensure(fs.NArg() == 0, v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]"))
-		if cfg.Server != "" || cfg.TokenFile != "" {
-			c = contract.Must(client.New(cfg))
-		}
+		contract.DoIf(cfg.Server != "" || cfg.TokenFile != "", func() { c = contract.Must(client.New(cfg)) })
 		return contract.Must(c.MCP(version, *roles)).Run(ctx, &mcp.StdioTransport{})
 	}
 	contract.Ensure(len(argv) >= 2, v.Err(400, "UNKNOWN_OPERATION", "expected a resource and command"))
@@ -123,13 +121,11 @@ func run(ctx context.Context, argv []string) (err error) {
 func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args contract.Args, err error) {
 	defer contract.Catch(&err)
 	pos := ""
-	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
-		pos, argv = argv[0], argv[1:]
-	}
+	contract.DoIf(len(argv) > 0 && !strings.HasPrefix(argv[0], "-"), func() { pos, argv = argv[0], argv[1:] })
 	fs := flag.NewFlagSet(op.Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	file := fs.String("f", "", "")
-	extra := map[string]string{"artifact_register": " image", "app_repair": " preview-digest reason", "app_adopt": " preview-digest reason"}[op.Name]
+	extra := contract.Pick(op.Name == "artifact_register", " image", contract.Pick(op.Name == "app_repair" || op.Name == "app_adopt", " preview-digest reason", ""))
 	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision" + extra) {
 		fs.String(k, "", "")
 	}
@@ -148,10 +144,9 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		contract.Check(op.Decode(data, &args))
 	}
 	assign := func(dst *string, s string) {
-		if s != "" {
+		contract.DoIf(s != "", func() {
 			contract.Ensure(*dst == "" || *dst == s, v.Err(400, "INVALID_ARGUMENT", "conflicting argument values"))
-			*dst = s
-		}
+		}, func() { *dst = s })
 	}
 	switch {
 	case pos == "":
@@ -173,12 +168,11 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 			*cfgFlags[name] = val
 		case name == "f" || name == "timeout":
 		case fld.Kind() == reflect.Slice:
-			if val != "" {
+			contract.DoIf(val != "", func() {
 				contract.Ensure(len(args.EventTypes) == 0 || val == strings.Join(args.EventTypes, ","), v.Err(400, "INVALID_ARGUMENT", "conflicting event types"))
-				args.EventTypes = strings.Split(val, ",")
-			}
+			}, func() { args.EventTypes = strings.Split(val, ",") })
 		case fld.Kind() == reflect.Int:
-			n := contract.Must(contract.Number(map[string]string{"wait-seconds": "waitSeconds", "limit": "limit", "revision": "revision"}[name], val))
+			n := contract.Must(contract.Number(contract.Pick(name == "wait-seconds", "waitSeconds", name), val))
 			contract.Ensure(fld.Int() == 0 || int(fld.Int()) == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
 			fld.SetInt(int64(n))
 		default:
