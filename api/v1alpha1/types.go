@@ -2,6 +2,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,18 +15,10 @@ import (
 )
 
 const (
-	Group         = "agentcd.io"
-	Version       = "v1alpha1"
-	TimeLayout    = "20060102T150405Z"
-	MaxCommand    = 64 << 10
-	MaxPlan       = 48 << 10
-	MaxAttempts   = 64
-	MaxSnapshot   = 16 << 10
-	MaxResult     = 4096
-	MaxSteps      = 32
-	MaxRetries    = 4
-	MaxRevisions  = 64
-	RollbackScope = "ManagedKubernetesOnly"
+	Group, Version, TimeLayout, RollbackScope = "agentcd.io", "v1alpha1", "20060102T150405Z", "ManagedKubernetesOnly"
+	MaxCommand, MaxPlan, MaxSnapshot          = 64 << 10, 48 << 10, 16 << 10
+	MaxAttempts, MaxResult, MaxSteps          = 64, 4096, 32
+	MaxRetries, MaxRevisions                  = 4, 64
 )
 
 type ActionFields struct{ Required, Optional string }
@@ -525,42 +518,30 @@ type DeliveryOutcome struct {
 	ExternalReviewRequired bool   `json:"externalReviewRequired,omitempty"`
 }
 
-func (t Target) String() string   { return t.Namespace + "/" + t.App }
-func (t Target) ID() string       { return "target-" + Hash(t.String())[:32] }
-func (r Resource) String() string { return r.Kind + "/" + r.Name }
-func (r Resource) BindingName(namespace string) string {
-	return "binding-" + Hash(namespace + "/" + r.String())[:40]
-}
-func (a Action) Resource() Resource { return Resource{Kind: actionResource[a.Type], Name: a.Name} }
+func (t Target) String() string                 { return t.Namespace + "/" + t.App }
+func (t Target) ID() string                     { return "target-" + Hash(t.String())[:32] }
+func (r Resource) String() string               { return r.Kind + "/" + r.Name }
+func (r Resource) BindingName(ns string) string { return "binding-" + Hash(ns + "/" + r.String())[:40] }
+func (a Action) Resource() Resource             { return Resource{Kind: actionResource[a.Type], Name: a.Name} }
 func (a Action) ReadOnly() bool {
-	return a.Type == "observe" || a.Type == "ready" || a.Type == "endpoints" || a.Type == "wait" || a.Type == "decision" || a.Type == "routeReady" || a.Type == "drain"
+	return slices.Contains([]string{"observe", "ready", "endpoints", "wait", "decision", "routeReady", "drain"}, a.Type)
 }
 func (a Action) Exclusive() bool {
 	return a.Type == "job" || a.Type == "rollback" || a.Type == "traffic" || a.Type == "drain"
 }
-func (e *Error) Error() string { return e.Code + ": " + e.Message }
-func (a Application) PublicPort() int {
-	if a.ServicePort != 0 {
-		return a.ServicePort
-	}
-	return a.Port
-}
+func (e *Error) Error() string         { return e.Code + ": " + e.Message }
+func (a Application) PublicPort() int  { return cmp.Or(a.ServicePort, a.Port) }
 func (p ApprovalPolicy) Required() int { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
 func (p ApprovalPolicy) Open(now time.Time) bool {
 	if p.StartUTC == "" && p.EndUTC == "" {
 		return true
 	}
 	at := now.UTC().Format("15:04")
-	if p.StartUTC > p.EndUTC {
-		return at >= p.StartUTC || at < p.EndUTC
-	}
-	return at >= p.StartUTC && at < p.EndUTC
+	return p.StartUTC > p.EndUTC && (at >= p.StartUTC || at < p.EndUTC) || p.StartUTC <= p.EndUTC && at >= p.StartUTC && at < p.EndUTC
 }
 func (p *Preview) Add(step, severity, code, message string) {
 	p.Findings = append(p.Findings, Finding{StepID: step, Severity: severity, Code: code, Message: message})
-	if severity == "block" {
-		p.Allowed = false
-	}
+	p.Allowed = p.Allowed && severity != "block"
 }
 func Err(status int, code, format string, args ...any) *Error {
 	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...), Retryable: status == 503 || status == 429}
@@ -574,111 +555,84 @@ func RevisionName(runID string, rev int, d string) string {
 	return fmt.Sprintf("%s-r%d-%s", runID, rev, d[:12])
 }
 
-func jsonNum(x any) (int64, float64, bool, bool) {
+func jsonNum(x any) (i int64, f float64, isInt, ok bool) {
 	switch v := x.(type) {
 	case int:
 		return int64(v), 0, true, true
 	case int64:
 		return v, 0, true, true
-	case int32:
-		return int64(v), 0, true, true
-	case uint:
-		return int64(v), float64(v), uint64(v) <= math.MaxInt64, true
-	case uint64:
-		return int64(v), float64(v), v <= math.MaxInt64, true
-	case uint32:
-		return int64(v), 0, true, true
 	case float64:
 		return 0, v, false, true
-	case float32:
-		return 0, float64(v), false, true
 	case json.Number:
 		if n, err := strconv.ParseInt(string(v), 10, 64); err == nil {
 			return n, 0, true, true
 		}
-		if fv, err := strconv.ParseFloat(string(v), 64); err == nil {
-			return 0, fv, false, true
-		}
+		f, err := strconv.ParseFloat(string(v), 64)
+		return 0, f, false, err == nil
 	}
-	return 0, 0, false, false
+	return
 }
 func intEqFloat(i int64, f float64) bool {
 	return !math.IsNaN(f) && math.Trunc(f) == f && f >= -9223372036854775808.0 && f < 9223372036854775808.0 && int64(f) == i
 }
-func isJSONNull(x any) bool {
+func jsonNull(x any) (any, bool) {
 	switch v := x.(type) {
 	case nil:
-		return true
+		return nil, true
 	case Patch:
-		return v == nil
+		return map[string]any(v), v == nil
 	case map[string]any:
-		return v == nil
+		return v, v == nil
 	case map[string]string:
-		return v == nil
+		return v, v == nil
 	case []any:
-		return v == nil
+		return v, v == nil
 	case []string:
-		return v == nil
+		return v, v == nil
 	case []int:
-		return v == nil
+		return v, v == nil
 	}
-	return false
+	return x, false
 }
 
 // JSONEqual compares two values by semantic JSON representation without marshaling common types.
 func JSONEqual(a, b any) bool {
-	if isJSONNull(a) || isJSONNull(b) {
-		return isJSONNull(a) && isJSONNull(b)
+	a, na := jsonNull(a)
+	b, nb := jsonNull(b)
+	if na || nb {
+		return na && nb
 	}
-	if p, ok := a.(Patch); ok {
-		a = map[string]any(p)
-	}
-	if p, ok := b.(Patch); ok {
-		b = map[string]any(p)
+	switch b.(type) {
+	case map[string]any, []any:
+		a, b = b, a
 	}
 	switch x := a.(type) {
-	case string:
-		y, ok := b.(string)
-		return ok && x == y
-	case bool:
-		y, ok := b.(bool)
-		return ok && x == y
+	case string, bool:
+		return a == b
 	case map[string]any:
 		if y, ok := b.(map[string]any); ok {
 			return maps.EqualFunc(x, y, JSONEqual)
 		}
 		y, ok := b.(map[string]string)
-		return ok && maps.EqualFunc(y, x, func(s string, v any) bool { vs, ok := v.(string); return ok && s == vs })
+		return ok && maps.EqualFunc(y, x, func(s string, v any) bool { return v == s })
 	case map[string]string:
-		if y, ok := b.(map[string]string); ok {
-			return maps.Equal(x, y)
-		}
-		_, ok := b.(map[string]any)
-		return ok && JSONEqual(b, a)
+		y, ok := b.(map[string]string)
+		return ok && maps.Equal(x, y)
 	case []any:
 		if y, ok := b.([]any); ok {
 			return slices.EqualFunc(x, y, JSONEqual)
 		}
 		if y, ok := b.([]string); ok {
-			return slices.EqualFunc(x, y, func(a any, b string) bool { s, ok := a.(string); return ok && s == b })
+			return slices.EqualFunc(x, y, func(a any, b string) bool { return a == b })
 		}
 		y, ok := b.([]int)
-		return ok && slices.EqualFunc(x, y, func(a any, b int) bool {
-			i, f, isInt, ok := jsonNum(a)
-			return ok && (isInt && i == int64(b) || !isInt && intEqFloat(int64(b), f))
-		})
+		return ok && slices.EqualFunc(x, y, func(a any, b int) bool { return JSONEqual(a, b) })
 	case []string:
-		if y, ok := b.([]string); ok {
-			return slices.Equal(x, y)
-		}
-		_, ok := b.([]any)
-		return ok && JSONEqual(b, a)
+		y, ok := b.([]string)
+		return ok && slices.Equal(x, y)
 	case []int:
-		if y, ok := b.([]int); ok {
-			return slices.Equal(x, y)
-		}
-		_, ok := b.([]any)
-		return ok && JSONEqual(b, a)
+		y, ok := b.([]int)
+		return ok && slices.Equal(x, y)
 	}
 	i1, f1, int1, ok1 := jsonNum(a)
 	i2, f2, int2, ok2 := jsonNum(b)

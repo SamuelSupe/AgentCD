@@ -1,10 +1,8 @@
-// Package skills embeds the same English Agent Skills shipped in the release.
 package skills
 
 import (
-	_ "embed"
-
 	v "agentcd/api/v1alpha1"
+	_ "embed"
 )
 
 //go:embed agentcd-cli/SKILL.md
@@ -27,14 +25,8 @@ var docs = []Document{
 
 func List() []Document { return append([]Document(nil), docs...) }
 func Get(name string) (Document, error) {
-	if name == "cli" || name == "mcp" {
-		i, md := 0, cli
-		if name == "mcp" {
-			i, md = 1, mcp
-		}
-		d := docs[i]
-		d.Markdown = md
-		return d, nil
+	if i, ok := map[string]int{"cli": 0, "mcp": 1}[name]; ok {
+		return Document{docs[i].Name, docs[i].URI, docs[i].Description, [...]string{cli, mcp}[i]}, nil
 	}
 	return Document{}, v.Err(400, "INVALID_SKILL", "choose cli or mcp")
 }

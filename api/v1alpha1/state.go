@@ -3,21 +3,10 @@ package v1alpha1
 import "time"
 
 const (
-	Managed         = "Managed"
-	Delegated       = "Delegated"
-	Draining        = "Draining"
-	Suspended       = "Suspended"
-	Ready           = "Ready"
-	Started         = "Started"
-	Waiting         = "Waiting"
-	Succeeded       = "Succeeded"
-	Failed          = "Failed"
-	Unknown         = "Unknown"
-	Cancelled       = "Cancelled"
-	Completed       = "Completed"
-	Paused          = "Paused"
-	WaitingDecision = "WaitingDecision"
-	Running         = "Running"
+	Managed, Delegated, Draining, Suspended    = "Managed", "Delegated", "Draining", "Suspended"
+	Ready, Started, Waiting, Succeeded, Failed = "Ready", "Started", "Waiting", "Succeeded", "Failed"
+	Unknown, Cancelled, Completed, Paused      = "Unknown", "Cancelled", "Completed", "Paused"
+	WaitingDecision, Running                   = "WaitingDecision", "Running"
 )
 
 type Handoff struct {

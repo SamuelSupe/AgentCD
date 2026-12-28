@@ -3,6 +3,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -28,33 +29,40 @@ import (
 
 const journalTTL = 30 * 24 * time.Hour
 
-type Config struct {
-	Server, CAFile, TokenFile, StateDir string
-	Timeout                             time.Duration
-}
-type Client struct {
-	cfg  Config
-	http *http.Client
-}
-type JournalEntry struct {
-	ID        string    `json:"requestId"`
-	Cluster   string    `json:"cluster"`
-	Server    string    `json:"server"`
-	Identity  string    `json:"subjectFingerprint"`
-	Digest    string    `json:"digest"`
-	Operation string    `json:"operation"`
-	Created   time.Time `json:"createdAt"`
-}
-type journalPage struct {
-	Items   []JournalEntry `json:"items"`
-	Next    string         `json:"next,omitempty"`
-	Skipped int            `json:"skipped"`
-}
+type (
+	Config struct {
+		Server, CAFile, TokenFile, StateDir string
+		Timeout                             time.Duration
+	}
+	Client struct {
+		cfg  Config
+		http *http.Client
+	}
+	JournalEntry struct {
+		ID        string    `json:"requestId"`
+		Cluster   string    `json:"cluster"`
+		Server    string    `json:"server"`
+		Identity  string    `json:"subjectFingerprint"`
+		Digest    string    `json:"digest"`
+		Operation string    `json:"operation"`
+		Created   time.Time `json:"createdAt"`
+	}
+	journalPage struct {
+		Items   []JournalEntry `json:"items"`
+		Next    string         `json:"next,omitempty"`
+		Skipped int            `json:"skipped"`
+	}
+)
 
+func step[T any](ep *error, fn func() (T, error)) (x T) {
+	if *ep == nil {
+		x, *ep = fn()
+	}
+	return x
+}
 func Env() Config {
 	return Config{Server: os.Getenv("AGENTCD_SERVER"), CAFile: os.Getenv("AGENTCD_CA"), TokenFile: os.Getenv("AGENTCD_TOKEN_FILE"), StateDir: os.Getenv("AGENTCD_STATE_DIR"), Timeout: 45 * time.Second}
 }
-
 func New(cfg Config) (*Client, error) {
 	cfg.Server = strings.TrimSuffix(cfg.Server, "/")
 	if u, err := url.Parse(cfg.Server); err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
@@ -63,34 +71,30 @@ func New(cfg Config) (*Client, error) {
 	if cfg.TokenFile == "" {
 		return nil, v.Err(400, "CLIENT_CONFIG", "AGENTCD_TOKEN_FILE is required")
 	}
+	var err error
 	if cfg.StateDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		cfg.StateDir = filepath.Join(home, ".agentcd", "requests")
+		cfg.StateDir = filepath.Join(step(&err, os.UserHomeDir), ".agentcd", "requests")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 45 * time.Second
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.CAFile != "" {
-		data, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, err
+		if data := step(&err, func() ([]byte, error) { return os.ReadFile(cfg.CAFile) }); err == nil {
+			if roots := x509.NewCertPool(); !roots.AppendCertsFromPEM(data) {
+				err = v.Err(400, "CLIENT_CONFIG", "could not read CA certificates")
+			} else {
+				tlsCfg.RootCAs = roots
+			}
 		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(data) {
-			return nil, v.Err(400, "CLIENT_CONFIG", "could not read CA certificates")
-		}
-		tlsCfg.RootCAs = roots
+	}
+	if err != nil {
+		return nil, err
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig, tr.TLSHandshakeTimeout = tlsCfg, 2*time.Second
-	tr.DialContext = (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSClientConfig, tr.TLSHandshakeTimeout, tr.DialContext = tlsCfg, 2*time.Second, (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	return &Client{cfg: cfg, http: &http.Client{Transport: tr, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
-
 func (c *Client) token() (string, error) {
 	b, err := os.ReadFile(c.cfg.TokenFile)
 	if err != nil {
@@ -101,7 +105,6 @@ func (c *Client) token() (string, error) {
 	}
 	return "", v.Err(400, "CLIENT_CONFIG", "invalid token file")
 }
-
 func (c *Client) send(ctx context.Context, token, method, path, id string, body []byte) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
@@ -120,7 +123,7 @@ func (c *Client) send(ctx context.Context, token, method, path, id string, body 
 	}
 	wait, _ := strconv.Atoi(req.URL.Query().Get("waitSeconds"))
 	for attempt := 0; ; attempt++ {
-		next, stop := req, context.CancelFunc(nil)
+		next, stop := req, func() {}
 		if method == http.MethodGet {
 			var round context.Context
 			round, stop = context.WithTimeout(ctx, (12+time.Duration(wait))*time.Second)
@@ -138,9 +141,7 @@ func (c *Client) send(ctx context.Context, token, method, path, id string, body 
 			var fault *v.Error
 			retry = res.StatusCode == 503 && errors.As(err, &fault) && fault.Code == "RECOVERING"
 		}
-		if stop != nil {
-			stop()
-		}
+		stop()
 		if method != http.MethodGet || !retry || ctx.Err() != nil {
 			return data, err
 		}
@@ -160,7 +161,6 @@ func (c *Client) send(ctx context.Context, token, method, path, id string, body 
 		}
 	}
 }
-
 func readReply(res *http.Response) (json.RawMessage, error) {
 	defer res.Body.Close()
 	const maxResp = 4 << 20
@@ -180,18 +180,20 @@ func readReply(res *http.Response) (json.RawMessage, error) {
 	}
 	return data, nil
 }
-
 func (c *Client) identity(ctx context.Context, token string) (who contract.Identity, err error) {
-	data, err := c.send(ctx, token, "GET", "/v1/whoami", "", nil)
-	if err != nil {
+	if data, err := c.send(ctx, token, "GET", "/v1/whoami", "", nil); err != nil {
 		return who, err
-	}
-	if json.Unmarshal(data, &who) != nil || who.Subject == "" || who.Cluster == "" {
+	} else if json.Unmarshal(data, &who) != nil || who.Subject == "" || who.Cluster == "" {
 		return who, v.Err(503, "IDENTITY_UNAVAILABLE", "identity is missing")
 	}
 	return who, nil
 }
-
+func posInt(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
 func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.Args) (json.RawMessage, error) {
 	if err := op.Validate(args); err != nil {
 		return nil, err
@@ -200,86 +202,58 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 		return nil, v.Err(400, "CLIENT_CONFIG", "set AGENTCD_SERVER and AGENTCD_TOKEN_FILE, then restart the MCP adapter. Read agentcd://skills/mcp for offline instructions")
 	}
 	if op.Method == "LOCAL" {
-		page, err := c.journalPage(ctx, args.After, args.Limit)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(page)
+		var err error
+		page := step(&err, func() (journalPage, error) { return c.journalPage(ctx, args.After, args.Limit) })
+		return step(&err, func() ([]byte, error) { return json.Marshal(page) }), err
 	}
 	token, err := c.token()
 	if err != nil {
 		return nil, err
 	}
-	path := op.Path
+	path, q := op.Path, url.Values{}
 	if op.Name == "request_get" && args.RequestID == "" {
 		path = "/v1/requests"
 	}
-	for _, p := range [][2]string{{"runId", args.RunID}, {"requestId", args.RequestID}, {"namespace", args.Namespace}, {"app", args.App}, {"revision", strconv.Itoa(args.Revision)}} {
-		if !strings.Contains(path, "{"+p[0]+"}") {
-			continue
+	for _, kv := range [...][2]string{
+		{"runId", args.RunID}, {"requestId", args.RequestID}, {"namespace", args.Namespace}, {"app", args.App}, {"revision", posInt(args.Revision)},
+		{"until", args.Until}, {"view", args.View}, {"lane", args.Lane}, {"after", args.After}, {"subscription", args.Subscription},
+		{"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion},
+		{"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
+	} {
+		if strings.Contains(path, "{"+kv[0]+"}") {
+			if kv[1] == "" || strings.ContainsAny(kv[1], "/\\{}") || kv[1] == "." || kv[1] == ".." {
+				return nil, v.Err(400, "INVALID_ARGUMENT", "invalid %s", kv[0])
+			}
+			path = strings.Replace(path, "{"+kv[0]+"}", url.PathEscape(kv[1]), 1)
+		} else if op.Method == "GET" && kv[1] != "" {
+			q.Set(kv[0], kv[1])
 		}
-		if p[1] == "" || strings.ContainsAny(p[1], "/\\{}") || p[1] == "." || p[1] == ".." {
-			return nil, v.Err(400, "INVALID_ARGUMENT", "invalid %s", p[0])
-		}
-		path = strings.Replace(path, "{"+p[0]+"}", url.PathEscape(p[1]), 1)
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	var data []byte
 	id := ""
 	if op.Kind != "" && !op.Preview(args) {
-		who, err := c.identity(ctx, token)
-		if err != nil {
-			return nil, err
-		}
-		if id = args.RequestID; id == "" {
+		who := step(&err, func() (contract.Identity, error) { return c.identity(ctx, token) })
+		if id = args.RequestID; err == nil && id == "" {
 			var b [12]byte
-			if _, err = rand.Read(b[:]); err != nil {
-				return nil, err
-			}
+			_, err = rand.Read(b[:])
 			id = time.Now().UTC().Format(v.TimeLayout) + "-" + who.RequestIDTag + hex.EncodeToString(b[:])
 		}
-		if err = c.save(who, id, v.Digest(op.Command(args)), op.Name); err != nil {
-			return nil, err
+		if err == nil {
+			err = c.save(who, id, v.Digest(op.Command(args)), op.Name)
 		}
 		body := args
 		body.RequestID = ""
 		if strings.Contains(op.Path, "{runId}") {
 			body.RunID = ""
 		}
-		if data, err = json.Marshal(body); err != nil {
-			return nil, err
-		}
+		data = step(&err, func() ([]byte, error) { return json.Marshal(body) })
 	} else if op.Method == "POST" {
-		if data, err = json.Marshal(args); err != nil {
-			return nil, err
-		}
-	} else {
-		q := url.Values{}
-		for _, kv := range [][2]string{
-			{"until", args.Until}, {"view", args.View}, {"lane", args.Lane}, {"after", args.After}, {"subscription", args.Subscription},
-			{"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion},
-		} {
-			if kv[1] != "" {
-				q.Set(kv[0], kv[1])
-			}
-		}
-		for _, ni := range []struct {
-			k string
-			v int
-		}{{"waitSeconds", args.WaitSeconds}, {"limit", args.Limit}} {
-			if ni.v != 0 {
-				q.Set(ni.k, strconv.Itoa(ni.v))
-			}
-		}
-		for _, p := range [][2]string{{"namespace", args.Namespace}, {"app", args.App}} {
-			if p[1] != "" && !strings.Contains(op.Path, "{"+p[0]+"}") {
-				q.Set(p[0], p[1])
-			}
-		}
-		if len(q) > 0 {
-			path += "?" + q.Encode()
-		}
+		data, err = json.Marshal(args)
 	}
-	res, err := c.send(ctx, token, op.Method, path, id, data)
+	res := step(&err, func() (json.RawMessage, error) { return c.send(ctx, token, op.Method, path, id, data) })
 	if err == nil && op.ValidateReply(res, args, id) != nil {
 		res, err = nil, v.Err(503, "INVALID_RESPONSE", "incomplete %s response. Check the original request before retrying", op.Name)
 	}
@@ -300,29 +274,33 @@ func journalKey(s string) bool {
 func (c *Client) directory(who contract.Identity) string {
 	return filepath.Join(c.cfg.StateDir, v.Hash(c.cfg.Server+"\x00"+who.Cluster+"\x00"+who.Subject))
 }
-func (c *Client) save(who contract.Identity, id, digest, operation string) error {
-	dir := c.directory(who)
-	if err := errors.Join(os.MkdirAll(dir, 0700), os.Chmod(dir, 0700)); err != nil {
-		return err
-	}
-	entry := JournalEntry{ID: id, Cluster: who.Cluster, Server: c.cfg.Server, Identity: v.Hash(who.Subject), Digest: digest, Operation: operation, Created: time.Now().UTC()}
-	f, err := os.CreateTemp(dir, ".pending-")
+func writeAtomic(dir, prefix, dest string, lock bool, fn func(*os.File) error) error {
+	f, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err = json.NewEncoder(f).Encode(entry); err == nil {
-		err = f.Sync()
+	if fn != nil {
+		if err = fn(f); err == nil {
+			err = f.Sync()
+		}
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+	if err = errors.Join(err, f.Close()); err != nil || !lock {
+		return cmp.Or(err, os.Rename(f.Name(), dest))
 	}
 	parent, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	if err = errors.Join(syscall.Flock(int(parent.Fd()), syscall.LOCK_EX), os.Rename(f.Name(), filepath.Join(dir, v.Hash(id+"."+digest)+".json")), parent.Sync()); err != nil {
+	return errors.Join(syscall.Flock(int(parent.Fd()), syscall.LOCK_EX), os.Rename(f.Name(), dest), parent.Sync())
+}
+func (c *Client) save(who contract.Identity, id, digest, operation string) error {
+	dir, entry := c.directory(who), JournalEntry{ID: id, Cluster: who.Cluster, Server: c.cfg.Server, Identity: v.Hash(who.Subject), Digest: digest, Operation: operation, Created: time.Now().UTC()}
+	if err := errors.Join(os.MkdirAll(dir, 0700), os.Chmod(dir, 0700)); err != nil {
+		return err
+	}
+	if err := writeAtomic(dir, ".pending-", filepath.Join(dir, v.Hash(id+"."+digest)+".json"), true, func(f *os.File) error { return json.NewEncoder(f).Encode(entry) }); err != nil {
 		return err
 	}
 	c.rotateJournal(who, dir, entry.Created)
@@ -343,8 +321,7 @@ func (c *Client) rotateJournal(who contract.Identity, dir string, now time.Time)
 	}
 	files, _ := os.ReadDir(dir)
 	for _, f := range files {
-		key, ok := strings.CutSuffix(f.Name(), ".json")
-		if ok && journalKey(key) && f.Type().IsRegular() {
+		if key, ok := strings.CutSuffix(f.Name(), ".json"); ok && journalKey(key) && f.Type().IsRegular() {
 			if st, err := f.Info(); err == nil && now.Sub(st.ModTime()) >= journalTTL {
 				if e, ok := c.readEntry(dir, who, key); ok && now.Sub(e.Created) >= journalTTL {
 					_ = os.Remove(filepath.Join(dir, f.Name()))
@@ -352,41 +329,28 @@ func (c *Client) rotateJournal(who contract.Identity, dir string, now time.Time)
 			}
 		}
 	}
-	if f, err := os.CreateTemp(dir, ".rotation-"); err == nil {
-		_ = f.Close()
-		if os.Rename(f.Name(), marker) != nil {
-			_ = os.Remove(f.Name())
-		}
-	}
+	_ = writeAtomic(dir, ".rotation-", marker, false, nil)
 }
 func (c *Client) journalPage(ctx context.Context, after string, limit int) (journalPage, error) {
-	page := journalPage{Items: []JournalEntry{}}
-	if limit == 0 {
-		limit = 30
-	}
+	page, limit := journalPage{Items: []JournalEntry{}}, cmp.Or(limit, 30)
 	if limit < 1 || limit > contract.MaxPageSize || after != "" && !journalKey(after) {
 		return page, v.Err(400, "INVALID_PAGE", "invalid journal page")
 	}
-	token, err := c.token()
-	if err != nil {
-		return page, err
-	}
-	who, err := c.identity(ctx, token)
-	if err != nil {
-		return page, err
-	}
+	var err error
+	tok := step(&err, c.token)
+	who := step(&err, func() (contract.Identity, error) { return c.identity(ctx, tok) })
 	dir := c.directory(who)
-	f, err := os.Open(dir)
-	if os.IsNotExist(err) {
-		return page, nil
-	}
-	if err != nil {
+	f := step(&err, func() (*os.File, error) { return os.Open(dir) })
+	if os.IsNotExist(err) || err != nil {
+		if os.IsNotExist(err) {
+			err = nil
+		}
 		return page, err
 	}
 	defer f.Close()
 	var keys []string
 	for {
-		if err := ctx.Err(); err != nil {
+		if err = ctx.Err(); err != nil {
 			return page, err
 		}
 		batch, rerr := f.ReadDir(128)

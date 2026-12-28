@@ -13,6 +13,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func asMap(x any) map[string]any { m, _ := x.(map[string]any); return m }
+func asSlice(x any) []any        { s, _ := x.([]any); return s }
 func ErrorBody(err error) json.RawMessage {
 	var fault *v.Error
 	if !errors.As(err, &fault) {
@@ -20,6 +22,12 @@ func ErrorBody(err error) json.RawMessage {
 	}
 	data, _ := json.Marshal(map[string]any{"error": fault})
 	return data
+}
+func toolResult(data json.RawMessage, err error) *mcp.CallToolResult {
+	if err != nil {
+		data = ErrorBody(err)
+	}
+	return &mcp.CallToolResult{IsError: err != nil, StructuredContent: data, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}
 }
 func (c *Client) extensions(ctx context.Context) ([]string, error) {
 	op, _ := contract.Lookup("identity_get")
@@ -45,20 +53,18 @@ func (c *Client) MCP(version, roles string) (*mcp.Server, error) {
 		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 				res, err := next(ctx, method, req)
-				page, ok := res.(*mcp.ListToolsResult)
-				if err != nil || !ok {
-					return res, err
+				if page, ok := res.(*mcp.ListToolsResult); err == nil && ok {
+					allowed, err := c.extensions(ctx)
+					if err != nil {
+						return nil, err
+					}
+					page.Tools = slices.DeleteFunc(page.Tools, func(t *mcp.Tool) bool { return !contract.Core(t.Name) && !slices.Contains(allowed, t.Name) })
 				}
-				allowed, err := c.extensions(ctx)
-				if err != nil {
-					return nil, err
-				}
-				page.Tools = slices.DeleteFunc(page.Tools, func(t *mcp.Tool) bool { return !contract.Core(t.Name) && !slices.Contains(allowed, t.Name) })
-				return page, nil
+				return res, err
 			}
 		})
 	}
-	for _, name := range []string{"cli", "mcp"} {
+	for _, name := range [...]string{"cli", "mcp"} {
 		doc, _ := skills.Get(name)
 		srv.AddResource(&mcp.Resource{URI: doc.URI, Name: doc.Name, Description: doc.Description, MIMEType: "text/markdown"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: doc.URI, MIMEType: "text/markdown", Text: doc.Markdown}}}, nil
@@ -66,19 +72,17 @@ func (c *Client) MCP(version, roles string) (*mcp.Server, error) {
 	}
 	for _, op := range catalog {
 		srv.AddTool(&mcp.Tool{Name: op.Name, Description: op.Description, InputSchema: op.Schema(), OutputSchema: op.OutputSchema(), Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.Kind == ""}}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			if !contract.Core(op.Name) {
-				allowed, err := c.extensions(ctx)
-				if err != nil {
-					return toolResult(nil, err), nil
-				}
-				if !slices.Contains(allowed, op.Name) {
-					return toolResult(nil, v.Err(403, "FORBIDDEN", "tool unavailable for this identity")), nil
-				}
-			}
 			var args contract.Args
 			var data json.RawMessage
 			var err error
-			if len(req.Params.Arguments) > 0 {
+			if !contract.Core(op.Name) {
+				if allowed, e := c.extensions(ctx); e != nil {
+					err = e
+				} else if !slices.Contains(allowed, op.Name) {
+					err = v.Err(403, "FORBIDDEN", "tool unavailable for this identity")
+				}
+			}
+			if err == nil && len(req.Params.Arguments) > 0 {
 				err = op.Decode(req.Params.Arguments, &args)
 			}
 			if err == nil {
@@ -92,12 +96,6 @@ func (c *Client) MCP(version, roles string) (*mcp.Server, error) {
 	}
 	return srv, nil
 }
-func toolResult(data json.RawMessage, err error) *mcp.CallToolResult {
-	if err != nil {
-		data = ErrorBody(err)
-	}
-	return &mcp.CallToolResult{IsError: err != nil, StructuredContent: data, Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}
-}
 func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Operation, raw json.RawMessage) (json.RawMessage, error) {
 	var obj map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -107,10 +105,9 @@ func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Oper
 	}
 	var enabled []string
 	checked, changed := false, false
-	mark := func(actions any) {
-		entries, _ := actions.([]any)
-		for _, entry := range entries {
-			action, _ := entry.(map[string]any)
+	mark := func(list any) {
+		for _, entry := range asSlice(list) {
+			action := asMap(entry)
 			tool, _ := action["tool"].(string)
 			if tool == "" {
 				continue
@@ -127,15 +124,9 @@ func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Oper
 		}
 	}
 	mark(obj["actions"])
-	if nested, _ := obj["diagnosis"].(map[string]any); nested != nil {
-		mark(nested["actions"])
-	}
-	if items, _ := obj["items"].([]any); items != nil {
-		for _, entry := range items {
-			if item, _ := entry.(map[string]any); item != nil {
-				mark(item["pending"])
-			}
-		}
+	mark(asMap(obj["diagnosis"])["actions"])
+	for _, item := range asSlice(obj["items"]) {
+		mark(asMap(item)["pending"])
 	}
 	if !changed {
 		return raw, nil

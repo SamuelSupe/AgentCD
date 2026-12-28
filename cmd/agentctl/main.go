@@ -69,9 +69,8 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 func run(ctx context.Context, argv []string) error {
-	if len(argv) == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" {
+	if len(argv) == 0 || slices.Contains([]string{"help", "--help", "-h"}, argv[0]) {
 		fmt.Print(helpText)
 		return nil
 	}
@@ -85,10 +84,9 @@ func run(ctx context.Context, argv []string) error {
 	case "schema":
 		tools := []any{}
 		for _, op := range contract.Operations {
-			if len(argv) == 1 && !contract.Core(op.Name) || len(argv) > 1 && argv[1] != "--all" && argv[1] != op.Name {
-				continue
+			if len(argv) == 1 && contract.Core(op.Name) || len(argv) > 1 && (argv[1] == "--all" || argv[1] == op.Name) {
+				tools = append(tools, map[string]any{"name": op.Name, "role": contract.ToolRole(op.Name), "method": op.Method, "path": op.Path, "description": op.Description, "inputSchema": op.Schema(), "outputSchema": op.OutputSchema()})
 			}
-			tools = append(tools, map[string]any{"name": op.Name, "role": contract.ToolRole(op.Name), "method": op.Method, "path": op.Path, "description": op.Description, "inputSchema": op.Schema(), "outputSchema": op.OutputSchema()})
 		}
 		if len(tools) == 0 {
 			return v.Err(400, "UNKNOWN_OPERATION", "unknown tool")
@@ -102,30 +100,25 @@ func run(ctx context.Context, argv []string) error {
 		if len(a) == 0 || a[0] != "get" || len(a) > 2 {
 			return v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]")
 		}
-		name := "cli"
-		if len(a) == 2 {
-			name = a[1]
+		doc, err := skills.Get(append(a, "cli")[1])
+		if err == nil {
+			_, err = fmt.Fprint(os.Stdout, doc.Markdown)
 		}
-		doc, err := skills.Get(name)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprint(os.Stdout, doc.Markdown)
 		return err
 	case "mcp":
 		cfg, c, err := client.Env(), new(client.Client), error(nil)
 		if cfg.Server != "" || cfg.TokenFile != "" {
-			if c, err = client.New(cfg); err != nil {
-				return err
-			}
+			c, err = client.New(cfg)
 		}
 		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 		roles := fs.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "")
-		if err = fs.Parse(argv[1:]); err != nil {
-			return err
+		if err == nil {
+			if err = fs.Parse(argv[1:]); err == nil && fs.NArg() != 0 {
+				err = v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]")
+			}
 		}
-		if fs.NArg() != 0 {
-			return v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]")
+		if err != nil {
+			return err
 		}
 		srv, err := c.MCP(version, *roles)
 		if err != nil {
@@ -146,21 +139,19 @@ func run(ctx context.Context, argv []string) error {
 		fmt.Print(helpText)
 		return nil
 	}
-	if err != nil {
-		return err
+	var c *client.Client
+	var data json.RawMessage
+	if err == nil {
+		c, err = client.New(cfg)
 	}
-	c, err := client.New(cfg)
-	if err != nil {
-		return err
+	if err == nil {
+		data, err = c.Call(ctx, op, args)
 	}
-	data, err := c.Call(ctx, op, args)
-	if err != nil {
-		return err
+	if err == nil {
+		_, err = fmt.Fprintln(os.Stdout, string(data))
 	}
-	_, err = fmt.Fprintln(os.Stdout, string(data))
 	return err
 }
-
 func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args contract.Args, err error) {
 	pos := ""
 	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
@@ -170,10 +161,9 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	fs.SetOutput(io.Discard)
 	file := fs.String("f", "", "")
 	fields := map[string]*string{
-		"request-id": &args.RequestID, "external-task-id": &args.ExternalTaskID, "operation-id": &args.OperationID,
-		"until": &args.Until, "view": &args.View, "lane": &args.Lane, "mode": &args.Mode, "source-run-id": &args.SourceRunID,
-		"namespace": &args.Namespace, "app": &args.App, "reconcile-digest": &args.ReconcileDigest, "approval-digest": &args.ApprovalDigest,
-		"release-version": &args.ReleaseVersion, "category": &args.Category, "subscription": &args.Subscription, "cursor": &args.Cursor, "after": &args.After,
+		"request-id": &args.RequestID, "external-task-id": &args.ExternalTaskID, "operation-id": &args.OperationID, "until": &args.Until, "view": &args.View, "lane": &args.Lane,
+		"mode": &args.Mode, "source-run-id": &args.SourceRunID, "namespace": &args.Namespace, "app": &args.App, "reconcile-digest": &args.ReconcileDigest,
+		"approval-digest": &args.ApprovalDigest, "release-version": &args.ReleaseVersion, "category": &args.Category, "subscription": &args.Subscription, "cursor": &args.Cursor, "after": &args.After,
 	}
 	if op.Name == "artifact_register" {
 		fields["image"] = &args.Image
@@ -184,7 +174,7 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	for name := range fields {
 		fs.String(name, "", "")
 	}
-	for _, k := range []string{"event-types", "wait-seconds", "limit", "revision"} {
+	for k := range strings.FieldsSeq("event-types wait-seconds limit revision") {
 		fs.String(k, "", "")
 	}
 	fs.StringVar(&cfg.Server, "server", cfg.Server, "")
@@ -199,73 +189,66 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		return args, v.Err(400, "INVALID_ARGUMENT", "unexpected positional argument")
 	}
 	if *file != "" {
-		var in io.Reader = os.Stdin
+		in := io.Reader(os.Stdin)
 		if *file != "-" {
-			f, openErr := os.Open(*file)
-			if openErr != nil {
-				return args, openErr
+			f, e := os.Open(*file)
+			if e != nil {
+				return args, e
 			}
 			defer f.Close()
 			in = f
 		}
-		data, readErr := io.ReadAll(io.LimitReader(in, v.MaxCommand+1025))
-		if readErr != nil {
-			return args, readErr
-		}
-		if len(data) > v.MaxCommand+1024 {
+		if data, e := io.ReadAll(io.LimitReader(in, v.MaxCommand+1025)); e != nil {
+			return args, e
+		} else if len(data) > v.MaxCommand+1024 {
 			return args, v.Err(413, "COMMAND_TOO_LARGE", "input exceeds size limit")
-		}
-		if err = op.Decode(data, &args); err != nil {
+		} else if err = op.Decode(data, &args); err != nil {
 			return args, err
 		}
 	}
-	assign := func(dst *string, s string) error {
-		if s == "" {
-			return nil
+	assign := func(dst *string, s string) {
+		if err == nil && s != "" {
+			if *dst != "" && *dst != s {
+				err = v.Err(400, "INVALID_ARGUMENT", "conflicting argument values")
+			} else {
+				*dst = s
+			}
 		}
-		if *dst != "" && *dst != s {
-			return v.Err(400, "INVALID_ARGUMENT", "conflicting argument values")
-		}
-		*dst = s
-		return nil
 	}
 	if pos != "" {
 		if op.Name == "request_get" {
-			err = assign(&args.RequestID, pos)
+			assign(&args.RequestID, pos)
 		} else if op.Name == "agent_inbox" || strings.Contains(op.Path, "{namespace}") || contract.NestedTarget(op) {
-			ns, app, ok := strings.Cut(pos, "/")
-			if !ok || ns == "" || app == "" || strings.Contains(app, "/") {
+			if ns, app, ok := strings.Cut(pos, "/"); !ok || ns == "" || app == "" || strings.Contains(app, "/") {
 				return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
-			}
-			if err = assign(&args.Namespace, ns); err == nil {
-				err = assign(&args.App, app)
+			} else {
+				assign(&args.Namespace, ns)
+				assign(&args.App, app)
 			}
 		} else {
-			err = assign(&args.RunID, pos)
-		}
-		if err != nil {
-			return args, err
+			assign(&args.RunID, pos)
 		}
 	}
 	given := map[string]string{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = f.Value.String() })
 	for name, dst := range fields {
-		if err = assign(dst, given[name]); err != nil {
-			return args, err
-		}
+		assign(dst, given[name])
+	}
+	if err != nil {
+		return args, err
 	}
 	if ev := given["event-types"]; ev != "" {
-		list := strings.Split(ev, ",")
-		if len(args.EventTypes) != 0 && !slices.Equal(list, args.EventTypes) {
+		if list := strings.Split(ev, ","); len(args.EventTypes) != 0 && !slices.Equal(list, args.EventTypes) {
 			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting event types")
+		} else {
+			args.EventTypes = list
 		}
-		args.EventTypes = list
 	}
 	if contract.NestedTarget(op) && (args.Namespace != "" || args.App != "") {
+		t := v.Target{Namespace: args.Namespace, App: args.App}
 		if args.Namespace == "" || args.App == "" {
 			return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
 		}
-		t := v.Target{Namespace: args.Namespace, App: args.App}
 		if args.Target != nil && *args.Target != t {
 			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting target values")
 		}
@@ -274,19 +257,18 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	if id, set := given["request-id"]; set && id == "" {
 		return args, v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID")
 	}
-	for _, n := range []struct {
-		flag, key string
-		dst       *int
+	for _, n := range [...]struct {
+		fl, key string
+		dst     *int
 	}{{"wait-seconds", "waitSeconds", &args.WaitSeconds}, {"limit", "limit", &args.Limit}, {"revision", "revision", &args.Revision}} {
-		if raw, ok := given[n.flag]; ok {
-			val, numErr := contract.Number(n.key, raw)
-			if numErr != nil {
-				return args, numErr
-			}
-			if *n.dst != 0 && val != *n.dst {
+		if raw, ok := given[n.fl]; ok {
+			if val, e := contract.Number(n.key, raw); e != nil {
+				return args, e
+			} else if *n.dst != 0 && val != *n.dst {
 				return args, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", n.key)
+			} else {
+				*n.dst = val
 			}
-			*n.dst = val
 		}
 	}
 	return args, nil
