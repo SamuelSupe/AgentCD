@@ -1,0 +1,180 @@
+.controller {position:relative}
+.cluster-pipe {position:absolute;top:calc(100% + 5px);inset-inline:0;display:flex;justify-content:center;gap:10px;height:19px;color:var(--rule)}
+.cluster-pipe i {width:1.5px;position:relative;background:currentColor}
+.cluster-pipe i::after {content:"";position:absolute;bottom:1px;left:50%;width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:translateX(-50%) rotate(45deg)}
+.cluster-pipe i:last-child {transform:rotate(180deg)}
+.cluster-pipe .active {color:var(--brand)}
+.cluster-pipe .active::before {content:"";position:absolute;background:currentColor;left:50%;top:38%;transform:translate(-50%,-50%);width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 4px var(--brand-bg)}
+[data-playback=playing] .cluster-pipe .active::before {animation:to-cluster 1.25s ease infinite}
+@keyframes to-cluster {0% {top:0;opacity:0} 20%,75% {opacity:1} 100% {top:90%;opacity:0}}
+
+.cluster {
+  --surface:color-mix(in srgb,var(--brand-bg) 28%,var(--paper));
+  display:grid;grid-template-columns:19% 1fr;align-items:center;gap:0;
+  background:var(--surface);border-top:1px solid var(--line);padding:14px 28px 17px
+}
+.cluster-key {line-height:1.5}
+.cluster-key h3 {margin:0;display:flex;gap:8px;align-items:center;font-size:16px;letter-spacing:-.025em}
+.cluster-key strong {font-weight:650}
+.cluster-key h3 .lucide {color:var(--link);font-size:19px}
+.cluster:is(.speaking,.receiving) h3 {color:var(--link)}
+.cluster-key>span {display:block;color:var(--muted);font-size:13px;margin:5px 0 9px}
+.cluster-key code {font-size:13px;color:var(--body);margin-left:2px}
+#inspect {display:inline-flex;gap:7px;align-items:center;font-size:13px;color:var(--link);font-weight:570}
+#inspect:hover {text-decoration:underline;text-underline-offset:3px}
+#inspect .lucide {width:13px;height:13px}
+.topology {
+  --gap:8px;
+  display:grid;min-width:0;align-items:center;
+  grid-template-columns:1.12fr 1.3fr 1.5fr 1fr 1.65fr 1fr;
+  grid-template-rows:18px 38px 38px;row-gap:var(--gap);
+  font:500 14px/1.25 var(--mono);font-variant-numeric:tabular-nums
+}
+.col-head {grid-row:1;font:500 12px/1.2 Inter,sans-serif;color:var(--muted);text-align:center;white-space:nowrap}
+.route-head {grid-column:1}
+.service-head {grid-column:3}
+.deployment-head {grid-column:5;text-align:left;padding-left:14px}
+.ready-head {grid-column:6;text-align:right;padding-right:14px}
+.ingress {grid-area:2/1/4/2;display:grid;justify-items:center;gap:7px}
+.ingress .lucide {font-size:22px;color:var(--link)}
+.split {grid-area:2/2/4/3;align-self:stretch}
+.selectors {grid-area:2/4/4/5}
+.split svg,.selectors {display:block;overflow:visible;width:100%;height:100%;min-width:0}
+.topology path {transition:stroke .26s}
+.split path,.selectors path {stroke:var(--rule);stroke-width:1.5;stroke-dasharray:4 4;fill:none;vector-effect:non-scaling-stroke}
+.topology .missing {visibility:hidden}
+.topology .carrying {--flow:var(--ink)}
+.topology .carrying.to-green {--flow:var(--brand)}
+.topology path.carrying {stroke:var(--flow);stroke-width:2;stroke-dasharray:none}
+[data-playback=playing] .topology path.carrying {stroke-dasharray:12 4;animation:flow 1.1s linear infinite}
+@keyframes flow {to {stroke-dashoffset:-32}}
+.weight {grid-column:2;margin-left:18%;justify-self:center;position:relative;padding:2px 8px;background:var(--surface);font-size:13px;color:var(--muted)}
+.weight.carrying {font-weight:650;color:var(--ink)}
+.weight.carrying.to-green {color:var(--link)}
+.service {white-space:nowrap;grid-column:3;display:flex;justify-content:center;align-items:center;position:relative}
+.service,.workload {height:100%;background:var(--paper);border:1px solid var(--rule);border-radius:7px;transition:background-color .25s,border-color .25s}
+.service.absent,.workload[data-state=absent] {border-style:dashed;background:transparent;color:var(--muted)}
+.service.carrying,.workload.carrying {border-color:color-mix(in srgb,var(--ink) 50%,var(--paper))}
+.service.carrying.to-green,.workload.green.carrying {border-color:var(--brand);background:var(--brand-bg)}
+.service.carrying::before,.workload.carrying::before {content:"";position:absolute;left:-6px;border:5px solid transparent;border-left:6px solid var(--flow)}
+.workload {white-space:nowrap;grid-column:5/7;display:flex;position:relative;align-items:center;gap:10px;padding:0 13px}
+.workload.green.carrying {--flow:var(--brand)}
+.workload b {font-size:13px;font-weight:600;color:var(--body)}
+.workload.green.carrying b {color:var(--link)}
+.pod-pair {margin-left:auto;display:flex;gap:4px}
+.pod {width:21px;color:var(--ink)}
+.green .pod {color:var(--brand)}
+[data-state=absent] .pod path,.pod.removed {display:none}
+.workload.partial:not(.carrying) b,.workload.partial .replicas {color:var(--caution)}
+[data-state=absent] .pod path:first-child {display:block;fill:none;stroke:var(--muted);stroke-dasharray:4 3;stroke-width:1.2}
+[data-state=starting]:not(.partial) .pod,[data-state=starting] .pod:last-child {color:var(--caution)}
+[data-playback=playing] [data-state=starting]:not(.partial) .pod,[data-playback=playing] [data-state=starting] .pod:last-child {animation:starting 1s ease-in-out alternate infinite}
+[data-playback=playing] [data-state=starting] .pod:last-child {animation-delay:.4s}
+@keyframes starting {from {opacity:.38;transform:translateY(2px)} to {opacity:1;transform:translateY(-2px)}}
+.replicas {min-width:3ch;text-align:right;font-size:13px}
+.live,.workload.blue {grid-row:2}
+.preview,.workload.green {grid-row:3}
+
+#resources {width:min(560px,94vw);padding:0;border:1px solid var(--rule);border-radius:14px;box-shadow:0 20px 100px #0002;color:var(--ink);background:var(--paper);max-height:92dvh}
+#resources::backdrop {background:#10191566;backdrop-filter:blur(3px)}
+.resource-content {padding:22px 26px}
+.resource-heading,.resource-path,.change-controls,.change-controls button {display:flex;align-items:center;gap:10px}
+.resource-heading>.lucide {color:var(--link);font-size:21px}
+.resource-heading h3 {margin:0;font-size:19px;font-weight:650;letter-spacing:-.025em}
+#close-resources {margin-left:auto;margin-right:-7px}
+.resource-path {font-size:13px;color:var(--muted);gap:14px;flex-wrap:wrap;margin:4px 0 18px}
+.resource-path span:last-child {margin-left:auto}
+.resource-path code {color:var(--body)}
+.resource-change {background:var(--brand-bg);padding:13px 16px;border-radius:8px;font-size:14px;line-height:1.55}
+.resource-change strong {color:var(--link);font-weight:600}
+.resource-change p {margin-top:4px;min-height:3.1em}
+.resource-list {margin:10px 0 0}
+.resource-list>div {display:grid;align-items:center;grid-template-columns:38% 62%;border-bottom:1px solid var(--line);padding:10px 0}
+.resource-list dt {font-size:12px;color:var(--muted)}
+.resource-list dt code {display:block;font-size:14px;color:var(--ink)}
+.resource-list dd {font:13px/1.55 var(--mono);margin:0;color:var(--body);overflow-wrap:anywhere}
+.resource-list dd code {display:block;color:var(--ink)}
+.change-controls {justify-content:space-between;margin-top:18px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.change-controls button {font-weight:550;color:var(--link);gap:6px;min-height:32px}
+.change-controls button:disabled {cursor:default;color:var(--muted);opacity:.65}
+.change-controls button:enabled:hover {text-decoration:underline;text-underline-offset:3px}
+
+@media (max-width:1150px) {
+  .cluster {padding-inline:20px;grid-template-columns:20% 1fr}
+  .cluster-key h3 {font-size:15px;gap:6px}
+  .topology {font-size:13px;grid-template-columns:1.1fr 1fr 1.5fr .75fr 1.65fr 1fr}
+  .workload {padding-inline:10px;gap:7px}
+  .deployment-head {padding-left:10px}
+  .ready-head {padding-right:10px}
+  .pod-pair {gap:2px}
+  .pod {width:18px}
+}
+@media (max-width:1010px) {
+  .cluster {display:block;padding:12px 18px 16px}
+  .cluster-key {display:flex;gap:12px;align-items:center;margin-bottom:10px}
+  .cluster-key>span {margin:0}
+  #inspect {margin-left:auto}
+  .topology {grid-template-rows:17px 36px 36px;--gap:6px}
+}
+@media (max-width:760px) {
+  .cluster-pipe {height:15px;top:calc(100% + 4px)}
+  .cluster {padding:11px 14px 13px}
+  .topology {font-size:12px;grid-template-columns:1.1fr .86fr 1.42fr .6fr 1.6fr .95fr}
+  .workload {gap:6px;padding-inline:7px}
+  .weight,.replicas,.workload b {font-size:12px}
+  .weight {padding:2px 3px}
+  .pod {width:16px}
+  .resource-content {padding:17px}
+}
+@media (max-width:650px) {
+  .ingress,.split {display:none}
+  .topology {grid-template-columns:0 1fr 2.5fr .8fr 2fr 1.55fr;grid-template-rows:14px 38px 38px}
+  .route-head {grid-column:2}
+  .col-head {font-size:11px;padding:0;text-align:center}
+  .route-head {font-size:10px}
+  .cluster-key {gap:8px}
+  .cluster-key h3 {font-size:14px}
+  .cluster-key>span span {display:none}
+  .cluster-key code {margin:0;font-size:12px}
+  .cluster-key h3 .lucide {font-size:16px}
+  #inspect {font-size:12px;gap:5px}
+  .weight {margin-left:0}
+  .service.carrying::before {display:none}
+  .workload {display:grid;grid-template-columns:1.5fr 1fr;gap:0;justify-items:center;line-height:1.2;padding:2px 0}
+  .workload code,.pod-pair {grid-row:1}
+  .workload b,.replicas {font-size:11px}
+  .pod-pair {margin-left:0}
+  .replicas {text-align:center}
+  .resource-heading h3 {font-size:17px}
+  .resource-path {gap:6px 11px;font-size:12px;margin-bottom:11px}
+  .resource-list dt code,.resource-list dd {font-size:12px}
+  .resource-list>div {padding:8px 0;grid-template-columns:40% 60%}
+  .resource-change {font-size:13px;padding:10px 12px}
+  .change-controls {font-size:12px;gap:4px;margin-top:10px}
+}
+@media (max-width:480px) {
+  .cluster {padding:10px}
+  .topology {grid-template-columns:0 40px minmax(106px,1.18fr) .28fr minmax(91px,1fr) minmax(43px,.58fr);font-size:11px}
+  .col-head {font-size:10px}
+  .col-head span {display:none}
+  .weight {font-size:11px}
+  .service,.workload {border-radius:5px}
+  .workload {grid-template-columns:1fr minmax(43px,35%)}
+  .workload code {padding-left:3px}
+  .resource-path span:last-child {margin-left:0}
+}
+@media (max-width:365px) {
+  .cluster {padding-inline:7px}
+  .topology {font-size:10px;grid-template-columns:0 37px minmax(96px,1.1fr) 17px minmax(82px,1fr) 39px}
+  .col-head {font-size:9px}
+  .cluster-key {gap:5px}
+  .cluster-key h3 {font-size:13px}
+  .pod {width:14px}
+  .workload {grid-template-columns:1fr 39px}
+  .resource-content {padding:12px}
+  .resource-heading {gap:6px}
+  .resource-heading h3 {font-size:15px}
+  .resource-list dt code,.resource-list dd {font-size:11px}
+  .change-controls button {gap:3px}
+  .change-controls:lang(en) .lucide {display:none}
+}

@@ -1,0 +1,81 @@
+.walkthrough:not([data-handoff]) :is(.team,.team-routes,.run-id,#handoff-steps),
+[data-handoff] :is(.goal,[data-actor=agent],[data-actor=agent]+.connection) {display:none}
+.run-id {color:var(--muted);font:13px var(--mono);white-space:nowrap}
+#handoff-steps {display:flex;align-items:center;justify-content:space-between;flex:1;max-width:610px;margin-inline:auto;gap:4px}
+[data-handoff] .mission {padding-block:8px}
+[data-handoff] .mission small {margin:0}
+#handoff-steps button {display:flex;align-items:center;gap:6px;border-radius:6px;padding:5px 7px;font-size:13px;font-weight:550;color:var(--muted)}
+#handoff-steps i {border:1px solid var(--rule);border-radius:50%;font:600 11px/18px Inter,sans-serif;width:20px;text-align:center}
+#handoff-steps :is(button:hover,.done,[aria-current]) {color:var(--link)}
+#handoff-steps :is(button:hover,[aria-current]) {background:var(--brand-bg)}
+#handoff-steps [aria-current] i {background:var(--link);color:var(--paper);border-color:var(--link)}
+#handoff-steps .done i {border-color:var(--brand);font-size:0}
+#handoff-steps .done i::after {content:"";display:inline-block;width:8px;height:4px;vertical-align:3px;border:solid currentColor;border-width:0 0 1.5px 1.5px;transform:rotate(-45deg)}
+
+[data-handoff] .actors {display:grid;grid-template-columns:19% 18% 26% 18% 19%;padding-block:10px 25px}
+.team {display:grid;grid-template-rows:repeat(2,1fr);gap:5px;justify-self:center;width:min(100%,188px)}
+.team .actor {display:grid;grid-template-columns:40% 1fr;align-content:center;column-gap:7px;padding:4px;text-align:left;line-height:1.3}
+.team svg {grid-row:span 2;width:100%;margin:0;align-self:center}
+.team strong {font-size:16px;align-self:end}
+.team small {position:static;transform:none;font-size:13px}
+.team small::before {content:"";display:inline-block;width:6px;height:6px;vertical-align:2px;background:var(--rule);border-radius:50%;margin-right:5px}
+.team :is(.owner,.invited) small {font-weight:600;color:var(--link)}
+.team .owner small::before {background:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+.team .invited small {color:var(--caution)}
+.team .invited small::before {background:currentColor}
+.team-routes {align-self:stretch;position:relative;margin-right:6%;color:var(--muted)}
+.team-routes svg {position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.team-routes svg>path {stroke:var(--rule);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.team-routes [data-route]:not(.active) {display:none}
+.team-routes svg>.active {stroke:var(--brand);stroke-width:2.5;marker-end:url(#team-arrow)}
+[data-playback=playing] .team-routes .active {stroke-dasharray:8 4;animation:handoff-flow .8s linear infinite}
+@keyframes handoff-flow {to {stroke-dashoffset:-24}}
+.team-routes span {position:absolute;right:5%;bottom:54%;font:600 12px var(--mono)}
+.team-routes:has(.active) span {color:var(--link)}
+@media(max-width:1100px) {
+  .run-id {display:none}
+  [data-handoff] .mission {padding-inline:18px}
+  .team .actor {column-gap:4px}
+  .team small {font-size:12px}
+}
+@media(max-width:930px) {
+  [data-handoff] .mission {padding-block:10px;gap:7px}
+  [data-handoff] .mission small {margin-left:auto}
+  .run-id {display:inline}
+  #handoff-steps {order:1;flex-basis:100%;max-width:none}
+  [data-handoff] .actors {grid-template-columns:22% 13% 30% 13% 22%}
+  .team strong {font-size:14px}
+  .team small {font-size:11px}
+  .team-routes span {display:none}
+}
+@media(max-width:760px) {
+  [data-handoff] .actors {grid-template-columns:25% 9% 32% 9% 25%;padding:12px 3% 19px}
+  [data-handoff] .actors>.actor,[data-handoff] .controller {width:100%}
+  [data-handoff] .controller small,.team small {display:block;font-size:11px}
+  .team .actor {padding:2px}
+  .team small::before {width:5px;height:5px;margin-right:4px}
+  .team-routes {margin-right:15%}
+  [data-handoff] .connection {margin-inline:4px -6px}
+}
+@media(max-width:500px) {
+  [data-handoff] .mission {padding:10px 12px 7px}
+  .run-id {display:none}
+  #handoff-steps {gap:1px}
+  #handoff-steps button {padding:6px 3px;gap:3px;font-size:12px}
+  #handoff-steps i {width:16px;line-height:14px;font-size:10px}
+  #handoff-steps button:lang(en) {font-size:11px}
+  [data-handoff] .actors {grid-template-columns:26% 8% 33% 9% 24%;padding-inline:2%}
+  [data-handoff] .actor svg {max-width:56px}
+  .team .actor {grid-template-columns:35% 1fr;column-gap:3px;padding:3px 0}
+  .team strong,.team strong:lang(en) {font-size:12px}
+  .team small:lang(en) {font-size:10px}
+  .team-routes {margin-inline:3px 5px}
+  [data-handoff] .connection {margin-inline:4px -8px}
+}
+@media(max-width:380px) {
+  #handoff-steps button:lang(en) {display:grid;justify-items:center;padding:4px}
+  .team small:lang(en)::before {display:none}
+  .team-routes {margin-inline:4px}
+  .team .actor {grid-template-columns:32% 1fr}
+  [data-handoff] .controller small {font-size:10px}
+}
