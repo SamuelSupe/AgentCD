@@ -473,11 +473,15 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 </tr>
 <tr>
 <td><code>events.webhook.pending</code>、<code>events.webhook.dead</code></td>
-<td>所有应用两条通道的待投递与死信事件总数，包含熔断和恢复失败事件，不含拉取订阅或 Kubernetes Warning</td>
+<td>旧版 <code>agentcd-event-webhook</code> 所有应用两条通道的待投递与死信事件总数，包含熔断和恢复失败事件，不含拉取订阅或 Kubernetes Warning</td>
 </tr>
 <tr>
 <td><code>events.webhook.oldest</code></td>
-<td>所有待投递事件中的最大等待秒数，从事件生成时计，无积压为 0</td>
+<td>旧版 Webhook 待投递事件的最大等待秒数，从事件生成时计，无积压为 0</td>
+</tr>
+<tr>
+<td><code>events.policy.pending</code>、<code>events.policy.dead</code>、<code>events.policy.oldest</code></td>
+<td>所有 <code>NotificationPolicy</code> 目的地（<code>feishu</code> 与 <code>webhook</code>）两条通道的待投递数、死信数与最大等待秒数</td>
 </tr>
 <tr>
 <td><code>events.delivery_lag.duration</code></td>
@@ -505,7 +509,7 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 </tr>
 </tbody>
 </table></div><p>先确认两个副本持续输出数据，再查看是否有一个可写主副本。若 <code>pending_commands</code> 持续增长，同时 Kubernetes 请求耗时上升，优先检查 API Server。若只有 <code>waiting_decisions</code> 增长，结合 <code>run context</code> 检查评审期限。Warning 积压应对照 <code>IncidentNotification.status.event</code>，Webhook 积压应分别查看 <code>webhook_status</code> 的 <code>standard</code> 和 <code>incident</code> 通道。没有新遥测样本时应先检查 Collector 与导出路径。</p>
-<p>从当前主副本读取 <code>agentcd.events.webhook.*</code>。建议死信非零就通知，最久等待超过接收端约定时限且队列持续增长时排查。单独观察成功延迟可能漏掉全部失败的接收端。用 <code>webhook_status</code> 查看每个目标的积压、首条事件、隔离原因和恢复进度。切主后的短暂空值应结合主副本就绪情况判断。详见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">处置流程</a>。</p>
+<p>从当前主副本读取 <code>agentcd.events.policy.*</code> 与 <code>agentcd.events.webhook.*</code>。建议死信非零就通知，最久等待超过接收端约定时限且队列持续增长时排查。单独观察成功延迟可能漏掉全部失败的接收端。用 <code>notification_status</code> 或 <code>webhook_status</code> 查看每个目标的积压、首条事件、隔离原因和恢复进度。切主后的短暂空值应结合主副本就绪情况判断。详见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">处置流程</a>。</p>
 <h2 id="链路与日志" data-alternate="traces-and-logs">链路与日志<a class="anchor" aria-label="本节链接" href="#链路与日志">#</a></h2>
 <p>入口接受 W3C <code>traceparent</code>。只导出指标时，已采样的上游 Trace ID 和 Span ID 仍可随指标样本（exemplar）导出，不会增加指标标签。启用链路时，服务端 Span 使用路由模板命名。发布请求下有 <code>agentcd.command</code> 和异步的 <code>agentcd.operation deploy</code> 等操作。控制器在请求与目标记录里持久化父上下文，重启后继续关联。独立评审请求有自己的命令 Span，使用 <code>agentcd.run.id</code> 关联同一发布。确认提交、回退、熔断、选主、恢复、登记同步和通知都有结构化事件。可在日志中按 <code>agentcd.release.incident</code> 定位原因，再用任务 ID 查询现场。</p>
 <p>仅导出预定义的结构化事件。请求体、Token、任务模板内容、人工理由、原始错误正文、外部证据引用和 Pod 环境不写入遥测。任务 ID 只用于日志和链路。不会把外部 baggage 或 tracestate 持久化到集群。常规进程日志仍保留在标准错误流。</p>
@@ -608,12 +612,12 @@ make e2e-platform
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

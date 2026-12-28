@@ -561,6 +561,10 @@ agentctl agent inbox shop/catalog <span class="hljs-attr">--subscription</span> 
 <td>本次发布执行已结束。核对 <code>status</code>、<code>code</code>、<code>release_history</code> 与线上业务目标，回退或失败也可能触发</td>
 </tr>
 <tr>
+<td><code>release.hook_completed</code></td>
+<td>核对生命周期钩子阶段、判定结果（<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>）及记录证据</td>
+</tr>
+<tr>
 <td><code>recovery.failed</code></td>
 <td>查看回退未知操作、恢复锁或 <code>run.repair.error</code>，核实现场后接管、重新审批或升级处理</td>
 </tr>
@@ -656,6 +660,14 @@ agentctl event unsubscribe shop/catalog <span class="hljs-attr">--subscription</
 </code></pre>
   </div><h3 id="已确认事件与未结事项" data-alternate="acknowledged-events-and-open-work">已确认事件与未结事项<a class="anchor" aria-label="本节链接" href="#已确认事件与未结事项">#</a></h3>
 <p>优先使用 <code>agentctl agent inbox --view actionable</code> 获取当前身份可处理的事项，按返回的动作刷新上下文。<code>--view pending</code> 列出仍待解决的可见事项，单目标可用 <code>agentctl agent inbox shop/catalog --view pending</code>。两种视图均依据当前的应用、审批、巡检和任务状态，与事件游标相互独立。确认事件、轮换历史、切主或重新连接都不会替 Agent 解决这些事项。恢复任务结束后再核对 <code>outcome</code>、集群现场和外部业务表现。</p>
+<h2 id="通知策略与飞书投递" data-alternate="notification-policies-and-feishu">通知策略与飞书投递<a class="anchor" aria-label="本节链接" href="#通知策略与飞书投递">#</a></h2>
+<p>管理员可在 <code>agentcd</code> 命名空间声明 <code>NotificationPolicy</code>，将受管或独立目标的事件并行扇出到每个目标至多 8 个独立目的地，支持加签飞书自定义机器人（<code>type: feishu</code>，内置 <code>release-card</code> 交互卡片或 <code>summary</code> 文本模板）以及 HTTPS Webhook（<code>type: webhook</code>，<code>envelope</code> 或 <code>summary</code> 模板，支持 <code>Authorization: Bearer</code> 与 <code>X-Agentcd-Signature-256</code> HMAC-SHA256 签名）。示例见 <a href="../../../files/examples/notifications/production-feishu.yaml">production-feishu.yaml</a>。</p>
+<ul>
+<li><strong>确定性三级路由</strong>。策略必须列出显式 <code>targets.namespaces</code>（禁止 <code>*</code>），可按 <code>apps</code>/<code>excludeApps</code>、<code>matchLabels</code>（匹配 <code>DeliveryApplication.spec.labels</code>）、<code>kinds</code>（<code>managed</code>/<code>standalone</code>）与 <code>eventTypes</code> 过滤。优先级严格遵循 <code>exact</code>（精确应用）&gt; <code>label</code>（标签）&gt; <code>wildcard</code>（<code>apps: [&quot;*&quot;]</code>），按 <code>(type, secretRef)</code> 去重防止重复推送。若集群配置了策略但目标未命中，在 <code>release_plan</code> 与 <code>app_inspect(view=diagnosis)</code> 中提示 <code>NO_NOTIFICATION_COVERAGE</code>。</li>
+<li><strong>加签飞书机器人与 HTTP 200 非零业务码检测</strong>。飞书通道使用 <code>timestamp + &quot;\n&quot; + signingSecret</code> 计算 HMAC-SHA256 签名，内置非图灵完备卡片模板以视觉区分已核验的受管转正（绿色）与未经健康核验的独立操作（蓝色，绝不使用绿色）。针对飞书机器人返回 HTTP 200 但响应 JSON 含非零 <code>code</code> 或 <code>StatusCode</code> 的情况，控制器解析响应体并将非零业务码或非法 JSON 判定为可重试失败（<code>FEISHU_CODE_&lt;n&gt;</code> / <code>INVALID_BOT_RESPONSE</code>）。</li>
+<li><strong>控制面 Secret 隔离与 SSRF 防护</strong>。通知凭据仅保存在 <code>agentcd</code> 控制面命名空间——既可使用带标签 <code>agentcd.io/secret-role: notification-destination</code> 且 <code>type: agentcd.io/notification-destination</code> 的控制面 Secret（配合 <code>AGENTCD_NOTIFICATION_SECRETS=1</code>），也可通过 <code>-notification-secrets-dir</code> 以 <code>os.OpenRoot</code> 从只读卷挂载（无需授予 Secrets API 权限）。拨号前校验全部 DNS 解析 IP，拦截回环、链路本地、云元数据（<code>169.254.169.254</code> / <code>fd00:ec2::254</code>）、私网/CGNAT、Kubernetes API 与 Pod IP；飞书默认仅允许 <code>open.feishu.cn</code> 与 <code>open.larksuite.com</code>，私有网关须配合 <code>-notification-allowed-hosts</code> 与自签 <code>caPEM</code>。</li>
+<li><strong>独立目的地状态与诊断</strong>。每个 <code>(target, policy, destination)</code> 拥有独立的 <code>NotificationDelivery</code> 资源及 <code>standard</code>/<code>incident</code> 双通道。使用 <code>notification_preview</code>、<code>notification_status</code> 和 <code>notification_control</code> 排障，见<a href="../../../zh/docs/autonomy/#notificationpolicy-诊断与分目标恢复">NotificationPolicy 诊断与分目标恢复</a>。</li>
+</ul>
 <h2 id="webhook-投递" data-alternate="webhook-delivery">Webhook 投递<a class="anchor" aria-label="本节链接" href="#webhook-投递">#</a></h2>
 <p>管理员可配置一个独立的应用事件 HTTPS 接收端。<code>targets</code> 为 1 至 1024 个精确目标，省略 <code>eventTypes</code> 表示所有事件。<code>caPEM</code> 为受信任的 CA 证书链，<code>token</code> 可选。用受保护的本地文件生成 Secret，避免把凭据写入应用声明、Agent 参数或操作日志。以下文件引用示例路径，需替换为实际接收端与受控文件。</p>
 <div class="code-block">
@@ -867,7 +879,7 @@ agentctl app repair shop/catalog <span class="hljs-attr">--mode</span> preview
 agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </code></pre>
   </div><h2 id="验收" data-alternate="verification">验收<a class="anchor" aria-label="本节链接" href="#验收">#</a></h2>
-<p>在 Linux 环境按<a href="../../../zh/docs/quickstart/">快速开始</a> 准备工具与本地 Distribution 仓库二进制，执行 <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance</code>。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 <a href="../../../zh/docs/verification/">1.0.0 验收报告</a>。</p>
+<p>在 Linux 环境按<a href="../../../zh/docs/quickstart/">快速开始</a> 准备工具与本地 Distribution 仓库二进制，执行 <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance</code>。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 <a href="../../../zh/docs/verification/">1.1.0 验收报告</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/architecture/">
     <small><svg aria-hidden="true"
@@ -905,16 +917,16 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </small>
     <strong>平台可观测性</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#保留策略">保留策略</a><a class="h2" href="#配置和资源绑定">配置和资源绑定</a><a class="h2" href="#订阅与确认">订阅与确认</a><a class="h3" href="#已确认事件与未结事项">已确认事件与未结事项</a><a class="h2" href="#webhook-投递">Webhook 投递</a><a class="h2" href="#巡检和修复">巡检和修复</a><a class="h2" href="#验收">验收</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#保留策略">保留策略</a><a class="h2" href="#配置和资源绑定">配置和资源绑定</a><a class="h2" href="#订阅与确认">订阅与确认</a><a class="h3" href="#已确认事件与未结事项">已确认事件与未结事项</a><a class="h2" href="#通知策略与飞书投递">通知策略与飞书投递</a><a class="h2" href="#webhook-投递">Webhook 投递</a><a class="h2" href="#巡检和修复">巡检和修复</a><a class="h2" href="#验收">验收</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

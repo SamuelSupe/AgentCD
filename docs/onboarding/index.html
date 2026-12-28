@@ -215,7 +215,7 @@
 </tr>
 </tbody>
 </table></div><h2 id="administrator-setup" data-alternate="管理员配置">Administrator setup<a class="anchor" aria-label="Section link" href="#administrator-setup">#</a></h2>
-<p>Prepare <a href="../../docs/operations/#authorize-one-application">workload access</a> and caller identities. Create a <code>DeliveryApplication</code> and <code>ReleasePolicy</code> in the controller namespace. The <a href="../../files/examples/onboarding/shipping.yaml">adoption example</a> uses existing Deployment <code>shop/shipping</code> and reserves <code>shipping-green</code>. Original names and labels can stay. Container <code>port</code> is 8080 and <code>servicePort</code> is 80. The latter defaults to the former.</p>
+<p>Prepare <a href="../../docs/operations/#authorize-one-application">workload access</a> and caller identities. Create a <code>DeliveryApplication</code> and <code>ReleasePolicy</code> in the controller namespace. The <a href="../../files/examples/onboarding/shipping.yaml">single-port adoption example</a> uses existing Deployment <code>shop/shipping</code> and reserves <code>shipping-green</code>. Original names and labels can stay. Container <code>port</code> is 8080 and <code>servicePort</code> is 80. The latter defaults to the former. For multi-port workloads fronted by multiple ClusterIP or existing <code>LoadBalancer</code> Services, use the <a href="../../files/examples/onboarding/rgnix.yaml">multi-port LoadBalancer example</a>.</p>
 <p>Substitute the actual repository, identities, topology, image and change limits. Use the example separately from the same-named demo application. Make sure the external agent can distinguish stable and candidate traffic in its own platform.</p>
 <div class="code-block">
     <div class="code-label">yaml
@@ -572,12 +572,25 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
   </div><p>Alternatively use <code>agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest &quot;$DIGEST&quot; --reason &quot;$REASON&quot;</code>. Targets in flags and files must match.</p>
 <ol start="6">
-<li>Confirm <code>stableVerified=true</code> before planning the next release. AgentCD copies the verified original Pod template, including probes, resources and environment, into the new slot. It removes labels matching the old selectors and rejects remaining overlap. Subsequent rollback can restore original selectors and named ports. Adoption itself has no preceding release to restore.</li>
+<li>Confirm <code>stableVerified=true</code> before planning the next release. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and <code>LoadBalancer</code> Services are patched in place on <code>spec.selector</code> only, preserving <code>type</code>, <code>clusterIP</code>, <code>nodePort</code>, <code>loadBalancerClass</code>, <code>externalTrafficPolicy</code>, <code>allocateLoadBalancerNodePorts</code> and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.</li>
 </ol>
+<h3 id="multi-port-and-loadbalancer-blue-green-adoption" data-alternate="多端口与-loadbalancer-蓝绿接管">Multi-port and LoadBalancer blue-green adoption<a class="anchor" aria-label="Section link" href="#multi-port-and-loadbalancer-blue-green-adoption">#</a></h3>
+<p>Blue-green applications can declare <code>spec.ports</code> (1–8 named TCP ports with <code>name</code>, <code>port</code>, <code>containerPort</code>, and optional <code>targetPortName</code>) instead of single <code>port</code>/<code>servicePort</code>, and <code>spec.services</code> (1–8 entries referencing port subsets by name) instead of a single <code>service</code>. See <a href="../../files/examples/onboarding/rgnix.yaml">rgnix.yaml</a>.</p>
+<ul>
+<li><strong>Existing LoadBalancer Services only.</strong> AgentCD adopts pre-existing selector-based <code>ClusterIP</code> or <code>LoadBalancer</code> Services (never <code>NodePort</code>, <code>ExternalName</code>, headless or selectorless Services) and never provisions a brand-new <code>LoadBalancer</code>. If a live <code>LoadBalancer</code> Service's ports diverge from the declaration, AgentCD fails with <code>RESOURCE_DRIFT</code> instead of mutating cloud ports.</li>
+<li><strong><code>externalTrafficPolicy: Local</code> verification.</strong> When an adopted Service uses <code>externalTrafficPolicy: Local</code>, <code>release_plan</code> emits a <code>LOCAL_TRAFFIC_POLICY</code> advisory and each cutover checks candidate node coverage against the previous slot's serving nodes before switching traffic. Configure <code>services[].localTrafficMode</code> per Service:
+<ul>
+<li><code>requireOverlap</code> (default): candidate ready Pods must share at least one serving node with the currently active slot (rejects disjoint placement with <code>LOCAL_NODE_COVERAGE</code>).</li>
+<li><code>preserveNodes</code>: candidate ready Pods must cover every node currently serving traffic.</li>
+<li><code>anyNode</code>: verifies <code>minReady</code> local endpoints without requiring node overlap.</li>
+</ul>
+</li>
+<li><strong>Multi-Service rollback compensation.</strong> If switching a second Service fails or a gate/hook triggers rollback, AgentCD restores every previously switched Service back to its recorded selector (including original pre-adoption selectors) and verifies endpoints and drain intervals before completing recovery.</li>
+</ul>
 <h3 id="scope-and-rejection-conditions" data-alternate="支持范围与拒绝条件">Scope and rejection conditions<a class="anchor" aria-label="Section link" href="#scope-and-rejection-conditions">#</a></h3>
 <ul>
-<li>A fully ready, unpaused stateless Deployment must occupy exactly one declared slot. The other slot and preview Service must be absent. Use <code>matchLabels</code>. Direct PVC and hostPath mounts are unsupported for two-slot cloning.</li>
-<li>Use a selector-based, non-headless ClusterIP Service with one TCP port. Numeric and named target ports are supported. Every selected Pod, including unready Pods, must trace by UID to the original ReplicaSet and Deployment. Ready EndpointSlice backends and ports must agree. Foreign controllers and manual backends can trigger <code>FOREIGN_BACKEND</code>. Resolve shared backends and multiple ports first.</li>
+<li>A fully ready, unpaused stateless Deployment must occupy exactly one declared slot. The other slot and preview Service must be absent. Use <code>matchLabels</code>. Direct PVC and hostPath mounts are unsupported for two-slot cloning. Sidecar containers in the adopted Pod template are preserved verbatim when cloning into the new slot.</li>
+<li>Primary Services must be selector-based, non-headless <code>ClusterIP</code> or pre-existing <code>LoadBalancer</code> Services (with <code>publishNotReadyAddresses</code> unset/false). Single-port canaries use one <code>ClusterIP</code> Service and one TCP port; blue-green supports up to eight TCP ports (<code>spec.ports</code>) and up to eight Services (<code>spec.services</code>). Numeric and named target ports are supported. Every selected Pod, including unready Pods, must trace by UID to the original ReplicaSet and Deployment. Ready EndpointSlice backends and ports must agree. Foreign controllers and manual backends can trigger <code>FOREIGN_BACKEND</code>. Resolve shared backends and port mismatches first.</li>
 <li>Versioned ConfigMaps must exist, be immutable and match the declaration. A canary requires a dedicated accepted HTTPRoute pointing only at the primary Service. Shared rules, extra paths and filters need prior adjustment.</li>
 <li>For <code>PREVIEW_STALE</code> refresh state and digest. For <code>ADOPTION_CONFLICT</code>, <code>OWNERSHIP_CONFLICT</code>, <code>FOREIGN_BACKEND</code> or <code>RESOURCE_DRIFT</code> investigate ownership, controllers and topology. Preserve existing objects.</li>
 <li>Before commit, interrupted reservations are cleaned up and checked again. After commit, recovery completes bindings to the original UIDs. Replacement objects never inherit an old identity. Kubernetes offers no transaction lock across these resources. Verify the stable state after adoption.</li>
@@ -620,16 +633,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>Applications and releases</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#multi-port-and-loadbalancer-blue-green-adoption">Multi-port and LoadBalancer blue-green adoption</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

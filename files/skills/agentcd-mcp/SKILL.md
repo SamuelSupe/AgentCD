@@ -16,7 +16,7 @@ Operate only within the authorized cluster, application, version and objective. 
 ## Deliver a version
 
 1. Discover with `app_list`. Inspect the target with `app_inspect`. Check lifecycle, active work, recovery, stable and previous versions, live resources, permissions and policy. `artifact_list` lists registered versions. Confirm the immutable artifact and intended target.
-2. Call `release_plan` with `namespace`, `app` and `releaseVersion`. Check `allowed`, findings, impacts, version, traffic steps, timeouts, rollback scope, template risks and any approval requirement. Replan after a stale preview.
+2. Call `release_plan` with `namespace`, `app` and `releaseVersion`. Check `allowed`, findings (including `LOCAL_TRAFFIC_POLICY`, `HOOK_TEMPLATE_INELIGIBLE` and `NO_NOTIFICATION_COVERAGE`), impacts, version, traffic steps, lifecycle hooks (`release.hooks`), timeouts, rollback scope, template risks, notification coverage and any approval requirement. Replan after a stale preview.
 3. Call `release_submit` with `target`, `releaseVersion` and the exact `previewDigest`. Include any required `approvalDigest`, reason and references. Retain the receipt, cursor and scheduler ID. `Applied` only confirms admission.
 4. Call `run_context` with `runId`, `until="action"` and `waitSeconds` from 1 to 30. Keep the latest `cursor`. A gate or intervention already present can match with `changed=false`. Use `until="change"` with the cursor to await another actor, or `until="finished"` for completion. All modes wake on completion. Reload without the cursor on `CURSOR_EXPIRED`. Read `issues`, `actions`, `control`, `reviews` and `outcome`. Use `view="full"` for detailed execution and `assessmentHistory`.
 5. At each gate check business results externally as described below. Repeat for every new traffic stage including 100%.
@@ -24,7 +24,7 @@ Operate only within the authorized cluster, application, version and objective. 
 
 ## Judge each stage externally
 
-AgentCD checks Kubernetes resources and routing. It never queries an observability platform or fetches your evidence. Route acceptance records the controller's acknowledgment. Configured weight does not establish the share of real traffic.
+AgentCD checks Kubernetes resources, routing and any configured policy-approved lifecycle hooks (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`). A `postPromote` hook runs within the anchored cutover deadline and surfaces fail-closed evidence (`Passed`, `Failed`, `Inconclusive`, `Timeout`), while `postRollback` runs once after rollback without triggering recursive loops. AgentCD never queries an observability platform or fetches your evidence. Route acceptance records the controller's acknowledgment. Configured weight does not establish the share of real traffic.
 
 - Read `cluster`, `target`, `release.stable`, `release.candidate`, artifact digests, deployments, tracks, `stage`, `configuredTrafficPercent`, `stageReadyAt`, optional `routeAcceptedAt` and `decisionDeadline`. Use your own independent tools and credentials to query the correct versions and cohort. Require a fresh, sufficiently sampled window after readiness. Check coverage, errors, latency and the user's business objective. At bootstrap there is no stable baseline.
 - Refresh `run_context` after the query. Recheck the same run, step, iteration, epoch, revision, slot, stage start, deadline and authority. Use only an offered, available action. A change invalidates stale decisions.
@@ -40,9 +40,9 @@ Use `run_control` to pause, take over, renew, hand back or resume. Wait for `Del
 
 Use `agent_inbox` with `view="events"` for durable delivery. Follow fleet `next` as `after`. For a single target, omit `after` to read the next checkpoint page. Supplying `after="start"` or an event ID replays history. Never advance a checkpoint from a replay. Deduplicate by cluster, target and event ID. Reconcile any gap with live state, history and pending work. After durably handling a complete checkpoint page use `inbox_ack` with its target, cursor, subscription and reconciliation digest when present. Never acknowledge partial recovery.
 
-The default session has 15 tools. Check `identity_get(view="permissions")` and `tools/list`. Enable only needed extensions through `agentctl mcp --roles` or `AGENTCD_MCP_ROLES`. Grants are rechecked at use.
+The default session has 15 tools (40 total across all roles). Check `identity_get(view="permissions")` and `tools/list`. Enable only needed extensions through `agentctl mcp --roles` or `AGENTCD_MCP_ROLES`. Grants are rechecked at use.
 
-- `onboarding`, `management`, `artifacts` and `governance` enable `app_adopt`, `app_control`, `artifact_register` and `app_repair` respectively. Adoption and repair require preview, confirmed digest, reason and applicable approval.
+- `onboarding`, `management`, `artifacts` and `governance` enable `app_adopt`, `app_control`, `artifact_register` and `app_repair` respectively. Adoption supports single-port Services as well as multi-port and existing `LoadBalancer` blue-green frontends (patching only selectors in place, preserving sidecars and verifying `externalTrafficPolicy: Local` coverage). Adoption and repair require preview, confirmed digest, reason and applicable approval.
 - `approval` supports proposals, independent approval and gate votes. Each reviewer supplies their own reason and references against the current digest. Handovers invalidate old votes.
 - `collaboration` supports claim, renew, offer, accept, withdraw and release through `run_coordinate`. The recipient must accept a transfer.
-- `operations` includes subscriptions, Webhook recovery, retention, archives and rollback readiness. `diagnostics` includes `run_watch` deltas, resource details, revisions and request history.
+- `operations` includes subscriptions, `NotificationPolicy` preview/status/per-destination recovery (`notification_preview`, `notification_status`, `notification_control`), legacy Webhook recovery, retention, archives and rollback readiness. `diagnostics` includes `run_watch` deltas, resource details, revisions and request history.

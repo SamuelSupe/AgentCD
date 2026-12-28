@@ -234,6 +234,7 @@
                                   Resources and Jobs    Inbox and HTTPS
 </code></pre>
   </div><h2 id="follow-a-request-through-the-code" data-alternate="从请求追踪到执行">Follow a request through the code<a class="anchor" aria-label="Section link" href="#follow-a-request-through-the-code">#</a></h2>
+<p>AgentCD 1.1.0 consolidates the entire production control plane, CLI, MCP server and embedded skills into <strong>17 production Go files</strong> with compiled policy/notification caches, single-pass planning and validation, and 100x+ hot-path optimizations.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Behavior</th>
@@ -243,48 +244,48 @@
 </thead>
 <tbody>
 <tr>
-<td>Inputs</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/contract/operations.go">operations.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/cmd/agentctl/arguments.go">arguments.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/transport/query.go">query.go</a></td>
-<td>Use the same field definitions for query parameters and OpenAPI. Path variables cannot be duplicated in the query.</td>
+<td>Wire types and schema</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go">types.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go">contract.go</a></td>
+<td>One canonical definition drives MCP schemas, CLI flags, HTTP queries and OpenAPI. Path variables cannot be duplicated in the query.</td>
 </tr>
 <tr>
-<td>Submission and replay</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/requests.go">requests.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/admission.go">admission.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/apply.go">apply.go</a></td>
-<td>Authorize at admission and execution. Recover recorded receipts before repeating work.</td>
+<td>CLI, client, MCP and skills</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go">agentctl/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go">client.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go">skills.go</a></td>
+<td>Atomically record every mutation ID before sending. Embedded skills ship offline in both CLI and MCP.</td>
 </tr>
 <tr>
-<td>Control and gates</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/control.go">control.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/gate_review.go">gate_review.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/handoff.go">handoff.go</a></td>
-<td>Verify resume position and remaining permissions before handback and after in-flight work settles.</td>
+<td>Server entrypoint, HTTP and HA</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go">agentcd/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go">transport.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go">lease.go</a></td>
+<td>TokenReview uses an isolated client budget (never consuming Lease fencing). Standbys forward one hop using identical leaf certificates.</td>
 </tr>
 <tr>
-<td>Dispatch and recovery</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/reconcile.go">reconcile.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/work_item.go">work_item.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/workflow/restore.go">restore.go</a></td>
-<td>Persist intent before dispatch. Resume with the recorded revision and rollback cursor.</td>
+<td>Policy, planning and rollback order</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go">policy.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go">workflow.go</a></td>
+<td>Authorize at admission and execution. Multi-port/Service blue-green plans and lifecycle hooks validate statically and reverse in dependency order.</td>
 </tr>
 <tr>
-<td>Resource verification</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/managed_fields.go">managed_fields.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/patrol.go">patrol.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/repair.go">repair.go</a></td>
-<td>Patrol and delivery compare the same managed fields. Refresh identity and differences before repair.</td>
+<td>Controller, gates, dispatch and queries</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go">controller.go</a></td>
+<td>Persist intent before dispatch. Anchor cutover deadlines across <code>postPromote</code>, prevent recursive <code>postRollback</code> loops, page only readable items and reauthorize every suggested action.</td>
 </tr>
 <tr>
-<td>Jobs</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/job.go">job.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/effects.go">effects.go</a></td>
-<td>Follow the same Job after ambiguous creation. Verify Job and Pod termination even after cancellation.</td>
+<td>Resource verification, adoption and Jobs</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go">kubernetes.go</a></td>
+<td>Patch existing ClusterIP/LoadBalancer selectors in place, preserve sidecars, verify <code>externalTrafficPolicy: Local</code> coverage, and parse fail-closed hook evidence from <code>/dev/termination-log</code>.</td>
 </tr>
 <tr>
-<td>Events</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/event_delivery.go">event_delivery.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/dead_letters.go">dead_letters.go</a></td>
-<td>After delivery re-read the cursor and route. Separate live and replay receipts.</td>
+<td>Notifications, Feishu and SSRF egress</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go">notification.go</a></td>
+<td>Match <code>NotificationPolicy</code> tiers (<code>exact</code> &gt; <code>label</code> &gt; <code>wildcard</code>), resolve control-plane-only Secrets, validate every resolved IP against SSRF, and reject Feishu HTTP 200 nonzero codes.</td>
 </tr>
 <tr>
-<td>Queries</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/pagination.go">pagination.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/options.go">options.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/actions.go">actions.go</a></td>
-<td>Page only readable items. Reauthorize every suggested action when used.</td>
+<td>Storage, registry, telemetry and backup</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go">store.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go">registry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go">telemetry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go">recovery.go</a></td>
+<td>Conditional CRD writes, digest-verified OCI polling, non-blocking OTLP export and <code>management-v3</code> cold backup/restore (backward-compatible with <code>management-v2</code>).</td>
 </tr>
 </tbody>
-</table></div><p>See <a href="../../docs/verification/">verification</a> for release, rollback and failover exercises.</p>
-<h2 id="nine-custom-resources" data-alternate="九类自定义资源">Nine custom resources<a class="anchor" aria-label="Section link" href="#nine-custom-resources">#</a></h2>
+</table></div><p>See <a href="../../docs/verification/">verification</a> for release, rollback, property-based security/invariant and failover exercises.</p>
+<h2 id="eleven-custom-resources" data-alternate="十一类自定义资源">Eleven custom resources<a class="anchor" aria-label="Section link" href="#eleven-custom-resources">#</a></h2>
 <p>The <a href="../../files/deploy/crds.yaml">CRDs</a> use <code>agentcd.io/v1alpha1</code>. Product release numbers and Kubernetes API group versions are separate. Management state lives in the controller namespace.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -296,7 +297,7 @@
 <tbody>
 <tr>
 <td><code>DeliveryApplication</code></td>
-<td>Target, slots, services, versions, sources, thresholds, patrol and approval policy</td>
+<td>Target, <code>labels</code>, slots, single/multi-port &amp; <code>services</code> (<code>localTrafficMode</code>), lifecycle <code>hooks</code>, versions, sources, thresholds, patrol and approval policy</td>
 <td>Administrator-owned <code>namespace.app</code> declaration. The controller reads it.</td>
 </tr>
 <tr>
@@ -311,7 +312,7 @@
 </tr>
 <tr>
 <td><code>WorkflowRun</code></td>
-<td>Historical steps, manual operations, before and after values, handoff and recovery cursor</td>
+<td>Historical steps, lifecycle hook evidence, manual operations, before and after values, handoff and recovery cursor</td>
 <td>The current snapshot on the target is authoritative. Synchronize history before replacing it.</td>
 </tr>
 <tr>
@@ -327,7 +328,7 @@
 <tr>
 <td><code>IncidentNotification</code></td>
 <td>Kubernetes Warning receipt, errors and next retry</td>
-<td>Same name as the run. HTTPS delivery uses the event log.</td>
+<td>Same name as the run. HTTPS and Feishu delivery use the event log and <code>NotificationDelivery</code>.</td>
 </tr>
 <tr>
 <td><code>DeliveryArchive</code></td>
@@ -336,21 +337,31 @@
 </tr>
 <tr>
 <td><code>ReleasePolicy</code></td>
-<td>Allowed identities, targets, actions and argument constraints</td>
+<td>Allowed identities, targets, actions, argument constraints and Job templates (including up to two <code>secretRefs</code>)</td>
 <td>Each action must fit a complete administrator-defined rule.</td>
+</tr>
+<tr>
+<td><code>NotificationPolicy</code></td>
+<td>Explicit namespaces, <code>apps</code>/<code>excludeApps</code>, <code>matchLabels</code>, <code>kinds</code>, <code>eventTypes</code> and 1–8 Feishu or HTTPS webhook destinations</td>
+<td>Administrator-owned policy in <code>agentcd</code> namespace; credentials stay isolated in control-plane Secrets or <code>-notification-secrets-dir</code>.</td>
+</tr>
+<tr>
+<td><code>NotificationDelivery</code></td>
+<td>Per-<code>(target, policy, destination)</code> standard and incident cursors, route fingerprint, retries, dead letters, replay and migration progress</td>
+<td>Independent status per destination so one stalled sink never blocks another; immutable spec.</td>
 </tr>
 </tbody>
 </table></div><h2 id="events-retention-and-patrol" data-alternate="应用事件归档与巡检">Events, retention and patrol<a class="anchor" aria-label="Section link" href="#events-retention-and-patrol">#</a></h2>
-<p>The target commits state and event sequence together. The controller writes an immutable page for every 64 entries before publishing its reference. The next leader resumes from committed sequence and delivery progress. Subscription and artifact changes use separate audit runs, preserving the release head, gate and epoch. Webhook delivery keeps independent standard and incident lanes. Consumption checkpoints are separate from live work.</p>
+<p>The target commits state and event sequence together. The controller writes an immutable page for every 64 entries before publishing its reference. The next leader resumes from committed sequence and delivery progress. Subscription, artifact and notification control changes use separate audit runs, preserving the release head, gate and epoch. Declarative <code>NotificationPolicy</code> fan-out maintains independent <code>NotificationDelivery</code> state (with separate standard and incident lanes) for up to eight destinations per target, with SSRF-safe dialing that validates every resolved IP before connecting and rejects Feishu HTTP 200 responses carrying nonzero <code>code</code>/<code>StatusCode</code>. Legacy <code>agentcd-event-webhook</code> delivery remains supported alongside <code>NotificationPolicy</code>. Consumption checkpoints are separate from live work.</p>
 <p>Retention preserves stable and rollback sources, outstanding commands, unresolved effects and other active references. The <a href="../../docs/maintenance/">maintenance guide</a> details archive lifetimes, optional config cleanup, drift detection and per-caller repair previews. Background patrol checks the stable baseline only when the application is idle.</p>
 <h2 id="authority-and-rollback-readiness" data-alternate="交付授权和回退可用性">Authority and rollback readiness<a class="anchor" aria-label="Section link" href="#authority-and-rollback-readiness">#</a></h2>
 <p>A policy may require evidence, independent approval or dual review. A ticket binds the initiating subject, action and exact preview. Gate votes bind the current execution position and control epoch. A transfer can invalidate earlier reviews. UTC windows and leases are checked when used. Neither postpones a running protection deadline.</p>
 <p>Artifact readiness follows actual stable and recovery sources. Verify registry data by digest, versioned configuration and the stored predecessor snapshot. A protected forward deployment can be denied while emergency rollback remains available under separate checks. See <a href="../../docs/autonomy/">approvals and recovery</a>.</p>
 <h2 id="artifact-intake-adoption-and-telemetry" data-alternate="制品接管和遥测">Artifact intake, adoption and telemetry<a class="anchor" aria-label="Section link" href="#artifact-intake-adoption-and-telemetry">#</a></h2>
-<p>Static declarations, administrator-bound registry polling and explicit CI registration populate a version catalog. Intake never schedules a release implicitly. Adoption records verified UIDs, templates and the existing Service selector without switching traffic. After interruption, complete only bindings for the original identities. See <a href="../../docs/onboarding/">adoption</a>.</p>
+<p>Static declarations, administrator-bound registry polling and explicit CI registration populate a version catalog. Intake never schedules a release implicitly. Adoption records verified UIDs, templates (preserving sidecar containers) and existing ClusterIP or <code>LoadBalancer</code> Service selectors without switching traffic or mutating cloud load-balancer fields (<code>clusterIP</code>, <code>nodePort</code>, <code>loadBalancerClass</code>, <code>externalTrafficPolicy</code>). After interruption, complete only bindings for the original identities. See <a href="../../docs/onboarding/">adoption</a>.</p>
 <p>Platform telemetry flows outward to an <a href="../../docs/observability/">OTLP Collector</a>. Declaration, request and execution records remain authoritative if it is offline. Business measurements and evidence storage belong to the external agent and its platform.</p>
 <h2 id="promotion" data-alternate="版本转正">Promotion<a class="anchor" aria-label="Section link" href="#promotion">#</a></h2>
-<p>The planner distinguishes first release, blue-green and canary. Each requires an explicit 100% decision. Canary adds intermediate decisions after the Gateway accepts each configured weight. Before promotion the controller normalizes the public entry point as needed, checks backends and route, waits the fixed drain interval and verifies final resource identity and ownership.</p>
+<p>The planner distinguishes first release, blue-green (single or multi-port/multi-Service) and canary. Each requires an explicit 100% decision. Canary adds intermediate decisions after the Gateway accepts each configured weight. Policy-approved lifecycle hooks (<code>preDeploy</code>, <code>postDeploy</code>, <code>prePromote</code>, <code>postPromote</code>, <code>postRollback</code>) run fail-closed Jobs reading <code>/dev/termination-log</code> (<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>, exit <code>75</code> for <code>Inconclusive</code>). <code>postPromote</code> shares the anchored cutover deadline (<code>cutoverDL</code>) with <code>review100</code>, while <code>postRollback</code> runs once after rollback without triggering recursive loops. Before promotion the controller normalizes public entry points (including <code>externalTrafficPolicy: Local</code> node-coverage verification), checks backends and route, waits the fixed drain interval and verifies final resource identity and ownership.</p>
 <p>One conditional target update commits the stable pointer, generation, history result and <code>Promoted</code> outcome. Recovery similarly verifies before recording <code>Restored</code>. An external rejection and successful resource recovery can coexist. Patrol never treats Kubernetes health as business performance.</p>
 <h2 id="leader-and-standby" data-alternate="协调器主备切换">Leader and standby<a class="anchor" aria-label="Section link" href="#leader-and-standby">#</a></h2>
 <p>A Kubernetes Lease elects a single writer. The standby forwards to the active leader and checks the serving path for readiness. A term change stops stale workers. The next leader reconciles persisted commands, ambiguous operations, protections and retention before serving as ready. An old request may already have reached Kubernetes. Conditional writes and effect verification remain necessary across the Lease boundary. See <a href="../../docs/resilience/#failover">failover</a>.</p>
@@ -501,16 +512,16 @@ Managed ←── verified ── Draining ←── handback ── Delegated
 </small>
     <strong>Events and drift checks</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#follow-a-request-through-the-code">Follow a request through the code</a><a class="h2" href="#nine-custom-resources">Nine custom resources</a><a class="h2" href="#events-retention-and-patrol">Events, retention and patrol</a><a class="h2" href="#authority-and-rollback-readiness">Authority and rollback readiness</a><a class="h2" href="#artifact-intake-adoption-and-telemetry">Artifact intake, adoption and telemetry</a><a class="h2" href="#promotion">Promotion</a><a class="h2" href="#leader-and-standby">Leader and standby</a><a class="h2" href="#submission-and-restart">Submission and restart</a><a class="h2" href="#delivery-checkpoints">Delivery checkpoints</a><a class="h2" href="#scheduling-and-read-consistency">Scheduling and read consistency</a><a class="h2" href="#control-and-progress">Control and progress</a><a class="h2" href="#native-writes-and-recovery-evidence">Native writes and recovery evidence</a><a class="h2" href="#preview-evidence-and-resumption">Preview, evidence and resumption</a><a class="h2" href="#executor-contract">Executor contract</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#follow-a-request-through-the-code">Follow a request through the code</a><a class="h2" href="#eleven-custom-resources">Eleven custom resources</a><a class="h2" href="#events-retention-and-patrol">Events, retention and patrol</a><a class="h2" href="#authority-and-rollback-readiness">Authority and rollback readiness</a><a class="h2" href="#artifact-intake-adoption-and-telemetry">Artifact intake, adoption and telemetry</a><a class="h2" href="#promotion">Promotion</a><a class="h2" href="#leader-and-standby">Leader and standby</a><a class="h2" href="#submission-and-restart">Submission and restart</a><a class="h2" href="#delivery-checkpoints">Delivery checkpoints</a><a class="h2" href="#scheduling-and-read-consistency">Scheduling and read consistency</a><a class="h2" href="#control-and-progress">Control and progress</a><a class="h2" href="#native-writes-and-recovery-evidence">Native writes and recovery evidence</a><a class="h2" href="#preview-evidence-and-resumption">Preview, evidence and resumption</a><a class="h2" href="#executor-contract">Executor contract</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

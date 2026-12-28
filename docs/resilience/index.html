@@ -290,9 +290,9 @@ agentctl identity get
 <p>Cover <code>agentcd.agentcd.svc</code> and the actual client endpoint in the SAN. Replicas verify an identical leaf certificate. Establish client trust in the new chain, freeze submissions and settle in-flight work. Scale to zero as in the <a href="../../docs/resilience/#cold-management-backup">cold backup</a>. Supply <code>AGENTCD_TLS_CERT</code>, <code>AGENTCD_TLS_KEY</code>, the image, cluster ID and existing optional configuration. Run <code>bash deploy/install.sh</code>. Verify both Pods, Lease and actual entry point. A mixed-certificate rolling update can stall at readiness.</p>
 <h2 id="recover-application-events" data-alternate="应用事件恢复">Recover application events<a class="anchor" aria-label="Section link" href="#recover-application-events">#</a></h2>
 <p>Use <code>retention_status.events</code> to inspect retained ranges and Webhook backlog. Resume each target at its last checkpoint and deduplicate by event ID. On <code>EVENT_CURSOR_EXPIRED</code> <a href="../../docs/autonomy/#reconcile-a-retention-gap">reconcile the gap</a> before acknowledging.</p>
-<p>Cold backups use <code>agentcd.io/management-v2</code>. <code>DeliveryArchive</code> stores artifact identities, event and dead-letter pages and run summaries. <code>ReleaseTarget</code> stores references, tails, acknowledgements, proposals, epochs and delivery progress. Recheck proposal validity, claim leases, deadlines and external receiver receipts after restoration.</p>
+<p>Cold backups use <code>agentcd.io/management-v3</code> (and <code>verify-backup</code> / <code>restore</code> also accept v1.0.0 <code>agentcd.io/management-v2</code> snapshots). <code>DeliveryArchive</code> stores artifact identities, event and dead-letter pages and run summaries. <code>ReleaseTarget</code> stores references, tails, acknowledgements, proposals, epochs and delivery progress. <code>NotificationPolicy</code> and <code>NotificationDelivery</code> preserve declarative routing rules and per-destination Feishu/webhook delivery cursors and dead letters. Recheck proposal validity, claim leases, deadlines and external receiver receipts after restoration.</p>
 <h2 id="circuit-notifications" data-alternate="熔断通知">Circuit notifications<a class="anchor" aria-label="Section link" href="#circuit-notifications">#</a></h2>
-<p><code>run_context.release.incident</code> records the circuit event. Address it immediately even if delivery is pending. Enable the <a href="../../docs/maintenance/#webhook-delivery">event Webhook</a> with <code>AGENTCD_EVENT_WEBHOOK=1</code>.</p>
+<p><code>run_context.release.incident</code> records the circuit event. Address it immediately even if delivery is pending. Route incidents declaratively with <a href="../../docs/maintenance/#notification-policies-and-feishu"><code>NotificationPolicy</code></a> (signed Feishu bots or HTTPS webhooks, inspected per destination with <code>notification_status</code> / <code>notification_control</code>), or enable the legacy <a href="../../docs/maintenance/#webhook-delivery">event Webhook</a> with <code>AGENTCD_EVENT_WEBHOOK=1</code>.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Lane</th>
@@ -304,12 +304,12 @@ agentctl identity get
 <tr>
 <td><code>standard</code></td>
 <td>Matching ordinary application events</td>
-<td>Default for <code>webhook_status</code> and <code>webhook_control</code></td>
+<td>Default for <code>notification_status</code>/<code>notification_control</code> and <code>webhook_status</code>/<code>webhook_control</code></td>
 </tr>
 <tr>
 <td><code>incident</code></td>
 <td>Matching circuit, recovery lock and failed recovery events</td>
-<td>Pass <code>lane=incident</code> to both operations</td>
+<td>Pass <code>lane=incident</code> to those operations</td>
 </tr>
 </tbody>
 </table></div><p>Each lane has its own worker, cursor, retries, dead letters and migration progress. Ordinary replay cannot hold up incidents. Arrival across lanes can differ from sequence order. Lost acknowledgements can duplicate delivery. See <a href="../../docs/autonomy/#webhook-failure-and-recovery">Webhook recovery</a>.</p>
@@ -369,11 +369,12 @@ Wrap</button>
   <span class="hljs-attr">-o</span> custom-columns=<span class="hljs-string">&#x27;RUN:.metadata.name,PHASE:.status.phase,ERROR:.status.event.lastError&#x27;</span>
 kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotification <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-o</span> yaml
 kubectl <span class="hljs-attr">-n</span> agentcd get events <span class="hljs-attr">--field-selector</span> reason=ReleaseCircuitOpened
+agentctl notification status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
 </code></pre>
   </div><h2 id="cold-management-backup" data-alternate="管理数据冷备份">Cold management backup<a class="anchor" aria-label="Section link" href="#cold-management-backup">#</a></h2>
-<p>The backup retains names, specs and state for all nine management resource kinds. <strong>Treat the file as sensitive plaintext.</strong> It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and nine resource types. Restore also requires updating the Lease, creating resources and writing status.</p>
+<p>The backup retains names, specs and state for all eleven management resource kinds (including <code>NotificationPolicy</code> and <code>NotificationDelivery</code> in <code>agentcd.io/management-v3</code>; v1.0.0 <code>management-v2</code> snapshots remain readable for restore). <strong>Treat the file as sensitive plaintext.</strong> It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and eleven resource types. Restore also requires updating the Lease, creating resources and writing status.</p>
 <p>Freeze submissions and administrator changes to declarations and policy. Settle outstanding effects. Prefer an idle window. During shutdown protection and notification workers stop while absolute deadlines keep advancing. Check the cluster and choose a new file.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -718,12 +719,12 @@ AGENTCD_ETCDUTL_BIN=/opt/etcd/etcdutl make e2e-ops
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

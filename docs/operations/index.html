@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Installation and operations · AgentCD Docs</title>
-  <meta name="description" content="Use a fresh installation for 1.0.0. Match the controller, CRDs, RBAC and client versions. In-place migration from prerelease state is unsupporte">
+  <meta name="description" content="Version 1.1.0 supports both fresh installations and in-place upgrades from v1.0.0. Match the controller, CRDs, RBAC and client versions—when upg">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/operations/">
   <link rel="alternate" hreflang="en" href="../../docs/operations/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,16 +183,16 @@
 </svg>
  Getting started</div>
         <article><h1>Installation and operations</h1>
-<p>Use a fresh installation for 1.0.0. Match the controller, CRDs, RBAC and client versions. In-place migration from prerelease state is unsupported.</p>
+<p>Version 1.1.0 supports both fresh installations and in-place upgrades from v1.0.0. Match the controller, CRDs, RBAC and client versions—when upgrading from v1.0.0, apply the v1.1.0 CRDs and RBAC before rolling the controller. In-place migration from prerelease state is unsupported.</p>
 <h2 id="choose-a-distribution" data-alternate="使用哪份交付物">Choose a distribution<a class="anchor" aria-label="Section link" href="#choose-a-distribution">#</a></h2>
 <ul>
 <li>For a local cluster, use the source tree on Linux. <code>make demo</code> prepares a standalone orders service. <code>make demo-agent</code> starts with empty <code>shop/catalog</code> and <code>shop/shipping</code> applications. <code>make e2e</code> creates and deletes two isolated clusters. These use dedicated kubeconfigs. See <a href="../../docs/quickstart/">quickstart</a>.</li>
-<li>Each <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Linux bundle</a> includes <code>bin/agentcd</code>, <code>bin/agentctl</code>, a controller image, <code>THIRD_PARTY_NOTICES.txt</code>, manifests, examples, docs, both English skills and <code>openapi.json</code>, <code>tools.json</code> and <code>tools-all.json</code>. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.</li>
+<li>Each <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Linux bundle</a> includes <code>bin/agentcd</code>, <code>bin/agentctl</code>, a controller image, <code>THIRD_PARTY_NOTICES.txt</code>, manifests, examples, docs, both English skills and <code>openapi.json</code>, <code>tools.json</code> and <code>tools-all.json</code>. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.</li>
 <li>The skills archive contains <code>agentcd-cli</code> and <code>agentcd-mcp</code> with <code>SKILL.md</code> and <code>agents/openai.yaml</code>. Install the desired directory intact. The skills require the CLI or a connected MCP server.</li>
 <li>Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.</li>
 </ul>
 <h2 id="verify-and-load" data-alternate="校验和加载">Verify and load<a class="anchor" aria-label="Section link" href="#verify-and-load">#</a></h2>
-<p><code>make package-all</code> builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in <code>dist/</code>. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run <code>sha256sum -c agentcd-1.0.0-SHA256SUMS</code>. For a single archive, get its <code>.sha256</code> file from a trusted channel. The checksum detects corruption.</p>
+<p><code>make package-all</code> builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in <code>dist/</code>. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run <code>sha256sum -c agentcd-1.1.0-SHA256SUMS</code>. For a single archive, get its <code>.sha256</code> file from a trusted channel. The checksum detects corruption.</p>
 <p>This example uses Linux ARM64. Substitute <code>amd64</code> for AMD64. Verify the inner contents after extraction. <code>images/image.txt</code> specifies the image tag in the bundle.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -245,7 +245,7 @@ Wrap</button>
 </svg>
 <span aria-live="polite">Copy</span></button>
     </div>
-    <pre tabindex="0"><code>bundle=agentcd-1.0.0-linux-arm64
+    <pre tabindex="0"><code>bundle=agentcd-1.1.0-linux-arm64
 <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz.sha256&quot;</span>
 tar <span class="hljs-attr">-xzf</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz&quot;</span>
 <span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>&quot;</span>
@@ -255,7 +255,7 @@ agentctl version
 gzip <span class="hljs-attr">-dc</span> images/agentcd.tar.gz | docker load
 <span class="hljs-built_in">export</span> AGENTCD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat images/image.txt)</span>&quot;</span>
 </code></pre>
-  </div><p>Make the image available to the target nodes. For existing Kind clusters use <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code> with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. <code>make image</code> defaults to <code>agentcd:1.0.0</code>. The manifest uses <code>IfNotPresent</code>.</p>
+  </div><p>Make the image available to the target nodes. For existing Kind clusters use <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code> with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. <code>make image</code> defaults to <code>agentcd:1.1.0</code>. The manifest uses <code>IfNotPresent</code>.</p>
 <h2 id="install-into-an-existing-cluster" data-alternate="安装到已有集群">Install into an existing cluster<a class="anchor" aria-label="Section link" href="#install-into-an-existing-cluster">#</a></h2>
 <p>Verify the kubectl context. The installer needs CRD, RBAC, namespace, workload and TLS Secret access plus read access to management Leases, Pods and EndpointSlices. Assign a distinct stable <code>AGENTCD_CLUSTER_ID</code> per cluster. By default the ClusterIP Service is <code>agentcd.agentcd.svc:443</code>. Certificate SANs must cover <code>agentcd.agentcd.svc</code> and the actual DNS name or IP used by clients. Substitute real certificate paths.</p>
 <div class="code-block">
@@ -317,7 +317,7 @@ bash deploy/install.sh
 kubectl <span class="hljs-attr">-n</span> agentcd get deployment,service,pod
 kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowruns,resourcebindings
 </code></pre>
-  </div><p>The installer waits for <a href="../../files/deploy/crds.yaml">nine CRDs</a>, applies <a href="../../files/deploy/rbac.yaml">RBAC</a> and installs <a href="../../files/deploy/server.yaml">two replicas and a disruption budget</a>. Omit both TLS variables when <code>agentcd/agentcd-tls</code> already exists. The replicas share a leaf certificate. Schedule downtime for <a href="../../docs/resilience/#certificate-rotation">rotation</a>. The demo generates a seven-day self-signed certificate for isolated use.</p>
+  </div><p>The installer waits for <a href="../../files/deploy/crds.yaml">eleven CRDs</a>, applies <a href="../../files/deploy/rbac.yaml">RBAC</a> and installs <a href="../../files/deploy/server.yaml">two replicas and a disruption budget</a>. Omit both TLS variables when <code>agentcd/agentcd-tls</code> already exists. The replicas share a leaf certificate. Schedule downtime for <a href="../../docs/resilience/#certificate-rotation">rotation</a>. The demo generates a seven-day self-signed certificate for isolated use.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Setting</th>
@@ -349,7 +349,22 @@ kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowrun
 <tr>
 <td><code>AGENTCD_EVENT_WEBHOOK</code></td>
 <td><code>0</code></td>
-<td>Set to <code>1</code> for <code>agentcd-event-webhook</code> and <code>destination.json</code>. Specify a target allowlist. See <a href="../../docs/autonomy/#webhook-failure-and-recovery">delivery recovery</a></td>
+<td>Set to <code>1</code> for legacy <code>agentcd-event-webhook</code> and <code>destination.json</code>. Specify a target allowlist. See <a href="../../docs/autonomy/#webhook-failure-and-recovery">delivery recovery</a></td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_SECRETS</code></td>
+<td><code>0</code></td>
+<td>Set to <code>1</code> to bind optional control-plane-only Role <code>agentcd-notification-secrets</code> (<code>get</code> Secrets in namespace <code>agentcd</code> only) for dynamic <code>NotificationPolicy</code> Secret resolution</td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_SECRETS_DIR</code></td>
+<td>Empty</td>
+<td>Passes <code>-notification-secrets-dir</code> to read destination credentials via <code>os.OpenRoot</code> from a read-only mounted directory instead of Kubernetes Secrets API</td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_ALLOWED_HOSTS</code></td>
+<td>Empty</td>
+<td>Passes <code>-notification-allowed-hosts</code> (comma-separated exact hosts or <code>.suffix</code> domains) to allow private-CA Feishu gateways or constrain webhook egress alongside built-in SSRF checks</td>
 </tr>
 <tr>
 <td><code>AGENTCD_JOB_TTL</code></td>
@@ -383,7 +398,7 @@ kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowrun
 </tr>
 </tbody>
 </table></div><h3 id="platform-telemetry-and-registries" data-alternate="平台遥测和仓库来源">Platform telemetry and registries<a class="anchor" aria-label="Section link" href="#platform-telemetry-and-registries">#</a></h3>
-<p>Configure the <a href="../../docs/observability/">OTLP exporter</a> and <a href="../../docs/onboarding/">registry sources</a> independently. Secrets load on startup. Roll the controller after a change, then recheck the Lease and receivers. Preserve enabled OTLP, <a href="../../docs/maintenance/#webhook-delivery">event Webhook</a> and registry options when reinstalling. Ordinary events and incidents share a destination and have separate delivery lanes.</p>
+<p>Configure the <a href="../../docs/observability/">OTLP exporter</a>, <a href="../../docs/onboarding/">registry sources</a> and declarative <a href="../../docs/maintenance/#notification-policies-and-feishu"><code>NotificationPolicy</code></a> (see <a href="../../files/examples/notifications/production-feishu.yaml">production-feishu.yaml</a>) independently. Static Secrets load on startup; dynamic <code>NotificationPolicy</code> Secrets resolve on demand with a 30-second cache strictly inside the <code>agentcd</code> control-plane namespace (never grant AgentCD Secret permissions in workload namespaces). Roll the controller after changing startup Secrets, then recheck the Lease and receivers. Preserve enabled OTLP, notification, <a href="../../docs/maintenance/#webhook-delivery">event Webhook</a> and registry options when reinstalling. Ordinary events and incidents have separate delivery lanes.</p>
 <h2 id="authorize-one-application" data-alternate="为一个应用授权">Authorize one application<a class="anchor" aria-label="Section link" href="#authorize-one-application">#</a></h2>
 <p>Installing AgentCD alone grants no application access. Configure three layers per workload namespace. See the <a href="../../files/examples/shop/access.yaml">orders policy</a>.</p>
 <ol>
@@ -467,7 +482,7 @@ agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="h
 <h3 id="production-checks" data-alternate="生产应用检查">Production checks<a class="anchor" aria-label="Section link" href="#production-checks">#</a></h3>
 <ul>
 <li>Configure <a href="../../docs/autonomy/">artifact protection and independent identities</a>. Start with <code>monitor</code>. Before <code>enforce</code>, pin stable and rollback images by digest, verify registry access and retain versioned config.</li>
-<li>Monitor <code>events.webhook.dead</code> and <code>events.webhook.oldest</code>. Check <code>agentctl webhook status NAMESPACE/APP</code> and repeat with <code>--lane incident</code>. Dead letters remain until successful redelivery. Alert on backlog and storage. Deduplicate at the receiver by original ID.</li>
+<li>Monitor <code>events.policy.dead</code> / <code>events.policy.oldest</code> and <code>events.webhook.dead</code> / <code>events.webhook.oldest</code>. Check <code>agentctl notification preview NAMESPACE/APP</code> and <code>agentctl notification status NAMESPACE/APP</code> (plus <code>agentctl webhook status NAMESPACE/APP</code> for legacy webhooks), repeating with <code>--lane incident</code>. Dead letters remain until successful redelivery. Alert on backlog and storage. Deduplicate at the receiver by original ID.</li>
 <li>Change windows, approvals and claims never extend gate deadlines. Preauthorize the on-call subject for takeover, resource actions and rollback. Exercise recovery on an uncached worker.</li>
 </ul>
 <h3 id="enable-progressive-delivery" data-alternate="启用渐进式发布">Enable progressive delivery<a class="anchor" aria-label="Section link" href="#enable-progressive-delivery">#</a></h3>
@@ -532,6 +547,7 @@ kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotification <span
 kubectl <span class="hljs-attr">-n</span> agentcd get events <span class="hljs-attr">--field-selector</span> reason=ReleaseCircuitOpened <span class="hljs-attr">--watch</span>
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> | jq <span class="hljs-string">&#x27;{finished,runState,blockingOperations,issues,release,actions}&#x27;</span>
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">--cursor</span> <span class="hljs-string">&quot;<span class="hljs-variable">$cursor</span>&quot;</span> <span class="hljs-attr">--until</span> action <span class="hljs-attr">--wait-seconds</span> 20
+agentctl notification status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incident
 </code></pre>
   </div><p>Use the run from the event and the cursor from <code>run_context</code> or <code>run_watch</code>. Webhook status requires <code>delivery</code> on the target. See <a href="../../docs/resilience/#circuit-notifications">circuit notifications</a>.</p>
@@ -632,12 +648,12 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -473,11 +473,15 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 </tr>
 <tr>
 <td><code>events.webhook.pending</code>, <code>events.webhook.dead</code></td>
-<td>Pending and dead letters across both lanes, excluding pull subscriptions and Kubernetes Warnings.</td>
+<td>Pending and dead letters across both lanes of legacy <code>agentcd-event-webhook</code>, excluding pull subscriptions and Kubernetes Warnings.</td>
 </tr>
 <tr>
 <td><code>events.webhook.oldest</code></td>
-<td>Maximum age from event creation, zero when empty.</td>
+<td>Maximum age from event creation for legacy webhook delivery, zero when empty.</td>
+</tr>
+<tr>
+<td><code>events.policy.pending</code>, <code>events.policy.dead</code>, <code>events.policy.oldest</code></td>
+<td>Pending count, dead-letter count and maximum event age across all <code>NotificationPolicy</code> destinations (<code>feishu</code> and <code>webhook</code>) and both lanes.</td>
 </tr>
 <tr>
 <td><code>events.delivery_lag.duration</code></td>
@@ -501,7 +505,7 @@ OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 </tr>
 </tbody>
 </table></div><p>Confirm fresh samples from both replicas and one writable leader. A growing command queue with rising Kubernetes latency warrants an API server check. For only <code>waiting_decisions</code>, inspect review deadlines. Compare Warning backlog to <code>IncidentNotification.status.event</code> and Webhook backlog to <code>webhook_status</code> per lane. Missing telemetry warrants a Collector and export path check first.</p>
-<p>Read <code>agentcd.events.webhook.*</code> from the current leader. Alert on dead letters. Investigate a growing queue when oldest age exceeds your target. Successful-delivery latency misses a wholly unavailable receiver. Check <a href="../../docs/autonomy/#webhook-failure-and-recovery">receiver recovery</a>, including the head, isolation reasons and replay progress. Interpret temporary gaps with leader readiness.</p>
+<p>Read <code>agentcd.events.policy.*</code> and <code>agentcd.events.webhook.*</code> from the current leader. Alert on dead letters. Investigate a growing queue when oldest age exceeds your target. Successful-delivery latency misses a wholly unavailable receiver. Check <a href="../../docs/autonomy/#webhook-failure-and-recovery">receiver recovery</a> (<code>notification_status</code> / <code>webhook_status</code>), including the head, isolation reasons and replay progress. Interpret temporary gaps with leader readiness.</p>
 <h2 id="traces-and-logs" data-alternate="链路与日志">Traces and logs<a class="anchor" aria-label="Section link" href="#traces-and-logs">#</a></h2>
 <p>The service accepts W3C <code>traceparent</code>. Metrics-only export can include sampled upstream trace and span IDs in exemplars without adding labels. Traces use route templates, <code>agentcd.command</code> and asynchronous spans such as <code>agentcd.operation deploy</code>. Persisted parent context preserves correlation across restarts. Independent reviews have their own command spans, joined by <code>agentcd.run.id</code>. Search for <code>agentcd.release.incident</code> and inspect the associated run.</p>
 <p>Only predefined structured events are exported. Request bodies, tokens, scripts, reasons, raw errors, evidence references and Pod environments are excluded. Run IDs stay in logs and traces. External baggage and tracestate are never persisted in Kubernetes. Normal process diagnostics still use stderr.</p>
@@ -604,12 +608,12 @@ make e2e-platform
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

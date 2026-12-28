@@ -205,8 +205,13 @@
 </tr>
 <tr>
 <td>Blue-green</td>
-<td>Primary Service cutover and backend readiness before <code>review100</code></td>
-<td>Candidate traffic and comparison to the pre-switch baseline</td>
+<td>Primary Service cutover (single or multi-Service / <code>LoadBalancer</code> with <code>externalTrafficPolicy: Local</code> coverage) and backend readiness before <code>review100</code></td>
+<td>Candidate traffic across all Services and comparison to the pre-switch baseline</td>
+</tr>
+<tr>
+<td>Lifecycle hooks</td>
+<td>Optional <code>preDeploy</code>, <code>postDeploy</code>, <code>prePromote</code>, <code>postPromote</code> (within anchored <code>cutoverDL</code>) and zero-loop <code>postRollback</code> Jobs</td>
+<td>Inspect hook evidence (<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>); never treat a passing hook as a substitute for external business verification</td>
 </tr>
 <tr>
 <td>Promotion</td>
@@ -215,7 +220,7 @@
 </tr>
 <tr>
 <td>Recovery</td>
-<td>Restored managed resources, availability and stable pointer</td>
+<td>Restored managed resources (including multi-Service selector compensation), availability, optional <code>postRollback</code> hook and stable pointer</td>
 <td>Independent business recovery and any external effects, including migrations</td>
 </tr>
 </tbody>
@@ -420,7 +425,7 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
 <li>A historical rollback requires the current stable source run. For failed recovery, address the blocker and resume the recorded work. See <a href="../../docs/workflows/">control</a> and <a href="../../docs/api/#lost-response-or-missing-local-record">request recovery</a>.</li>
 </ul>
 <h2 id="independent-observability-exercise" data-alternate="独立观测演练">Independent observability exercise<a class="anchor" aria-label="Section link" href="#independent-observability-exercise">#</a></h2>
-<p>The <a href="../../docs/verification/">1.0.0 verification</a> runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.</p>
+<p>The <a href="../../docs/verification/">1.1.0 verification</a> runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/applications/">
     <small><svg aria-hidden="true"
@@ -462,12 +467,12 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

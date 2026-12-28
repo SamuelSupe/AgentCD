@@ -291,10 +291,10 @@ agentctl identity get
 <p>新证书的 SAN 必须包含 <code>agentcd.agentcd.svc</code> 和访问入口。副本间精确核对相同的叶证书。换证前确认客户端已信任新证书链，停止新发布并处理在途操作。按下方冷备份的缩容步骤停至零副本，准备好 <code>AGENTCD_TLS_CERT</code>、<code>AGENTCD_TLS_KEY</code>、镜像、集群 ID 及原有的仓库、遥测和事件通知配置，重新执行 <code>bash deploy/install.sh</code>。检查两副本、Lease 和实际入口。证书不同的 Pod 无法相互代理，直接做混合证书滚动更新可能停在就绪检查。</p>
 <h2 id="应用事件恢复" data-alternate="recover-application-events">应用事件恢复<a class="anchor" aria-label="本节链接" href="#应用事件恢复">#</a></h2>
 <p>应用事件流支持对单个应用的长期订阅。<code>retention_status.events</code> 提供消费窗口和 Webhook 积压。切主后按最后一次确认继续，接收端按 <code>event.id</code> 去重。<code>EVENT_CURSOR_EXPIRED</code> 表示本地进度落在保留窗口之前，需要<a href="../../../zh/docs/autonomy/#跨过保留窗口">核对缺口并带摘要确认</a>。若发生 <code>RouteUnavailable</code>，原事件保留在死信中。管理员检查接收端后，由具有 <code>delivery</code> 权限的操作方<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">重放或迁移</a>。事故和普通事件使用同一配置，各自保留处理进度。</p>
-<p>冷备份使用 <code>agentcd.io/management-v2</code>。其中 <code>DeliveryArchive</code> 保存制品身份页、事件页、死信页和任务摘要，<code>ReleaseTarget</code> 保存引用、当前尾页、订阅确认、审批提案、控制代次和 Webhook 进度。恢复后应重新读取审批期限、认领租期、未完成恢复及接收端配置。恢复到过去的快照可能再次投递已处理的事件。核对新旧接收端记录和集群现场，保留消费者的去重记录。仅恢复管理数据不会重建已经回收的业务 ConfigMap 或仓库镜像。</p>
+<p>冷备份使用 <code>agentcd.io/management-v3</code>（<code>verify-backup</code> 与 <code>restore</code> 同时向下兼容 v1.0.0 的 <code>agentcd.io/management-v2</code> 快照）。其中 <code>DeliveryArchive</code> 保存制品身份页、事件页、死信页和任务摘要，<code>ReleaseTarget</code> 保存引用、当前尾页、订阅确认、审批提案、控制代次和旧版 Webhook 进度，<code>NotificationPolicy</code> 与 <code>NotificationDelivery</code> 保存声明式通知策略及各飞书/Webhook 目的地的游标与死信。恢复后应重新读取审批期限、认领租期、未完成恢复及接收端配置。恢复到过去的快照可能再次投递已处理的事件。核对新旧接收端记录和集群现场，保留消费者的去重记录。仅恢复管理数据不会重建已经回收的业务 ConfigMap 或仓库镜像。</p>
 <h2 id="熔断通知" data-alternate="circuit-notifications">熔断通知<a class="anchor" aria-label="本节链接" href="#熔断通知">#</a></h2>
 <p><code>run_context.release.incident</code> 是已记录的熔断事实。外部 Agent 无需等待通知送达即可核实恢复进度。事件流中，<code>release.circuit_opened</code> 表示熔断，<code>release.recovery_required</code> 表示发布需要继续恢复，<code>recovery.failed</code> 表示恢复过程遇到失败。三个事件都进入事故通道，也可以通过 <code>agent_inbox</code> 读取。订阅多种事件时，按 <code>runId</code> 关联同一次恢复，按事件 ID 去重。</p>
-<p>HTTPS 使用<a href="../../../zh/docs/maintenance/#webhook-投递">应用事件 Webhook</a>的 <code>AGENTCD_EVENT_WEBHOOK=1</code> 和 <code>agentcd-event-webhook</code> Secret。若配置了 <code>eventTypes</code>，要显式包含期望接收的事故类型。接收端先按集群、目标和 <code>event.id</code> 去重并持久化，再返回 2xx。请求头 <code>Idempotency-Key</code> 等于 <code>event.id</code>。配置在启动时加载，更新 Secret 后需滚动重启。轮换 URL 或过滤器前，先核对两条通道的积压及路由指纹。</p>
+<p>推荐使用声明式 <a href="../../../zh/docs/maintenance/#通知策略与飞书投递"><code>NotificationPolicy</code></a> 将事故并行扇出至加签飞书机器人或 HTTPS Webhook（按目的地使用 <code>notification_status</code>、<code>notification_control</code> 排障）；旧版单接收端仍支持<a href="../../../zh/docs/maintenance/#webhook-投递">应用事件 Webhook</a>（<code>AGENTCD_EVENT_WEBHOOK=1</code> 和 <code>agentcd-event-webhook</code> Secret）。若配置了 <code>eventTypes</code>，要显式包含期望接收的事故类型。接收端先按集群、目标和 <code>event.id</code> 去重并持久化，再返回 2xx。请求头 <code>Idempotency-Key</code> 等于 <code>event.id</code>。静态配置在启动时加载，更新 Secret 后需滚动重启。轮换 URL 或过滤器前，先核对两条通道的积压及路由指纹。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>通道</th>
@@ -306,12 +306,12 @@ agentctl identity get
 <tr>
 <td><code>standard</code></td>
 <td>匹配订阅的普通事件</td>
-<td>默认的 <code>webhook_status</code> 和 <code>webhook_control</code></td>
+<td><code>notification_status</code>/<code>notification_control</code> 与 <code>webhook_status</code>/<code>webhook_control</code> 默认通道</td>
 </tr>
 <tr>
 <td><code>incident</code></td>
 <td>匹配的熔断、恢复锁和恢复失败事件</td>
-<td>两个操作都传 <code>lane=incident</code></td>
+<td>上述操作均传 <code>lane=incident</code></td>
 </tr>
 </tbody>
 </table></div><p>两条通道共用同一份事件和投递实现，各有工作线程、游标、重试、死信与迁移进度。普通事件阻塞或重放时，事故仍可送达。不同通道的到达顺序可能与事件序号不同。任何一次丢失确认都可能导致重复投递。处置步骤见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">Webhook 失败与恢复</a>。</p>
@@ -371,11 +371,12 @@ agentctl identity get
   <span class="hljs-attr">-o</span> custom-columns=<span class="hljs-string">&#x27;RUN:.metadata.name,PHASE:.status.phase,ERROR:.status.event.lastError&#x27;</span>
 kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotification <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">-o</span> yaml
 kubectl <span class="hljs-attr">-n</span> agentcd get events <span class="hljs-attr">--field-selector</span> reason=ReleaseCircuitOpened
+agentctl notification status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
 </code></pre>
   </div><h2 id="管理数据冷备份" data-alternate="cold-management-backup">管理数据冷备份<a class="anchor" aria-label="本节链接" href="#管理数据冷备份">#</a></h2>
-<p>备份保留九类管理资源的名称、规格和状态。<strong>文件为敏感明文</strong>，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和九类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。</p>
+<p>备份保留十一类管理资源的名称、规格和状态（<code>agentcd.io/management-v3</code> 新增 <code>NotificationPolicy</code> 与 <code>NotificationDelivery</code>，同时向下兼容恢复 v1.0.0 的 <code>management-v2</code> 快照）。<strong>文件为敏感明文</strong>，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十一类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。</p>
 <p>先冻结新提交和管理员对声明、策略的修改，处理在途副作用。尽量选择无在途发布的窗口。缩容期间发布保护和通知暂停，编排中的绝对期限继续走。以下命令使用 Bash，先指定正确集群和新文件名。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -720,12 +721,12 @@ AGENTCD_ETCDUTL_BIN=/opt/etcd/etcdutl make e2e-ops
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

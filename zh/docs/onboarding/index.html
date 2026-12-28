@@ -215,7 +215,7 @@ EN</a>
 </tr>
 </tbody>
 </table></div><h2 id="管理员配置" data-alternate="administrator-setup">管理员配置<a class="anchor" aria-label="本节链接" href="#管理员配置">#</a></h2>
-<p>为目标命名空间准备<a href="../../../zh/docs/operations/#为一个应用授权">工作负载访问权限</a>、调用方身份。在 <code>agentcd</code> 命名空间声明 <code>DeliveryApplication</code> 与 <code>ReleasePolicy</code>。参考<a href="../../../files/examples/onboarding/shipping.yaml">接管示例</a>。它把现有 <code>shop/shipping</code> Deployment 作为第一个槽，第二个槽预留 <code>shipping-green</code>。名称和原标签无需重命名为蓝绿格式。<code>port=8080</code> 对应容器，<code>servicePort=80</code> 对应 Service。省略 <code>servicePort</code> 时与容器端口相同。</p>
+<p>为目标命名空间准备<a href="../../../zh/docs/operations/#为一个应用授权">工作负载访问权限</a>、调用方身份。在 <code>agentcd</code> 命名空间声明 <code>DeliveryApplication</code> 与 <code>ReleasePolicy</code>。参考<a href="../../../files/examples/onboarding/shipping.yaml">单端口接管示例</a>。它把现有 <code>shop/shipping</code> Deployment 作为第一个槽，第二个槽预留 <code>shipping-green</code>。名称和原标签无需重命名为蓝绿格式。<code>port=8080</code> 对应容器，<code>servicePort=80</code> 对应 Service。省略 <code>servicePort</code> 时与容器端口相同。若线上是多端口工作负载并挂载多个 ClusterIP 或已有 <code>LoadBalancer</code> Service，参考<a href="../../../files/examples/onboarding/rgnix.yaml">多端口 LoadBalancer 接管示例</a>。</p>
 <p>示例需替换仓库、身份、拓扑、当前镜像和变更上限。它与演示应用同名，请单独使用。外部 Agent 应在独立观测平台确认现有版本和候选版本的流量归属。控制器只需应用资源权限，无需接入该平台。</p>
 <div class="code-block">
     <div class="code-label">yaml
@@ -573,12 +573,25 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
   </div><p>若已经从同一次预览核实了版本与摘要，也可用 <code>agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest &quot;$DIGEST&quot; --reason &quot;$REASON&quot;</code> 提交。文件和命令行参数中的目标必须一致。</p>
 <ol start="6">
-<li>确认 <code>stableVerified=true</code>，再为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境等设置，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。后续回退可恢复接管前的原 Service 选择器和命名端口。接管本身没有可逆的前一个发布。</li>
+<li>确认 <code>stableVerified=true</code>，再为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 <code>LoadBalancer</code> Service 仅原地更新 <code>spec.selector</code>，完整保留 <code>type</code>、<code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code>、<code>externalTrafficPolicy</code>、<code>allocateLoadBalancerNodePorts</code> 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。</li>
 </ol>
+<h3 id="多端口与-loadbalancer-蓝绿接管" data-alternate="multi-port-and-loadbalancer-blue-green-adoption">多端口与 LoadBalancer 蓝绿接管<a class="anchor" aria-label="本节链接" href="#多端口与-loadbalancer-蓝绿接管">#</a></h3>
+<p>蓝绿应用可用 <code>spec.ports</code>（1 至 8 个命名 TCP 端口，含 <code>name</code>、<code>port</code>、<code>containerPort</code> 与可选 <code>targetPortName</code>）替代单个 <code>port</code>/<code>servicePort</code>，并用 <code>spec.services</code>（1 至 8 项，按端口名引用子集）替代单个 <code>service</code>。参见 <a href="../../../files/examples/onboarding/rgnix.yaml">rgnix.yaml</a>。</p>
+<ul>
+<li><strong>仅接管已有 LoadBalancer Service</strong>。AgentCD 可接管带选择器的已有 <code>ClusterIP</code> 或 <code>LoadBalancer</code> Service（不接受 <code>NodePort</code>、<code>ExternalName</code>、Headless 或无选择器 Service），绝不会新建 <code>LoadBalancer</code>。若线上 <code>LoadBalancer</code> 端口与声明不一致，直接报 <code>RESOURCE_DRIFT</code> 而不会改写云端端口配置。</li>
+<li><strong><code>externalTrafficPolicy: Local</code> 节点覆盖校验</strong>。若被接管的 Service 启用了 <code>externalTrafficPolicy: Local</code>，<code>release_plan</code> 会输出 <code>LOCAL_TRAFFIC_POLICY</code> 提示，切流前核验候选槽就绪节点相对当前活跃槽节点的覆盖关系。可通过 <code>services[].localTrafficMode</code> 按 Service 配置策略：
+<ul>
+<li><code>requireOverlap</code>（默认）：候选就绪 Pod 所在节点与当前活跃槽至少有 1 个重叠节点，否则报 <code>LOCAL_NODE_COVERAGE</code>。</li>
+<li><code>preserveNodes</code>：候选就绪 Pod 必须覆盖当前所有承接流量的节点。</li>
+<li><code>anyNode</code>：仅校验 <code>minReady</code> 本地端点就绪，不要求节点重叠。</li>
+</ul>
+</li>
+<li><strong>多 Service 回退补偿</strong>。切换后续 Service 失败，或门禁/钩子触发回退时，控制器把先前已切换的每个 Service 逆序还原到记录的选择器（含接管前原选择器），并核验端点和排空期后再结束恢复。</li>
+</ul>
 <h3 id="支持范围与拒绝条件" data-alternate="scope-and-rejection-conditions">支持范围与拒绝条件<a class="anchor" aria-label="本节链接" href="#支持范围与拒绝条件">#</a></h3>
 <ul>
-<li>目标为无状态 Kubernetes Deployment，恰好一个已声明槽在运行，另一个槽与预览 Service 均不存在。要求完整就绪、未暂停、没有冲突归属。Deployment 选择器须使用 <code>matchLabels</code>。拒绝直接挂载 PVC 或 hostPath 的双槽复制。</li>
-<li>正式入口是带选择器、非 Headless、单 TCP 端口的 ClusterIP Service。容器有一个对应 TCP 端口，支持数字或命名 <code>targetPort</code>。按 UID 核验每个被选中的 Pod 到 ReplicaSet、Deployment 的归属，包括尚未就绪的 Pod，同时核验就绪 EndpointSlice 后端和端口。单个 ReplicaSet 时按名称过滤查询，滚动更新涉及多个 ReplicaSet 时统一核对。若有其他控制器或手工维护的 EndpointSlice 提供后端，返回 <code>FOREIGN_BACKEND</code>。多端口、共享后端、其他控制器拥有的对象需先调整。</li>
+<li>目标为无状态 Kubernetes Deployment，恰好一个已声明槽在运行，另一个槽与预览 Service 均不存在。要求完整就绪、未暂停、没有冲突归属。Deployment 选择器须使用 <code>matchLabels</code>。拒绝直接挂载 PVC 或 hostPath 的双槽复制。原 Pod 模板中的 Sidecar 容器在克隆到新槽时原样保留。</li>
+<li>正式入口为带选择器、非 Headless、未开启 <code>publishNotReadyAddresses</code> 的 <code>ClusterIP</code> 或已有 <code>LoadBalancer</code> Service。灰度使用单个单端口 <code>ClusterIP</code> Service；蓝绿支持至多 8 个 TCP 端口（<code>spec.ports</code>）和至多 8 个 Service（<code>spec.services</code>），支持数字或命名 <code>targetPort</code>。按 UID 核验每个被选中的 Pod 到 ReplicaSet、Deployment 的归属，包括尚未就绪的 Pod，同时核验就绪 EndpointSlice 后端和端口。单个 ReplicaSet 时按名称过滤查询，滚动更新涉及多个 ReplicaSet 时统一核对。若有其他控制器或手工维护的 EndpointSlice 提供后端，返回 <code>FOREIGN_BACKEND</code>。共享后端、端口不匹配或其他控制器拥有的对象需先调整。</li>
 <li>版本化 ConfigMap 需已存在、不可变且内容匹配。灰度策略需要已被网关接受、仅指向正式 Service 的独占 HTTPRoute。共享路由、额外路径和过滤器不自动接管。</li>
 <li><code>PREVIEW_STALE</code> 要重新核对现场和摘要。<code>ADOPTION_CONFLICT</code>、<code>OWNERSHIP_CONFLICT</code>、<code>FOREIGN_BACKEND</code> 或 <code>RESOURCE_DRIFT</code> 先排查原所有者、控制器和拓扑，不要删除旧对象来强行首发。</li>
 <li>接管提交前中断会清理未确认的占用并重新校验。提交后中断会从管理记录补齐原 UID 的绑定。新建同名对象不会继承原资源身份。接管现场没有跨 Kubernetes 对象的事务锁，接管后仍需校验稳定状态。</li>
@@ -621,16 +634,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>应用与版本发布</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#多端口与-loadbalancer-蓝绿接管">多端口与 LoadBalancer 蓝绿接管</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

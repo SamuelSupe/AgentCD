@@ -27,17 +27,20 @@ rules:
   resourceNames: [agentcd-leader]
   verbs: [get, update]
 - apiGroups: [agentcd.io]
-  resources: [releasetargets, resourcebindings, workflowruns, workflowrevisions, changerequests, incidentnotifications, deliveryarchives]
+  resources: [releasetargets, resourcebindings, workflowruns, workflowrevisions, changerequests, incidentnotifications, notificationdeliveries, deliveryarchives]
   verbs: [get, list, create]
 - apiGroups: [agentcd.io]
-  resources: [releasetargets/status, resourcebindings/status, workflowruns/status, changerequests/status, incidentnotifications/status]
+  resources: [releasetargets/status, resourcebindings/status, workflowruns/status, changerequests/status, incidentnotifications/status, notificationdeliveries/status]
   verbs: [update]
 - apiGroups: [agentcd.io]
-  resources: [changerequests, resourcebindings, workflowruns, workflowrevisions, incidentnotifications, deliveryarchives]
+  resources: [changerequests, resourcebindings, workflowruns, workflowrevisions, incidentnotifications, notificationdeliveries, deliveryarchives]
   verbs: [delete]
 - apiGroups: [agentcd.io]
   resources: [releasepolicies, deliveryapplications]
   verbs: [get, list]
+- apiGroups: [agentcd.io]
+  resources: [notificationpolicies]
+  verbs: [get, list, watch]
 - apiGroups: [""]
   resources: [events]
   verbs: [get, create]
@@ -134,3 +137,17 @@ rules:
 - apiGroups: [batch]
   resources: [jobs, cronjobs]
   verbs: [list]
+---
+# Optional. Bind in the agentcd control-plane namespace only when using
+# dynamic NotificationPolicy Secret resolution (AGENTCD_NOTIFICATION_SECRETS=1).
+# Grants get-only access within namespace agentcd; never grant Secret permissions
+# in workload namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-notification-secrets
+  namespace: agentcd
+rules:
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get]

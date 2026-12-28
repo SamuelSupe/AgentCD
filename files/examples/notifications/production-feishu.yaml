@@ -1,0 +1,62 @@
+# Replace placeholder credentials and target namespaces before applying.
+# Create destination Secrets ONLY in the agentcd control-plane namespace with
+# type: agentcd.io/notification-destination and label
+# agentcd.io/secret-role=notification-destination (or mount them read-only under
+# -notification-secrets-dir). Never grant AgentCD Secret access in workload namespaces.
+apiVersion: agentcd.io/v1alpha1
+kind: NotificationPolicy
+metadata:
+  name: production-feishu
+  namespace: agentcd
+spec:
+  enabled: true
+  targets:
+    namespaces: [shop, edge]
+    matchLabels:
+      tier: production
+    kinds: [managed]
+  eventTypes:
+    - release.started
+    - release.traffic_changed
+    - release.waiting_decision
+    - release.hook_completed
+    - release.circuit_opened
+    - release.rollback_started
+    - release.completed
+    - recovery.failed
+    - operation.completed
+    - application.drift
+  destinations:
+    - name: feishu-oncall
+      type: feishu
+      secretRef: feishu-prod-bot
+      template: release-card
+      titlePrefix: "[PROD]"
+      maxAttempts: 6
+      maxPendingSeconds: 600
+      timeoutSeconds: 5
+    - name: audit-webhook
+      type: webhook
+      secretRef: ops-audit-webhook
+      template: envelope
+      eventTypes:
+        - release.completed
+        - release.circuit_opened
+        - recovery.failed
+      maxAttempts: 6
+      maxPendingSeconds: 600
+      timeoutSeconds: 5
+---
+# Example control-plane Secret for the signed Feishu custom bot destination.
+# Rotate or manage through your secret store instead of committing real values.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: feishu-prod-bot
+  namespace: agentcd
+  labels:
+    agentcd.io/secret-role: notification-destination
+type: agentcd.io/notification-destination
+stringData:
+  url: "https://open.feishu.cn/open-apis/bot/v2/hook/REPLACE_WITH_BOT_TOKEN"
+  signingSecret: "REPLACE_WITH_FEISHU_SIGNING_SECRET"

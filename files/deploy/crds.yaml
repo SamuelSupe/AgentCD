@@ -348,6 +348,19 @@ spec:
                       minItems: 1
                       items:
                         type: string
+                    jobs:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          secretRefs:
+                            type: array
+                            maxItems: 2
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 63
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true
@@ -378,10 +391,28 @@ spec:
         properties:
           spec:
             type: object
-            required: [target, strategy, service, previewService, slots, container, port, minReady, drainSeconds, risk]
+            required: [target, strategy, previewService, slots, container, minReady, drainSeconds, risk]
             x-kubernetes-validations:
             - rule: "has(self.artifactSource) || (has(self.versions) && size(self.versions) > 0)"
               message: provide static versions or an artifact source
+            - rule: "has(self.service) != has(self.services)"
+              message: specify either service or services
+            - rule: "has(self.port) != has(self.ports)"
+              message: specify either port or ports
+            - rule: "!has(self.servicePort) || has(self.port)"
+              message: servicePort is only valid with single port
+            - rule: "!has(self.services) || self.strategy == 'blueGreen'"
+              message: multiple services require blueGreen strategy
+            - rule: "!has(self.ports) || size(self.ports) == 1 || self.strategy == 'blueGreen'"
+              message: multiple ports require blueGreen strategy
+            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : 300)"
+              message: postPromote hook timeoutSeconds must be strictly less than risk.decisionTimeoutSeconds
+            - rule: "!has(self.hooks) || !has(self.hooks.prePromote) || !has(self.hooks.prePromote.runOnBootstrap) || !self.hooks.prePromote.runOnBootstrap"
+              message: prePromote hook cannot run on bootstrap releases
+            - rule: "!has(self.hooks) || !has(self.hooks.postRollback) || !has(self.hooks.postRollback.runOnBootstrap) || !self.hooks.postRollback.runOnBootstrap"
+              message: postRollback hook cannot run on bootstrap releases
+            - rule: "self.strategy != 'canary' || !has(self.hooks) || (10 + 3 * (has(self.percentages) ? size(self.percentages) : 0) + (has(self.hooks.preDeploy) ? 1 : 0) + (has(self.hooks.postDeploy) ? 1 : 0) + (has(self.hooks.prePromote) ? 1 : 0) + (has(self.hooks.postPromote) ? 1 : 0)) <= 32"
+              message: canary stages and lifecycle hooks exceed the 32-step workflow limit
             properties:
               target:
                 type: object
@@ -389,6 +420,13 @@ spec:
                 properties:
                   namespace: {type: string, maxLength: 63}
                   app: {type: string, maxLength: 63}
+              labels:
+                type: object
+                maxProperties: 32
+                additionalProperties:
+                  type: string
+                  maxLength: 63
+                  pattern: '^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$'
               retention:
                 type: object
                 properties:
@@ -427,12 +465,99 @@ spec:
                   mode: {type: string, enum: ["ignore", "notify", "approval", "auto"]}
                   intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
                   graceSeconds: {type: integer, minimum: 5, maximum: 86400}
+              hooks:
+                type: object
+                properties:
+                  preDeploy:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  postDeploy:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  prePromote:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  postPromote:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [review, rollback, pause]}
+                      onInconclusive: {type: string, enum: [review, pause, rollback]}
+                      onTimeout: {type: string, enum: [review, pause, rollback]}
+                      runOnBootstrap: {type: boolean}
+                  postRollback:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [recoveryRequired]}
+                      onInconclusive: {type: string, enum: [recoveryRequired]}
+                      onTimeout: {type: string, enum: [recoveryRequired]}
+                      runOnBootstrap: {type: boolean}
               strategy:
                 type: string
                 enum: [canary, blueGreen]
               port: {type: integer, minimum: 1, maximum: 65535}
               servicePort: {type: integer, minimum: 1, maximum: 65535}
+              ports:
+                type: array
+                minItems: 1
+                maxItems: 8
+                items:
+                  type: object
+                  required: [port, containerPort]
+                  x-kubernetes-validations:
+                  - rule: "!has(self.name) || (!self.name.contains('--') && self.name.matches('[a-z]'))"
+                    message: port name must be a valid IANA_SVC_NAME
+                  - rule: "!has(self.targetPortName) || (!self.targetPortName.contains('--') && self.targetPortName.matches('[a-z]'))"
+                    message: targetPortName must be a valid IANA_SVC_NAME
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 15, pattern: '^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$'}
+                    port: {type: integer, minimum: 1, maximum: 65535}
+                    containerPort: {type: integer, minimum: 1, maximum: 65535}
+                    targetPortName: {type: string, minLength: 1, maxLength: 15, pattern: '^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$'}
               service: {type: string}
+              services:
+                type: array
+                minItems: 1
+                maxItems: 8
+                items:
+                  type: object
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 63}
+                    ports:
+                      type: array
+                      minItems: 1
+                      maxItems: 8
+                      items: {type: string, minLength: 1, maxLength: 15, pattern: '^[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?$'}
+                    localTrafficMode:
+                      type: string
+                      enum: [requireOverlap, preserveNodes, anyNode]
               previewService: {type: string}
               container: {type: string}
               secret: {type: string}
@@ -601,6 +726,218 @@ spec:
                 properties:
                   namespace: {type: string, maxLength: 63}
                   app: {type: string, maxLength: 63}
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: notificationpolicies.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: NotificationPolicy
+    plural: notificationpolicies
+    singular: notificationpolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Enabled
+      type: boolean
+      jsonPath: .spec.enabled
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [targets, destinations]
+            properties:
+              enabled:
+                type: boolean
+                default: true
+              targets:
+                type: object
+                required: [namespaces]
+                x-kubernetes-validations:
+                - rule: "self.namespaces.all(n, n != '*')"
+                  message: wildcard namespace is forbidden; list explicit namespaces
+                - rule: "(has(self.apps) && size(self.apps) > 0) || (has(self.matchLabels) && size(self.matchLabels) > 0)"
+                  message: specify at least one app selector or matchLabels
+                - rule: "!has(self.apps) || !('*' in self.apps) || size(self.apps) == 1"
+                  message: wildcard '*' in apps must be standalone
+                properties:
+                  namespaces:
+                    type: array
+                    minItems: 1
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+                  apps:
+                    type: array
+                    maxItems: 256
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^(\*|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)$'
+                  excludeApps:
+                    type: array
+                    maxItems: 256
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+                  matchLabels:
+                    type: object
+                    maxProperties: 16
+                    additionalProperties:
+                      type: string
+                      maxLength: 63
+                      pattern: '^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$'
+                  kinds:
+                    type: array
+                    maxItems: 2
+                    items:
+                      type: string
+                      enum: [managed, standalone]
+              eventTypes:
+                type: array
+                maxItems: 32
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+              destinations:
+                type: array
+                minItems: 1
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, type, secretRef]
+                  x-kubernetes-validations:
+                  - rule: "!has(self.template) || (self.type == 'webhook' && (self.template == 'envelope' || self.template == 'summary')) || (self.type == 'feishu' && (self.template == 'release-card' || self.template == 'summary'))"
+                    message: template is incompatible with destination provider type
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+                    type:
+                      type: string
+                      enum: [feishu, webhook]
+                    secretRef:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$'
+                    template:
+                      type: string
+                      enum: [release-card, summary, envelope]
+                    eventTypes:
+                      type: array
+                      maxItems: 32
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                    titlePrefix:
+                      type: string
+                      maxLength: 48
+                    maxAttempts:
+                      type: integer
+                      minimum: 1
+                      maximum: 32
+                    maxPendingSeconds:
+                      type: integer
+                      minimum: 5
+                      maximum: 86400
+                    timeoutSeconds:
+                      type: integer
+                      minimum: 1
+                      maximum: 15
+                    disabled:
+                      type: boolean
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: notificationdeliveries.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: NotificationDelivery
+    plural: notificationdeliveries
+    singular: notificationdelivery
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: App
+      type: string
+      jsonPath: .spec.target.app
+    - name: Policy
+      type: string
+      jsonPath: .spec.policy
+    - name: Destination
+      type: string
+      jsonPath: .spec.destination
+    - name: Provider
+      type: string
+      jsonPath: .status.provider
+    - name: Pending
+      type: integer
+      jsonPath: .status.standard.pending
+    - name: Dead
+      type: integer
+      jsonPath: .status.standard.deadCount
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        properties:
+          spec:
+            type: object
+            required: [target, policy, destination]
+            x-kubernetes-validations:
+            - rule: self == oldSelf
+              message: AgentCD resource specifications are immutable
+            properties:
+              target:
+                type: object
+                required: [namespace, app]
+                properties:
+                  namespace: {type: string, minLength: 1, maxLength: 63}
+                  app: {type: string, minLength: 1, maxLength: 63}
+              policy:
+                type: string
+                minLength: 1
+                maxLength: 63
+              destination:
+                type: string
+                minLength: 1
+                maxLength: 63
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true

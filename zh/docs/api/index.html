@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent 接入契约 · AgentCD 文档</title>
-  <meta name="description" content="agentctl schema 输出默认的 15 个工具，agentctl schema --all 另含 22 个角色扩展。agentctl schema run_decide 可单独查询输入约束和输出结构。agentctl openapi 列出 36 个 HTTP 操作。reques">
+  <meta name="description" content="agentctl schema 输出默认的 15 个工具，agentctl schema --all 另含 25 个角色扩展（共 40 个工具）。agentctl schema run_decide 可单独查询输入约束和输出结构。agentctl openapi 列出 39 个 HTTP">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../../docs/api/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,7 +222,7 @@ EN</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p><code>agentctl schema</code> 输出默认的 15 个工具，<code>agentctl schema --all</code> 另含 22 个角色扩展。<code>agentctl schema run_decide</code> 可单独查询输入约束和输出结构。<code>agentctl openapi</code> 列出 36 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
+  </nav><p><code>agentctl schema</code> 输出默认的 15 个工具，<code>agentctl schema --all</code> 另含 25 个角色扩展（共 40 个工具）。<code>agentctl schema run_decide</code> 可单独查询输入约束和输出结构。<code>agentctl openapi</code> 列出 39 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
 <h2 id="接口速查" data-alternate="operation-lookup">接口速查<a class="anchor" aria-label="本节链接" href="#接口速查">#</a></h2>
 <p>表中列出无条件必填项。互斥的参数组合、条件必填字段、枚举、长度和分页上限见对应工具的 JSON Schema。CLI 用 <code>namespace/app</code> 表示应用，复杂输入可传 <code>-f</code>。HTTP 将路径参数放在 URL 中，其余查询字段放在查询字符串中，变更字段放在 JSON 正文中。</p>
 <div class="reference">
@@ -247,7 +247,7 @@ EN</a>
         <option value="">全部方法</option>
         <option value="GET">GET</option><option value="LOCAL">本地</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">37 项</output>
+      <output aria-live="polite">40 项</output>
     </div>
     <table aria-label="MCP 工具、HTTP 接口和 CLI 命令对照">
       <thead><tr><th>MCP 工具</th><th>HTTP 接口</th><th>CLI 命令</th></tr></thead>
@@ -381,6 +381,21 @@ EN</a>
       <th scope="row"><a href="#webhook_control">webhook_control</a> <small>operations</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/webhooks<wbr>/control</code></td>
       <td><code>agentctl webhook control</code><small>必填 · target, mode, reason</small></td>
+    </tr>
+    <tr id="notification_preview" data-method="GET">
+      <th scope="row"><a href="#notification_preview">notification_preview</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/targets<wbr>/{namespace}<wbr>/{app}<wbr>/notifications<wbr>/preview</code></td>
+      <td><code>agentctl notification preview</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="notification_status" data-method="GET">
+      <th scope="row"><a href="#notification_status">notification_status</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/targets<wbr>/{namespace}<wbr>/{app}<wbr>/notifications</code></td>
+      <td><code>agentctl notification status</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="notification_control" data-method="POST">
+      <th scope="row"><a href="#notification_control">notification_control</a> <small>operations</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/notifications<wbr>/control</code></td>
+      <td><code>agentctl notification control</code><small>必填 · target, policy, destination, mode, reason</small></td>
     </tr>
     <tr id="event_subscribe" data-method="POST">
       <th scope="row"><a href="#event_subscribe">event_subscribe</a> <small>operations</small></th>
@@ -517,9 +532,9 @@ EN</a>
 <ul>
 <li><code>onboarding</code>、<code>management</code>、<code>artifacts</code>、<code>governance</code> 分别用于接管已有应用、管理生命周期、登记制品和修复漂移。</li>
 <li><code>approval</code> 负责变更审批与独立门禁评审，<code>collaboration</code> 用于认领、转交和续租。参见<a href="../../../zh/docs/autonomy/">协作与审批</a>。</li>
-<li><code>operations</code> 负责订阅、投递、归档、容量与回退检查。<code>diagnostics</code> 可读取现场、运行增量、计划版本及请求记录。</li>
+<li><code>operations</code> 负责订阅、<code>NotificationPolicy</code> 路由预览/状态诊断与单目标投递恢复（<code>notification_preview</code>、<code>notification_status</code>、<code>notification_control</code>）、旧版 Webhook 投递、归档、容量与回退检查。<code>diagnostics</code> 可读取现场、运行增量、计划版本及请求记录。</li>
 </ul>
-<p>管理员通过 Kubernetes RBAC、ReleasePolicy、DeliveryApplication 和服务端命令配置平台。CLI 可调用全部管理子命令，实际权限仍由服务端判断。</p>
+<p>管理员通过 Kubernetes RBAC、<code>ReleasePolicy</code>、<code>DeliveryApplication</code>、<code>NotificationPolicy</code> 和服务端命令配置平台。CLI 可调用全部管理子命令，实际权限仍由服务端判断。</p>
 <h2 id="连接身份和请求记录" data-alternate="connection-identity-and-request-records">连接、身份和请求记录<a class="anchor" aria-label="本节链接" href="#连接身份和请求记录">#</a></h2>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -916,7 +931,7 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
 <tr>
 <td>409</td>
 <td><code>DELIVERY_CHANGED</code>、<code>ROUTE_CHANGED</code>、<code>REDRIVE_BUSY</code>、<code>MIGRATION_BUSY</code></td>
-<td>重读 <code>webhook_status</code>，核实路由和上次处置结果</td>
+<td>重读 <code>notification_status</code>（或 <code>webhook_status</code>），核实路由指纹和上次处置结果</td>
 </tr>
 <tr>
 <td>409</td>
@@ -1044,7 +1059,7 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
 <td>退避后按原 ID 查询。不要把超时视为发布失败</td>
 </tr>
 </tbody>
-</table></div><p>步骤错误还包括 <code>RESOURCE_DRIFT</code>、<code>UID_CHANGED</code>、<code>OWNERSHIP_CONFLICT</code>、<code>JOB_FAILED</code>、<code>TIMEOUT</code>、<code>RESULT_UNKNOWN</code>、<code>EVIDENCE_REQUIRED</code> 等。优先按 <a href="../../../zh/docs/workflows/">执行与控制权</a> 核对现场。</p>
+</table></div><p>步骤错误还包括 <code>RESOURCE_DRIFT</code>、<code>UID_CHANGED</code>、<code>OWNERSHIP_CONFLICT</code>、<code>LOCAL_NODE_COVERAGE</code>、<code>JOB_FAILED</code>、<code>HOOK_FAILED</code>、<code>HOOK_INCONCLUSIVE</code>、<code>HOOK_TIMEOUT</code>、<code>INVALID_HOOK_OUTPUT</code>、<code>STALE_HOOK_RESULT</code>、<code>TIMEOUT</code>、<code>RESULT_UNKNOWN</code>、<code>EVIDENCE_REQUIRED</code> 等；计划阶段还可能提示 <code>HOOK_TEMPLATE_INELIGIBLE</code>、<code>LOCAL_TRAFFIC_POLICY</code> 或 <code>NO_NOTIFICATION_COVERAGE</code>。优先按 <a href="../../../zh/docs/workflows/">执行与控制权</a> 核对现场。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/autonomy/">
     <small><svg aria-hidden="true"
@@ -1086,12 +1101,12 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

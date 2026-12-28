@@ -235,6 +235,7 @@ EN</a>
                                    └── 已登记 Job          └── HTTPS 投递
 </code></pre>
   </div><h2 id="从请求追踪到执行" data-alternate="follow-a-request-through-the-code">从请求追踪到执行<a class="anchor" aria-label="本节链接" href="#从请求追踪到执行">#</a></h2>
+<p>AgentCD 1.1.0 将全部生产控制面、CLI、MCP 服务与内置技能整合为 <strong>17 个生产 Go 文件</strong>，并引入编译态策略与通知路由缓存、单趟计划校验及 100 倍级热路径优化。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>要检查的行为</th>
@@ -244,48 +245,48 @@ EN</a>
 </thead>
 <tbody>
 <tr>
-<td>CLI、MCP 和 HTTP 参数</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/contract/operations.go">操作定义</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/cmd/agentctl/arguments.go">CLI 合并参数</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/transport/query.go">HTTP 查询</a></td>
-<td>查询参数与 OpenAPI 共用字段定义。路径参数不重复接受为查询条件。</td>
+<td>协议类型与契约</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/api/v1alpha1/types.go">types.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/contract/contract.go">contract.go</a></td>
+<td>MCP Schema、CLI 参数、HTTP 查询与 OpenAPI 共用唯一字段定义。路径参数不重复接受为查询条件。</td>
 </tr>
 <tr>
-<td>提交与重放</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/requests.go">请求</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/admission.go">准入</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/apply.go">应用命令</a></td>
-<td>提交与执行分别获取权限快照。重启时先处理已持久化的回执，避免重复执行。</td>
+<td>CLI、客户端、MCP 与技能</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentctl/main.go">agentctl/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/client/client.go">client.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/skills/skills.go">skills.go</a></td>
+<td>发送变更前先原子落盘请求 ID。内置技能同时供 CLI 与 MCP 离线读取。</td>
 </tr>
 <tr>
-<td>控制权与门禁</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/control.go">控制命令</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/gate_review.go">门禁</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/handoff.go">交接</a></td>
-<td>交还前和在途操作结束后都要核对恢复位置及剩余权限。</td>
+<td>服务入口、HTTP 与选主</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/cmd/agentcd/main.go">agentcd/main.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/transport/transport.go">transport.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/leadership/lease.go">lease.go</a></td>
+<td>TokenReview 使用独立限流客户端（不消耗 Lease 护栏配额）。备用副本用相同叶证书单跳转发。</td>
 </tr>
 <tr>
-<td>调度与回退</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/reconcile.go">调度循环</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/work_item.go">执行任务</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/workflow/restore.go">回退顺序</a></td>
-<td>先保存执行记录再分派操作。恢复时沿用已记录的修订和回退进度。</td>
+<td>策略、计划与回退顺序</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/policy/policy.go">policy.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/workflow/workflow.go">workflow.go</a></td>
+<td>提交与执行分别核权。多端口/多 Service 蓝绿与生命周期钩子静态校验，回退严格按依赖逆序执行。</td>
 </tr>
 <tr>
-<td>资源核验与修复</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/managed_fields.go">托管字段</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/patrol.go">巡检</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/repair.go">修复</a></td>
-<td>发布校验和巡检共用字段比对逻辑。执行修复前重新读取资源，核对差异和对象身份。</td>
+<td>控制器、门禁、调度与查询</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/controller/controller.go">controller.go</a></td>
+<td>先保存执行记录再派发；<code>postPromote</code> 锚定切流截止时间，<code>postRollback</code> 防循环；仅对可读条目分页并复核每个动作。</td>
 </tr>
 <tr>
-<td>Job 执行</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/executor/job.go">创建、观察与终止</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/effects.go">外部操作回执</a></td>
-<td>创建结果不明时观察同一个 Job。终止请求得到确认后，仍需核对 Job 与 Pod 的终态。</td>
+<td>资源核验、接管与 Job/钩子</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/executor/kubernetes.go">kubernetes.go</a></td>
+<td>已有 ClusterIP/LoadBalancer 仅原地补丁选择器、保留 Sidecar、校验 <code>externalTrafficPolicy: Local</code> 覆盖，并从 <code>/dev/termination-log</code> 做 fail-closed 钩子证据解析。</td>
 </tr>
 <tr>
-<td>事件投递</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/event_delivery.go">双通道投递</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/dead_letters.go">死信与重放</a></td>
-<td>网络请求结束后重读游标与路由，分别处理实时投递和重放回执。</td>
+<td>通知路由、飞书与 SSRF 防护</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/notification/notification.go">notification.go</a></td>
+<td><code>NotificationPolicy</code> 按 <code>exact</code> &gt; <code>label</code> &gt; <code>wildcard</code> 三级匹配，仅从控制面解析 Secret，建连前校验全部解析 IP 防 SSRF，识别飞书 HTTP 200 非零业务码。</td>
 </tr>
 <tr>
-<td>查询与续办</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/pagination.go">分页</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/options.go">可选操作</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/internal/controller/actions.go">调用参数</a></td>
-<td>只对调用者可读的条目分页。操作提示不替代提交时的授权。</td>
+<td>存储、仓库、遥测与备份恢复</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/store/store.go">store.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/registry/registry.go">registry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/telemetry/telemetry.go">telemetry.go</a>、<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/internal/recovery/recovery.go">recovery.go</a></td>
+<td>CRD 条件写、摘要校验的 OCI 轮询、非阻塞 OTLP 导出，以及向下兼容 <code>management-v2</code> 的 <code>management-v3</code> 冷备份恢复。</td>
 </tr>
 </tbody>
-</table></div><p><a href="../../../zh/docs/verification/">验证记录</a>列出这些模块在发布、回退和故障切换中的验收结果。</p>
-<h2 id="九类自定义资源" data-alternate="nine-custom-resources">九类自定义资源<a class="anchor" aria-label="本节链接" href="#九类自定义资源">#</a></h2>
+</table></div><p><a href="../../../zh/docs/verification/">验证记录</a>列出这些模块在发布、回退、安全与不变量属性测试及故障切换中的验收结果。</p>
+<h2 id="十一类自定义资源" data-alternate="eleven-custom-resources">十一类自定义资源<a class="anchor" aria-label="本节链接" href="#十一类自定义资源">#</a></h2>
 <p>资源组为 <code>agentcd.io/v1alpha1</code>。它们都在管理命名空间内，<code>spec.target.namespace</code> 或目标定义中的 <code>namespace</code> 才是实际部署位置。除管理员编辑的策略和应用声明外，服务创建后不改写资源规格。状态变更使用 Kubernetes <code>status</code> 子资源。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -297,7 +298,7 @@ EN</a>
 <tbody>
 <tr>
 <td><code>DeliveryApplication</code></td>
-<td>管理员登记的目标、服务、部署槽、静态版本、制品来源模板、回退检查、巡检、审批和风控</td>
+<td>管理员登记的目标、<code>labels</code>、单/多端口与 <code>services</code>（<code>localTrafficMode</code>）、生命周期 <code>hooks</code>、部署槽、静态版本、制品来源模板、回退检查、巡检、审批和风控</td>
 <td>名称固定为 <code>namespace.app</code>。AgentCD 只读，外部 Agent 无权修改声明</td>
 </tr>
 <tr>
@@ -312,7 +313,7 @@ EN</a>
 </tr>
 <tr>
 <td><code>WorkflowRun</code></td>
-<td>运行快照、实际步骤、独立操作、变更前后值、交接和回退游标</td>
+<td>运行快照、实际步骤、生命周期钩子证据、独立操作、变更前后值、交接和回退游标</td>
 <td>当前任务以目标中的快照为准。切换任务前先同步历史任务</td>
 </tr>
 <tr>
@@ -328,7 +329,7 @@ EN</a>
 <tr>
 <td><code>IncidentNotification</code></td>
 <td>Kubernetes Warning 的通知、回执、错误和下次重试时间</td>
-<td>与原任务同名。失败独立重试，HTTPS 投递由应用事件日志管理</td>
+<td>与原任务同名。失败独立重试，HTTPS 与飞书投递由应用事件日志及 <code>NotificationDelivery</code> 管理</td>
 </tr>
 <tr>
 <td><code>DeliveryArchive</code></td>
@@ -337,12 +338,22 @@ EN</a>
 </tr>
 <tr>
 <td><code>ReleasePolicy</code></td>
-<td>管理员允许的主体、目标、动作和具体参数范围</td>
+<td>管理员允许的主体、目标、动作、具体参数范围及 Job 模板（含至多 2 个 <code>secretRefs</code>）</td>
 <td>服务只能读取，单个动作需有一条完整匹配的授权规则</td>
+</tr>
+<tr>
+<td><code>NotificationPolicy</code></td>
+<td>显式命名空间、<code>apps</code>/<code>excludeApps</code>、<code>matchLabels</code>、<code>kinds</code>、<code>eventTypes</code> 以及 1 至 8 个飞书或 HTTPS Webhook 目的地</td>
+<td>管理员在 <code>agentcd</code> 命名空间声明；凭据隔离在控制面 Secret 或 <code>-notification-secrets-dir</code> 中</td>
+</tr>
+<tr>
+<td><code>NotificationDelivery</code></td>
+<td>每个 <code>(target, policy, destination)</code> 独立的普通/事故双通道游标、路由指纹、重试、死信、重放与迁移进度</td>
+<td>目的地状态彼此隔离，单个通道受阻不影响其他目的地；规格不可变</td>
 </tr>
 </tbody>
 </table></div><h2 id="应用事件归档与巡检" data-alternate="events-retention-and-patrol">应用事件、归档与巡检<a class="anchor" aria-label="本节链接" href="#应用事件归档与巡检">#</a></h2>
-<p>应用的 <code>ReleaseTarget</code> 同时提交状态变化和事件序号。每满 64 条先写不可变页，再更新目标对页的引用。切主后从已提交的序号和投递回执继续处理。确认订阅和登记制品各自生成独立审计任务，保持发布头、门禁和代次不变。Webhooks 在调度锁外发送，投递后重读目标再确认进度。</p>
+<p>应用的 <code>ReleaseTarget</code> 同时提交状态变化和事件序号。每满 64 条先写不可变页，再更新目标对页的引用。切主后从已提交的序号和投递回执继续处理。确认订阅、登记制品和通知通道处置各自生成独立审计任务，保持发布头、门禁和代次不变。声明式 <code>NotificationPolicy</code> 支持单目标最多 8 个目的地独立扇出（各具 <code>NotificationDelivery</code> 普通/事故双通道状态），拨号前校验全部 DNS 解析 IP 防御 SSRF，并把飞书 HTTP 200 非零 <code>code</code>/<code>StatusCode</code> 识别为失败重试。旧版 <code>agentcd-event-webhook</code> 继续并行兼容。Webhooks 与飞书请求均在调度锁外发送，投递后重读状态再确认进度。</p>
 <p>回收按分页收集引用，删除前核实目标版本、声明、领导权、UID 和资源版本。启动时和定时任务都能继续处理已写摘要、原记录已删或依赖尚未清理的情况。历史摘要与事件页有各自的保留窗口。已归档制品的身份长期保存，避免重用旧版本名解释新内容。</p>
 <p>巡检在准入锁外读取现场，目标变化时丢弃样本。修复先记录独立任务和授权的差异，每次修改前重验权限、领导权和稳定版本。只更新拥有的受管字段，先核实工作负载，再检查 Service 和路由，最后验证稳定版本。详见<a href="../../../zh/docs/maintenance/">运行策略</a>。</p>
 <p>全局收件箱按身份和目标读取已有事件流，各应用分别提交确认进度。慢消费者过期后需用包含缺口边界和当前交付事实的摘要确认。死信按应用分页，隔离、推进投递游标与发布页引用在同一次目标更新生效。重放只替换命中的死信页，沿用原事件 ID。失败留存，切主后重新读取进度。原路由变更必须显式批准迁移。连接、路由和回执边界见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">投递处置</a>。</p>
@@ -351,12 +362,12 @@ EN</a>
 <p>制品可用性检查在准入锁外完成。检查稳定版本的转正来源、实际可回退快照、版本化配置以及固定摘要的仓库清单和层，提交时核对应用状态与检查时效。定期检查只发布仍匹配当前稳定代次的结果。详见<a href="../../../zh/docs/autonomy/">Agent 协作</a>。</p>
 <h2 id="制品接管和遥测" data-alternate="artifact-intake-adoption-and-telemetry">制品、接管和遥测<a class="anchor" aria-label="本节链接" href="#制品接管和遥测">#</a></h2>
 <p>OCI 查询在准入锁外执行。只有当前主副本会扫描管理员绑定的来源。合并时重新读取声明并核对来源摘要，条件写入目标的 <code>catalog</code>。注册版本展开后单独校验制品指纹。CI 写入复用请求回执，在目标的同一次状态提交中附带独立审计任务，再投影至 <code>WorkflowRun</code> 和 <code>ChangeRequest</code>。当前发布、门禁和控制代次保持不变。</p>
-<p>已有应用接管先检查两个槽、资源所有权、就绪副本、Service 选择器、EndpointSlice 和可选的配置及路由。确认时重新计算预览摘要。控制器先在目标状态记录待占用资源，再保留名称，最后通过一次条件写入把意图替换为稳定基线及待投影回执。恢复时仅清理未提交意图下无 UID 的临时占用，已经提交的基线用原 UID 补齐绑定。原 Pod 模板不写入管理记录。首次创建新槽时从指纹匹配的现场重新读取模板。</p>
+<p>已有应用接管先检查两个槽、资源所有权、就绪副本、已有 ClusterIP 或 <code>LoadBalancer</code> Service 选择器与多端口声明、EndpointSlice（含 <code>externalTrafficPolicy: Local</code> 节点覆盖）和可选的配置及路由。确认时重新计算预览摘要。控制器先在目标状态记录待占用资源，再保留名称，最后通过一次条件写入把意图替换为稳定基线及待投影回执。恢复时仅清理未提交意图下无 UID 的临时占用，已经提交的基线用原 UID 补齐绑定。原 Pod 模板（含 Sidecar 容器）不写入管理记录，首次创建新槽时从指纹匹配的现场重新读取模板；切换已有 Service 时仅原地更新选择器，不改写 <code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code> 或云厂商注解。</p>
 <p>平台 OTLP 管道独立于发布证据、持久化审计和事故通知。每个实例独立缓冲、定时导出。控制面请求与异步操作通过 W3C 父上下文关联。只有已提交的状态变更进入生命周期统计。导出失败不参与发布准入和回退决策。</p>
 <h2 id="版本转正" data-alternate="promotion">版本转正<a class="anchor" aria-label="本节链接" href="#版本转正">#</a></h2>
 <p>更新 Deployment 遇到明确的版本冲突时，执行器重新读取现场。只有资源版本已推进，且 UID、代次、定义和操作标记一致、对象未在删除时，才会重新执行流量和可用性检查并条件写入。单次派发最多尝试三次。写入结果不明时只核对现场，不重复提交。</p>
 <p>应用状态和当前任务在同一个 <code>ReleaseTarget.status</code> 内。<code>release_submit</code> 重算只读预览、检查权重、变更范围、恢复授权和版本代次，再用条件写提交新任务和历史链头。授权只允许查看当前主体匹配的声明和规则。后续写入再次确认声明摘要和调用方的权限。</p>
-<p>发布固定旧版、候选版本、策略和资源基线。HTTPRoute 被接受、Service 后端就绪或流量权重配置完成都只表示 Kubernetes 状态。每个流量阶段和首次发布分别等待外部 Agent 的授权。控制器不查询外部观测，也不获取应用日志或诊断事件。</p>
+<p>发布固定旧版、候选版本、策略、生命周期钩子（<code>preDeploy</code>、<code>postDeploy</code>、<code>prePromote</code>、<code>postPromote</code>、<code>postRollback</code>）和资源基线。钩子以管理员批准的非直连检查 Job 运行，从 <code>/dev/termination-log</code> 做 fail-closed 证据解析（<code>Passed</code>、<code>Failed</code>、<code>Inconclusive</code>、<code>Timeout</code>，退出码 <code>75</code> 表示 <code>Inconclusive</code>）；<code>postPromote</code> 与 <code>review100</code> 共享锚定的切流截止时间，<code>postRollback</code> 仅在回退后执行一次且不触发递归循环。HTTPRoute 被接受、Service 后端就绪（含 <code>externalTrafficPolicy: Local</code> 覆盖校验）或流量权重配置完成都只表示 Kubernetes 状态。每个流量阶段和首次发布分别等待外部 Agent 的授权。控制器不查询外部观测，也不获取应用日志或诊断事件。</p>
 <p>外部 Agent 通过 <code>run_context</code> 获取现场标识、就绪时间和决策期限。在自己的观测平台评估业务后，回传门禁位置、原因和外部引用。运行保存实际操作者、原始声明和引用。引用不会被取回。控制器重新校验权限、审批、资源归属、代次和路由，提交前再次检查期限。</p>
 <p>决策期限持久化在等待步骤和 <code>release.protection</code>。改换持有者、暂停、重启均沿用原时刻。受控停留或决策超期，以及不可重试的执行失败，会记录 <code>release.incident</code> 并停止前进。等待在途写入有明确结果后按策略暂停或回退。自动回退重新核实权限。控制器离线时无法操作集群，恢复后按保存的绝对期限处置。</p>
 <p>完成全部步骤和 100% 门禁后，控制器核验正式入口、绑定与 Kubernetes 稳定现场，将 <code>Promoted</code>、稳定版指针、历史结论和应用代次写入同一次目标状态提交。回退也要通过最终核验才能记录 <code>Restored</code>。结果区分 <code>resourceVerification</code>、<code>businessVerdict</code> 和 <code>recovery</code>。历史结论不会随之后的版本变化。完成后的业务监控与回退决策由外部承担。</p>
@@ -518,16 +529,16 @@ Managed ←──复核通过── Draining ←──明确交还────�
 </small>
     <strong>应用事件与巡检</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#从请求追踪到执行">从请求追踪到执行</a><a class="h2" href="#九类自定义资源">九类自定义资源</a><a class="h2" href="#应用事件归档与巡检">应用事件、归档与巡检</a><a class="h2" href="#交付授权和回退可用性">交付授权和回退可用性</a><a class="h2" href="#制品接管和遥测">制品、接管和遥测</a><a class="h2" href="#版本转正">版本转正</a><a class="h2" href="#协调器主备切换">协调器主备切换</a><a class="h2" href="#提交和重启">提交和重启</a><a class="h2" href="#交付检查点">交付检查点</a><a class="h2" href="#调度与读取一致性">调度与读取一致性</a><a class="h2" href="#控制权与任务进度">控制权与任务进度</a><a class="h2" href="#原生变更与恢复证据">原生变更与恢复证据</a><a class="h2" href="#预览证据与续办">预览、证据与续办</a><a class="h2" href="#执行器边界">执行器边界</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#从请求追踪到执行">从请求追踪到执行</a><a class="h2" href="#十一类自定义资源">十一类自定义资源</a><a class="h2" href="#应用事件归档与巡检">应用事件、归档与巡检</a><a class="h2" href="#交付授权和回退可用性">交付授权和回退可用性</a><a class="h2" href="#制品接管和遥测">制品、接管和遥测</a><a class="h2" href="#版本转正">版本转正</a><a class="h2" href="#协调器主备切换">协调器主备切换</a><a class="h2" href="#提交和重启">提交和重启</a><a class="h2" href="#交付检查点">交付检查点</a><a class="h2" href="#调度与读取一致性">调度与读取一致性</a><a class="h2" href="#控制权与任务进度">控制权与任务进度</a><a class="h2" href="#原生变更与恢复证据">原生变更与恢复证据</a><a class="h2" href="#预览证据与续办">预览、证据与续办</a><a class="h2" href="#执行器边界">执行器边界</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

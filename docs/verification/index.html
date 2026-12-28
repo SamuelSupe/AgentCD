@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.0.0 verification · AgentCD Docs</title>
-  <meta name="description" content="Run on December 28, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, and Python 3.13.7. Tests used">
+  <title>AgentCD 1.1.0 verification · AgentCD Docs</title>
+  <meta name="description" content="Verified on December 28–29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20+ and Pytho">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,8 +182,8 @@
   <path d="m9 18 6-6-6-6" />
 </svg>
  Release</div>
-        <article><h1>AgentCD 1.0.0 verification</h1>
-<p>Run on December 28, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, and Python 3.13.7. Tests used fresh clusters and locally built images.</p>
+        <article><h1>AgentCD 1.1.0 verification</h1>
+<p>Verified on December 28–29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20+ and Python 3.13.7. The Go unit, race, property-based, contract, site and multi-architecture package checks ran against the v1.1.0 release tree; the multi-cluster Kind end-to-end suite baseline ran on the v1.0.0 core engine and remains reproducible with the commands below.</p>
 <h2 id="coverage" data-alternate="验收范围">Coverage<a class="anchor" aria-label="Section link" href="#coverage">#</a></h2>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -194,42 +194,67 @@
 </thead>
 <tbody>
 <tr>
-<td>Go and contracts</td>
+<td>Go, race and contracts (v1.1.0)</td>
 <td>Passed</td>
-<td>Formatting, module integrity, vet, unit and race tests, shuffled integration tests. 15 default tools, 37 total tools and 36 HTTP operations.</td>
+<td>Formatting, module integrity, vet, unit and <code>-race</code> tests across the consolidated 17-file control plane, plus static website link/search/contract verification (<code>make site-check</code>). 15 default tools, 40 total tools and 39 HTTP operations.</td>
 </tr>
 <tr>
-<td>Main journey</td>
+<td>Security, stability and formal invariants (v1.1.0)</td>
+<td>Passed</td>
+<td>20 security, stability and invariant fixes verified by deterministic property-based suites covering <code>SEC-01..06</code>, <code>STAB-01..06</code> and formal invariants <code>CE-4..CE-11</code> (including isolated TokenReview client budgets, single-pass planning/validation and 100x+ hot-path optimizations).</td>
+</tr>
+<tr>
+<td>Multi-port &amp; LoadBalancer blue-green adoption (Issue #1)</td>
+<td>Passed</td>
+<td>Unit, controller and property tests covering multi-port <code>ports</code> &amp; multi-Service <code>services</code>, selector-only in-place patching on existing <code>ClusterIP</code>/<code>LoadBalancer</code> Services, sidecar preservation, <code>externalTrafficPolicy: Local</code> (<code>requireOverlap</code>/<code>preserveNodes</code>/<code>anyNode</code>) and multi-Service rollback compensation.</td>
+</tr>
+<tr>
+<td>Release lifecycle hooks (Issue #2)</td>
+<td>Passed</td>
+<td>Unit, policy, executor property and controller suites covering <code>preDeploy</code>, <code>postDeploy</code>, <code>prePromote</code>, <code>postPromote</code> and <code>postRollback</code>, <code>JobTemplate.secretRefs</code>, fail-closed <code>/dev/termination-log</code> parsing (<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>, exit <code>75</code>), anchored <code>cutoverDL</code> and zero-loop <code>postRollback</code>.</td>
+</tr>
+<tr>
+<td>NotificationPolicy &amp; signed Feishu delivery (Issue #3)</td>
+<td>Passed</td>
+<td>Unit, property, transport and recovery tests covering 3-tier <code>exact</code>/<code>label</code>/<code>wildcard</code> routing, <code>DeliveryApplication.spec.labels</code>, signed Feishu custom bots (including HTTP 200 nonzero <code>code</code>/<code>StatusCode</code> failure detection), control-plane-only Secret isolation &amp; <code>-notification-secrets-dir</code>, SSRF IP validation, 8-destination fan-out, <code>notification_preview</code>/<code>notification_status</code>/<code>notification_control</code> and <code>management-v3</code> backup/restore (backward-compatible with <code>management-v2</code>).</td>
+</tr>
+<tr>
+<td>Multi-arch packaging (v1.1.0)</td>
+<td>Passed</td>
+<td><code>make package-all</code> built and checksum-verified <code>linux/arm64</code> and <code>linux/amd64</code> bundles and images, source, skills, bilingual website, OpenAPI and tool schemas.</td>
+</tr>
+<tr>
+<td>Main journey (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Two isolated clusters. Canary and blue-green both followed v1 → v2 → v3 → restore v2 → v4, verifying stable state, configuration and entry points. After external checks, v5 degradation and v6 HTTP errors both led to restoration of v4.</td>
 </tr>
 <tr>
-<td>Platform</td>
+<td>Platform (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Real OCI registry, CI registration, live adoption and original selector restoration. OTLP/HTTP and OTLP/gRPC over TLS, including Collector outage and recovery.</td>
 </tr>
 <tr>
-<td>Lifecycle</td>
+<td>Lifecycle (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Simulated yearly rotation. A test policy retained 12 of 285 matching tags and archived 273. Exact digest reactivation, configuration protection, ordered events, approved and automatic drift repair.</td>
 </tr>
 <tr>
-<td>Coordination</td>
+<td>Coordination (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Two independent reviewers, stale votes rejected after transfer, rollback on an uncached worker, dead-letter replay and migration.</td>
 </tr>
 <tr>
-<td>External effects</td>
+<td>External effects (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Reconnected to a migration and verified the receipt with one dispatch. Application rollback preserved the database change.</td>
 </tr>
 <tr>
-<td>Worker failure</td>
+<td>Worker failure (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Froze the leader's worker. The other worker completed the original run. Election took about 12.8 seconds. Ten consecutive reads succeeded by about 49.3 seconds.</td>
 </tr>
 <tr>
-<td>Operations and scale</td>
+<td>Operations and scale (Kind E2E baseline)</td>
 <td>Passed</td>
 <td>Process loss, notification recovery, cold management backup and etcd recovery. Across four waves, 512 distinct gate runs drained with no pending commands, pending gates or undelivered notifications.</td>
 </tr>
@@ -290,6 +315,8 @@ Wrap</button>
     </div>
     <pre tabindex="0"><code>go mod tidy <span class="hljs-attr">-diff</span>
 make verify
+make site-check
+make package-all
 go vet <span class="hljs-attr">-tags</span>=integration ./...
 go <span class="hljs-built_in">test</span> <span class="hljs-attr">-count</span>=1 <span class="hljs-attr">-shuffle</span>=on <span class="hljs-attr">-tags</span>=integration <span class="hljs-attr">-race</span> <span class="hljs-attr">-skip</span> <span class="hljs-string">&#x27;^TestKind&#x27;</span> ./...
 AGENTCD_PROMETHEUS_BIN=/path/to/prometheus make e2e
@@ -329,12 +356,12 @@ AGENTCD_ETCDUTL_BIN=/path/to/etcdutl make e2e-ops
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

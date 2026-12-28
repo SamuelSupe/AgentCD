@@ -383,7 +383,8 @@ EN</a>
 <span class="hljs-punctuation">}</span>
 </code></pre>
   </div><ul>
-<li>模板用途为 <code>check</code> 或 <code>migration</code>。镜像固定到 SHA-256 摘要，脚本、解释器、服务账户和结果核实规则由管理员指定。请求不能替换其中任何一项。</li>
+<li>模板用途为 <code>check</code> 或 <code>migration</code>。镜像固定到 SHA-256 摘要，脚本、解释器、服务账户、可选 <code>secretRefs</code>（通过 <code>envFrom</code> 挂载至多 2 个业务命名空间 Secret）和结果核实规则由管理员指定。请求不能替换其中任何一项。</li>
+<li><a href="../../../zh/docs/applications/#发布生命周期钩子">发布生命周期钩子</a>（<code>preDeploy</code>、<code>postDeploy</code>、<code>prePromote</code>、<code>postPromote</code>、<code>postRollback</code>）复用上述模板，但要求更严格：必须是非直连 <code>check</code> 模板且 <code>effect.type=none</code>、<code>verification=jobExit</code>、<code>requireEvidence=false</code>。钩子向 <code>/dev/termination-log</code> 写入结构化 JSON，采用 fail-closed 判定（<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>，退出码 <code>75</code> 表示 <code>Inconclusive</code>）。</li>
 <li>应用暂停或归档后，模板 Job 请求返回 <code>APP_INACTIVE</code>。受理时固定模板摘要，调度前复核当前授权及摘要。变更后的模板不会替换已受理的任务。已发出的任务按原 Job 身份、终态和 Pod 停止情况核实。</li>
 <li>常规 Job 不挂载服务账户令牌。需要直接访问集群时，管理员须配置 <code>direct: true</code>、精确的 <code>boundTarget</code> 和最小 RBAC。示例<a href="../../../files/examples/shop/direct-access.yaml">独立账户</a>只允许读取指定 Deployment。令牌权限由 Kubernetes RBAC 决定。</li>
 <li>迁移、直接访问和配置了 <code>requireEvidence</code> 的任务需要额外结果证据。用操作 ID 核实业务系统中的效果，保留可审计的外部引用。不可仅凭退出码重跑迁移。</li>
@@ -627,7 +628,7 @@ EN</a>
     </div>
     <pre tabindex="0"><code>agentctl release rollback shop/catalog <span class="hljs-attr">--source-run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$stable_run</span>&quot;</span>
 </code></pre>
-  </div><p>回退按每项受管字段的执行前快照恢复，处理顺序为配置依赖、工作负载、就绪核对、HTTPRoute、Service 和 Ingress。同一 UID 上连续修改的 HTTPRoute 合并回退到初始规则。带排空要求的路由恢复后先确认入口和静默期，再继续清理。旧配置引用会恢复，新建的不可变 ConfigMap 保留。回退本次新建的 HTTPRoute、Ingress、Service 和 Deployment 需额外授权 <code>rollbackCreated</code>，按该顺序移除，并检查原 UID、定义摘要和删除前的资源版本。任何无法核实的变更都会保留证据。首次创建对象后被别人改动时不会直接删除。</p>
+  </div><p>回退按每项受管字段的执行前快照恢复，处理顺序为配置依赖、工作负载、就绪核对、HTTPRoute、Service（含多 Service 蓝绿选择器逆序补偿以及已有 <code>ClusterIP</code>/<code>LoadBalancer</code> 的接管前原选择器还原）和 Ingress，随后按需执行零循环的 <code>postRollback</code> 钩子。同一 UID 上连续修改的 HTTPRoute 合并回退到初始规则。带排空要求的路由恢复后先确认入口、<code>externalTrafficPolicy: Local</code> 覆盖和静默期，再继续清理。旧配置引用会恢复，新建的不可变 ConfigMap 保留。回退本次新建的 HTTPRoute、Ingress、Service 和 Deployment 需额外授权 <code>rollbackCreated</code>，按该顺序移除，并检查原 UID、定义摘要和删除前的资源版本。任何无法核实的变更都会保留证据。首次创建对象后被别人改动时不会直接删除。</p>
 <p>恢复范围不包括 Secret 内容、数据库、Job 造成的外部变更或用户自行维护的其他字段。<code>run.rollback</code> 给出来源、顺序、游标和状态，<code>steps[].undoOf</code> 标识对应的受管操作。回退可能部分完成，外部 Agent 应先核对已恢复项和失败项，避免无条件重发整个计划。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/progressive-delivery/">
@@ -670,12 +671,12 @@ EN</a>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

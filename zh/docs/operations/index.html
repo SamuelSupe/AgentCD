@@ -192,7 +192,7 @@ EN</a>
 <li><code>make demo-agent</code> 提供空的 <code>shop/catalog</code> 和 <code>shop/shipping</code>。管理员可参考<a href="../../../zh/docs/applications/">应用声明</a>登记目标。演示入口、可变镜像标签和模拟业务值仅供本地验收。</li>
 </ul>
 <h2 id="校验和加载" data-alternate="verify-and-load">校验和加载<a class="anchor" aria-label="本节链接" href="#校验和加载">#</a></h2>
-<p>构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。<code>make package-all</code> 在 <code>dist/</code> 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 <code>sha256sum -c agentcd-1.0.0-SHA256SUMS</code>。只获取单个包时使用对应的 <code>.sha256</code> 文件。</p>
+<p>构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。<code>make package-all</code> 在 <code>dist/</code> 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 <code>sha256sum -c agentcd-1.1.0-SHA256SUMS</code>。只获取单个包时使用对应的 <code>.sha256</code> 文件。</p>
 <p>以下为 Linux ARM64 离线包的示例。AMD64 主机把文件名中的 <code>arm64</code> 改为 <code>amd64</code>。外层校验文件应通过可信渠道取得，摘要校验用于发现损坏。进入解压目录后执行内层校验，<code>images/image.txt</code> 是镜像包内的准确标签。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -245,7 +245,7 @@ EN</a>
 </svg>
 <span aria-live="polite">复制</span></button>
     </div>
-    <pre tabindex="0"><code>bundle=agentcd-1.0.0-linux-arm64
+    <pre tabindex="0"><code>bundle=agentcd-1.1.0-linux-arm64
 <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz.sha256&quot;</span>
 tar <span class="hljs-attr">-xzf</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz&quot;</span>
 <span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>&quot;</span>
@@ -255,7 +255,7 @@ agentctl version
 gzip <span class="hljs-attr">-dc</span> images/agentcd.tar.gz | docker load
 <span class="hljs-built_in">export</span> AGENTCD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat images/image.txt)</span>&quot;</span>
 </code></pre>
-  </div><p>加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code>，其中 <code>KIND_CLUSTER</code> 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。<code>make image</code> 构建的默认本地标签是 <code>agentcd:1.0.0</code>，部署策略为 <code>IfNotPresent</code>。使用同版本 CRD、RBAC、服务和客户端。1.0.0 仅面向全新部署，不支持预发布版本原地升级。</p>
+  </div><p>加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code>，其中 <code>KIND_CLUSTER</code> 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。<code>make image</code> 构建的默认本地标签是 <code>agentcd:1.1.0</code>，部署策略为 <code>IfNotPresent</code>。使用同版本 CRD、RBAC、服务和客户端。1.1.0 同时支持全新安装以及从 v1.0.0 升级（先应用 v1.1.0 CRD 与 RBAC，再滚动更新控制器），不支持预发布版本原地升级。</p>
 <h2 id="安装到已有集群" data-alternate="install-into-an-existing-cluster">安装到已有集群<a class="anchor" aria-label="本节链接" href="#安装到已有集群">#</a></h2>
 <p>使用有权限创建 CRD、RBAC、命名空间、工作负载和 TLS Secret 的安装身份。先确认当前上下文属于目标集群。安装身份还需能读取管理命名空间的 Lease、Pod 和 EndpointSlice。每个集群选择稳定、互不相同的 <code>AGENTCD_CLUSTER_ID</code>。服务默认使用 <code>agentcd</code> 命名空间和 <code>agentcd.agentcd.svc:443</code> 的 ClusterIP 服务。证书 SAN 必须同时包含 <code>agentcd.agentcd.svc</code> 和调用方实际访问的 DNS 名称或 IP。以下路径是占位示例。</p>
 <div class="code-block">
@@ -317,7 +317,7 @@ bash deploy/install.sh
 kubectl <span class="hljs-attr">-n</span> agentcd get deployment,service,pod
 kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowruns,resourcebindings
 </code></pre>
-  </div><p>脚本先建立 <a href="../../../files/deploy/crds.yaml">九类 CRD</a>，等待生效，应用 <a href="../../../files/deploy/rbac.yaml">服务身份与权限</a>，再安装 <a href="../../../files/deploy/server.yaml">双副本服务和中断预算</a>。若已有 <code>agentcd/agentcd-tls</code>，可同时省略两个 TLS 变量。同一批副本使用相同的叶证书，换证应按<a href="../../../zh/docs/resilience/#证书轮换">证书轮换</a>安排停机。Demo 自动生成本地自签名证书，有效期 7 天，只用于隔离环境。</p>
+  </div><p>脚本先建立 <a href="../../../files/deploy/crds.yaml">十一类 CRD</a>，等待生效，应用 <a href="../../../files/deploy/rbac.yaml">服务身份与权限</a>，再安装 <a href="../../../files/deploy/server.yaml">双副本服务和中断预算</a>。若已有 <code>agentcd/agentcd-tls</code>，可同时省略两个 TLS 变量。同一批副本使用相同的叶证书，换证应按<a href="../../../zh/docs/resilience/#证书轮换">证书轮换</a>安排停机。Demo 自动生成本地自签名证书，有效期 7 天，只用于隔离环境。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>配置</th>
@@ -349,7 +349,22 @@ kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowrun
 <tr>
 <td><code>AGENTCD_EVENT_WEBHOOK</code></td>
 <td><code>0</code></td>
-<td>设为 <code>1</code> 时读取 <code>agentcd-event-webhook</code> Secret 中的 <code>destination.json</code>。目标白名单必填。重试上限、隔离、重放和迁移见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">投递处置</a></td>
+<td>设为 <code>1</code> 时读取旧版 <code>agentcd-event-webhook</code> Secret 中的 <code>destination.json</code>。目标白名单必填。重试上限、隔离、重放和迁移见<a href="../../../zh/docs/autonomy/#webhook-失败与恢复">投递处置</a></td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_SECRETS</code></td>
+<td><code>0</code></td>
+<td>设为 <code>1</code> 时在控制面命名空间绑定可选的 <code>agentcd-notification-secrets</code> Role（仅 <code>agentcd</code> 命名空间内 <code>get</code> Secret），供 <code>NotificationPolicy</code> 动态解析凭据</td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_SECRETS_DIR</code></td>
+<td>空</td>
+<td>传入 <code>-notification-secrets-dir</code>，通过 <code>os.OpenRoot</code> 从只读挂载目录解析通知凭据，无需授予 Kubernetes Secrets 读权限</td>
+</tr>
+<tr>
+<td><code>AGENTCD_NOTIFICATION_ALLOWED_HOSTS</code></td>
+<td>空</td>
+<td>传入 <code>-notification-allowed-hosts</code>（逗号分隔的精确域名或 <code>.后缀</code>），在内置 SSRF 防护下允许私有 CA 飞书网关或约束 Webhook 出站域名</td>
 </tr>
 <tr>
 <td><code>AGENTCD_JOB_TTL</code></td>
@@ -383,7 +398,7 @@ kubectl <span class="hljs-attr">-n</span> agentcd get releasetargets,workflowrun
 </tr>
 </tbody>
 </table></div><h3 id="平台遥测和仓库来源" data-alternate="platform-telemetry-and-registries">平台遥测和仓库来源<a class="anchor" aria-label="本节链接" href="#平台遥测和仓库来源">#</a></h3>
-<p><a href="../../../zh/docs/observability/">可观测性配置</a>说明如何接入 OTLP Collector，以及如何区分领导权、恢复、API Server 耗时和通知积压。<a href="../../../zh/docs/onboarding/">制品与接管</a>包含仓库凭据、CI 和运维身份分离的示例。Secret 在控制器启动时加载，变更后请滚动重启并重新核对 Lease 与接收端。重新安装时保留已启用的 OTLP、<a href="../../../zh/docs/maintenance/#webhook-投递">事件 Webhook</a> 和镜像仓库选项。普通事件和事故共用接收端，分别投递。</p>
+<p><a href="../../../zh/docs/observability/">可观测性配置</a>说明如何接入 OTLP Collector，以及如何区分领导权、恢复、API Server 耗时和通知积压。<a href="../../../zh/docs/onboarding/">制品与接管</a>包含仓库凭据、CI 和运维身份分离的示例。声明式 <a href="../../../zh/docs/maintenance/#通知策略与飞书投递"><code>NotificationPolicy</code></a> 参见 <a href="../../../files/examples/notifications/production-feishu.yaml">production-feishu.yaml</a>。静态 Secret 在控制器启动时加载；<code>NotificationPolicy</code> 凭据严格限定在 <code>agentcd</code> 控制面命名空间按需解析并缓存 30 秒（切勿在业务命名空间授予 AgentCD Secret 权限）。静态 Secret 变更后请滚动重启并重新核对 Lease 与接收端。重新安装时保留已启用的 OTLP、通知、<a href="../../../zh/docs/maintenance/#webhook-投递">事件 Webhook</a> 和镜像仓库选项。普通事件和事故分别投递。</p>
 <h2 id="为一个应用授权" data-alternate="authorize-one-application">为一个应用授权<a class="anchor" aria-label="本节链接" href="#为一个应用授权">#</a></h2>
 <p>安装服务本身不会授予任何应用操作。由管理员逐个接入业务命名空间。按 <a href="../../../files/examples/shop/access.yaml">示例策略</a> 分别配置三层权限。</p>
 <ol>
@@ -459,7 +474,7 @@ agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="h
 <p>策略中的模板、应用参数、非敏感配置、请求 ID 和证据引用可能出现在自定义资源中。请用独立的 Secret 管理凭据，不要将令牌等敏感值写入这些字段、业务日志或任务输出。详见<a href="../../../zh/docs/workflows/#已登记的任务模板">已登记的任务模板</a>。</p>
 <h2 id="主备切换和维护" data-alternate="failover-and-maintenance">主备切换和维护<a class="anchor" aria-label="本节链接" href="#主备切换和维护">#</a></h2>
 <ul>
-<li>部署默认两个副本，使用 <code>RollingUpdate</code>。相同运行格式的配置更新可使用原集群 ID、管理命名空间和新镜像再次运行安装脚本。按现有配置保留 <code>AGENTCD_EVENT_WEBHOOK=1</code> 和 <code>AGENTCD_REGISTRY=1</code>。当前版本按全新安装验收，未提供旧版运行状态迁移。</li>
+<li>部署默认两个副本，使用 <code>RollingUpdate</code>。从 v1.0.0 升级或相同运行格式的配置更新，先应用最新 CRD 和 RBAC，再用原集群 ID、管理命名空间和新镜像运行安装脚本；保留 <code>AGENTCD_EVENT_WEBHOOK=1</code>、<code>AGENTCD_REGISTRY=1</code>、<code>AGENTCD_NOTIFICATION_SECRETS=1</code> 等已启用选项。不支持预发布版本原地状态迁移。</li>
 <li><code>/healthz</code> 是进程存活检查。<code>/readyz</code> 还核对备用副本能否到达主副本。<code>/leaderz</code> 仅在当前主副本完成恢复后返回成功。检查 <code>kubectl -n agentcd get deployment,pod,lease</code> 和 <code>agentctl identity get</code>。滚动替换期间若未收到回执，先以原 ID 查询。外部 Agent 的接管租约和发布保护期限继续计时。</li>
 <li><code>agentcd backup</code>、<code>verify-backup</code> 和 <code>restore</code> 用于同一集群的管理数据冷备份。不能恢复业务资源、密钥、RBAC 和外部副作用。全量备份由集群维护方负责。详见<a href="../../../zh/docs/resilience/#管理数据冷备份">备份、恢复及核对步骤</a>。</li>
 <li>请求记录在启动和每小时检查，清理前先持久化截止线。保留活动和结果未决的任务所需请求。历史工作流、计划版本、已送达的事故通知和可回收绑定按<a href="../../../zh/docs/maintenance/#保留策略">保留策略</a>清理。版本化 ConfigMap 默认保留。监控 <code>retention status</code>、Kubernetes 存储和 <a href="../../../zh/docs/observability/">OTLP 指标</a>。业务需要长时间保留日志时使用集群本身的日志方案。</li>
@@ -467,7 +482,7 @@ agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="h
 <h3 id="生产应用检查" data-alternate="production-checks">生产应用检查<a class="anchor" aria-label="本节链接" href="#生产应用检查">#</a></h3>
 <ul>
 <li>应用策略归管理员所有。按<a href="../../../zh/docs/autonomy/">制品与审批手册</a>配置 <code>artifactPolicy</code>、<code>approval</code> 和独立身份。仅监测时可先用 <code>monitor</code> 检查历史版本。启用 <code>enforce</code> 前确保稳定及回退所需镜像已固定为摘要、仓库可读，且保留版本化配置。</li>
-<li>针对投递失败，先查看 <code>events.webhook.dead</code> 和 <code>events.webhook.oldest</code>，再用 <code>agentctl webhook status NAMESPACE/APP</code> 检查普通事件，加 <code>--lane incident</code> 检查事故。死信直到成功重投才移除，应给积压和存储设告警。接收端须按原 ID 去重。</li>
+<li>针对投递失败，先查看 <code>events.policy.dead</code> / <code>events.policy.oldest</code> 和 <code>events.webhook.dead</code> / <code>events.webhook.oldest</code>，再用 <code>agentctl notification preview NAMESPACE/APP</code>、<code>agentctl notification status NAMESPACE/APP</code>（旧版 Webhook 用 <code>agentctl webhook status NAMESPACE/APP</code>）检查普通事件，加 <code>--lane incident</code> 检查事故。死信直到成功重投才移除，应给积压和存储设告警。接收端须按原 ID 去重。</li>
 <li>变更窗口、审批或认领到期都不会暂停原有门禁和保护计时。紧急恢复要提前给值班身份授予对应的接管、资源与回退权限，并演练从无预拉镜像的工作节点恢复。</li>
 </ul>
 <h3 id="启用渐进式发布" data-alternate="enable-progressive-delivery">启用渐进式发布<a class="anchor" aria-label="本节链接" href="#启用渐进式发布">#</a></h3>
@@ -532,6 +547,7 @@ kubectl <span class="hljs-attr">-n</span> agentcd get incidentnotification <span
 kubectl <span class="hljs-attr">-n</span> agentcd get events <span class="hljs-attr">--field-selector</span> reason=ReleaseCircuitOpened <span class="hljs-attr">--watch</span>
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> | jq <span class="hljs-string">&#x27;{finished,runState,blockingOperations,issues,release,actions}&#x27;</span>
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span> <span class="hljs-attr">--cursor</span> <span class="hljs-string">&quot;<span class="hljs-variable">$cursor</span>&quot;</span> <span class="hljs-attr">--until</span> action <span class="hljs-attr">--wait-seconds</span> 20
+agentctl notification status shop/catalog <span class="hljs-attr">--lane</span> incident
 agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incident
 </code></pre>
   </div><p><code>run</code> 取自事件关联的任务，<code>cursor</code> 沿用最近一次 <code>run_context</code> 或 <code>run_watch</code> 的结果。Webhook 查询使用实际目标并要求 <code>delivery</code> 权限。排障流程见<a href="../../../zh/docs/resilience/#熔断通知">熔断通知</a>。</p>
@@ -632,12 +648,12 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

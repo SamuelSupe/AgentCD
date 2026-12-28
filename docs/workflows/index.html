@@ -384,7 +384,8 @@ Wrap</button>
 <span class="hljs-punctuation">}</span>
 </code></pre>
   </div><ul>
-<li>Purpose is <code>check</code> or <code>migration</code>. Administrators pin a SHA-256 image and define script, interpreter, service account and verification. Callers cannot override them.</li>
+<li>Purpose is <code>check</code> or <code>migration</code>. Administrators pin a SHA-256 image and define script, interpreter, service account, optional <code>secretRefs</code> (up to two workload-namespace Secrets mounted via <code>envFrom</code>) and verification. Callers cannot override them.</li>
+<li><a href="../../docs/applications/#release-lifecycle-hooks">Release lifecycle hooks</a> (<code>preDeploy</code>, <code>postDeploy</code>, <code>prePromote</code>, <code>postPromote</code>, <code>postRollback</code>) reuse these templates with stricter eligibility: non-direct <code>check</code> templates with <code>effect.type=none</code>, <code>verification=jobExit</code> and <code>requireEvidence=false</code>. Hook Jobs report structured JSON to <code>/dev/termination-log</code> (fail-closed <code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>, exit <code>75</code> for <code>Inconclusive</code>).</li>
 <li>Suspended and archived applications return <code>APP_INACTIVE</code>. Admission pins the template digest. Dispatch rechecks it and authorization. An updated template cannot replace an admitted one. For dispatched work AgentCD verifies the original Job identity, terminal state and stopped Pods.</li>
 <li>Ordinary Jobs omit the service account token. Direct cluster access requires <code>direct: true</code>, an exact <code>boundTarget</code> and minimal RBAC. The <a href="../../files/examples/shop/direct-access.yaml">separate account</a> can read only a specified Deployment. Kubernetes RBAC governs its token.</li>
 <li>Migrations, direct access and <code>requireEvidence</code> require extra evidence. Verify by operation ID in the business system. An exit code alone cannot justify retrying a migration.</li>
@@ -628,7 +629,7 @@ Wrap</button>
     </div>
     <pre tabindex="0"><code>agentctl release rollback shop/catalog <span class="hljs-attr">--source-run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$stable_run</span>&quot;</span>
 </code></pre>
-  </div><p>Restore the recorded managed fields in dependency order, covering configuration, workloads, readiness, HTTPRoute, Service and Ingress. Multiple writes to one HTTPRoute UID collapse to its initial rules. Recovery verifies traffic entry and any required drain period before cleanup. Previous config references return while newly created immutable ConfigMaps remain. Removing new HTTPRoutes, Ingresses, Services and Deployments requires <code>rollbackCreated</code> and checks the original UID, spec digest and current resource version. Externally modified resources remain for investigation.</p>
+  </div><p>Restore the recorded managed fields in dependency order, covering configuration, workloads, readiness, HTTPRoute, Services (including multi-Service blue-green selector compensation and original pre-adoption selectors on <code>ClusterIP</code> and <code>LoadBalancer</code> Services) and Ingress, followed by any configured zero-loop <code>postRollback</code> hook. Multiple writes to one HTTPRoute UID collapse to its initial rules. Recovery verifies traffic entry, <code>externalTrafficPolicy: Local</code> coverage and any required drain period before cleanup. Previous config references return while newly created immutable ConfigMaps remain. Removing new HTTPRoutes, Ingresses, Services and Deployments requires <code>rollbackCreated</code> and checks the original UID, spec digest and current resource version. Externally modified resources remain for investigation.</p>
 <p>Secret contents, databases, external Job effects and unrelated fields are outside the rollback scope. <code>run.rollback</code> records source, order, cursor and state. <code>steps[].undoOf</code> identifies each reversed operation. Inspect restored and failed items before taking another action.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/progressive-delivery/">
@@ -671,12 +672,12 @@ Wrap</button>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

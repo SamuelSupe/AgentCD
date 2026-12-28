@@ -454,6 +454,68 @@ agentctl webhook control shop/shipping <span class="hljs-attr">-f</span> change.
 </code></pre>
   </div><p><code>Applied</code> confirms recording. Check the audit run and the subsequent <code>migration</code>, <code>replay.done</code>, <code>delivered</code>, <code>failed</code>, <code>lastError</code> and backlog. Live delivery alternates with bulk replay. Failed retries stay in the dead log. A receiver may have persisted a request before losing the response. Deduplicate by <code>Idempotency-Key</code>. Migration resets only a matching head's retry budget. Replay cannot change the allowlist or advance pull subscriptions. Correct configuration in the Secret.</p>
 <p>Dead letters are paged in groups of 64 and retained until successful retry. Monitor <a href="../../docs/observability/">delivery metrics</a>. Leader changes, timeouts and isolation can duplicate in-flight messages. Use <code>lane=incident</code> on both <code>webhook_status</code> and <code>webhook_control</code> for the separate worker, cursor, retries and dead letters reserved for incidents. The default is <code>standard</code>.</p>
+<h3 id="notificationpolicy-diagnostics-and-recovery" data-alternate="notificationpolicy-诊断与分目标恢复">NotificationPolicy diagnostics and recovery<a class="anchor" aria-label="Section link" href="#notificationpolicy-diagnostics-and-recovery">#</a></h3>
+<p>For declarative <a href="../../docs/maintenance/#notification-policies-and-feishu"><code>NotificationPolicy</code></a> destinations, use the three <code>operations</code>-role tools:</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl notification preview shop/shipping <span class="hljs-attr">--event-type</span> release.completed
+agentctl notification status shop/shipping <span class="hljs-attr">--run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
+agentctl notification control shop/shipping <span class="hljs-attr">-f</span> notif-change.json
+</code></pre>
+  </div><ul>
+<li><code>notification_preview</code> (<code>read</code> only) dry-runs policy matching for any managed or standalone target, reporting match tiers (<code>exact</code>, <code>label</code>, <code>wildcard</code>), secret availability (<code>ready</code>, <code>secret_unavailable</code>, <code>unconfigured</code>), excluded policies and warnings without exposing credentials.</li>
+<li><code>notification_status</code> (<code>read</code> + <code>delivery</code>) inspects per-destination cursors, pending counts and dead letters, or explains exact outcomes for a specific <code>--run-id</code> or <code>--event-id</code> across <code>no_matching_policy</code>, <code>filtered</code>, <code>pending</code>, <code>delivered</code>, <code>failed</code> and <code>dead_lettered</code>.</li>
+<li><code>notification_control</code> (<code>read</code> + <code>delivery</code>) isolates, replays or migrates one <code>(target, policy, destination, lane)</code> idempotently using exact <code>fromRoute</code> and <code>toRoute</code> fingerprints and a <code>reason</code>, without affecting or replaying any sibling destination.</li>
+</ul>
 <h2 id="verify-rollback-readiness" data-alternate="验证可回退性">Verify rollback readiness<a class="anchor" aria-label="Section link" href="#verify-rollback-readiness">#</a></h2>
 <p>For images pinned as <code>registry/repository@sha256:&lt;64 lowercase hex digits&gt;</code>, configure the application artifact policy.</p>
 <div class="code-block">
@@ -1076,7 +1138,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1114,16 +1176,16 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </small>
     <strong>API reference</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#start-with-outstanding-work">Start with outstanding work</a><a class="h3" href="#reconcile-a-retention-gap">Reconcile a retention gap</a><a class="h2" href="#webhook-failure-and-recovery">Webhook failure and recovery</a><a class="h2" href="#verify-rollback-readiness">Verify rollback readiness</a><a class="h2" href="#change-approval-and-business-gates">Change approval and business gates</a><a class="h3" href="#assign-permissions">Assign permissions</a><a class="h3" href="#from-preview-to-execution">From preview to execution</a><a class="h3" href="#review-a-live-gate">Review a live gate</a><a class="h2" href="#claim-and-transfer">Claim and transfer</a><a class="h2" href="#emergency-recovery">Emergency recovery</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#start-with-outstanding-work">Start with outstanding work</a><a class="h3" href="#reconcile-a-retention-gap">Reconcile a retention gap</a><a class="h2" href="#webhook-failure-and-recovery">Webhook failure and recovery</a><a class="h3" href="#notificationpolicy-diagnostics-and-recovery">NotificationPolicy diagnostics and recovery</a><a class="h2" href="#verify-rollback-readiness">Verify rollback readiness</a><a class="h2" href="#change-approval-and-business-gates">Change approval and business gates</a><a class="h3" href="#assign-permissions">Assign permissions</a><a class="h3" href="#from-preview-to-execution">From preview to execution</a><a class="h3" href="#review-a-live-gate">Review a live gate</a><a class="h2" href="#claim-and-transfer">Claim and transfer</a><a class="h2" href="#emergency-recovery">Emergency recovery</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

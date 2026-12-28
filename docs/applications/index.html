@@ -187,8 +187,8 @@
 <p>Use <a href="../../docs/autonomy/">artifact and approval policies</a> for protected releases. <code>rollback_readiness</code> checks the actual recovery source. A change ticket and an independent review at a running gate are distinct approvals. Examples below use the default policy.</p>
 <h2 id="register-and-manage-an-application" data-alternate="登记与日常管理">Register and manage an application<a class="anchor" aria-label="Section link" href="#register-and-manage-an-application">#</a></h2>
 <ol>
-<li>Create a <code>DeliveryApplication</code> named <code>namespace.app</code> and a <code>ReleasePolicy</code> in the controller namespace. See the <a href="../../files/examples/applications/catalog.yaml">canary</a> and <a href="../../files/examples/applications/shipping.yaml">blue-green</a> examples. Prepare the workload namespace, grants and any required Gateway separately.</li>
-<li>Give each application two Deployments with distinct tracks, a primary Service and a preview Service. Blue-green switches the primary Service. Canary also needs a dedicated HTTPRoute and a Gateway in the workload namespace. An initial release refuses to overwrite existing resources. <a href="../../docs/onboarding/#adoption-procedure">Adopt a live baseline</a> first. <code>servicePort</code> defaults to the container <code>port</code>.</li>
+<li>Create a <code>DeliveryApplication</code> named <code>namespace.app</code> and a <code>ReleasePolicy</code> in the controller namespace. See the <a href="../../files/examples/applications/catalog.yaml">canary</a>, <a href="../../files/examples/applications/shipping.yaml">blue-green</a> and <a href="../../files/examples/applications/hooks.yaml">lifecycle hooks</a> examples. Prepare the workload namespace, grants and any required Gateway separately. Add optional <code>spec.labels</code> (up to 32 key/value labels) when routing alerts via <a href="../../docs/maintenance/#notification-policies-and-feishu"><code>NotificationPolicy</code></a>.</li>
+<li>Give each application two Deployments with distinct tracks, one primary <code>service</code> (or 1–8 <code>services</code> with <code>ports</code> and <code>localTrafficMode</code> for blue-green) and a <code>previewService</code>. Blue-green switches the primary Service(s); canary also needs a dedicated HTTPRoute and a Gateway in the workload namespace. An initial release refuses to overwrite existing resources. <a href="../../docs/onboarding/#adoption-procedure">Adopt a live baseline</a> first. <code>servicePort</code> defaults to the container <code>port</code> (single-port mode).</li>
 <li>Configure <a href="../../docs/onboarding/">a registry or CI source</a>, or declare <code>spec.versions</code> with images, replicas and optional immutable ConfigMap data. Use new version and config names for changes. Version names start with a letter or digit, allow letters, digits, periods, underscores and hyphens, and have a 63-character limit. Pin real images by digest. Config values are retained with the plan. Keep secrets in existing Kubernetes Secrets and reference them via <code>spec.secret</code>.</li>
 <li>Grant <code>read</code>, <code>release</code>, <code>submit</code>, <code>decide</code>, required resource actions and recovery permissions. <code>manage</code> controls application state separately. Each resource action must fit one complete grant. The plan checks versions, permission, live state and risk limits together.</li>
 <li>Edit static versions, source templates and risk limits while idle. Dynamic registration leaves an active selection unchanged. Changes to the declaration can interrupt a run. Stable applications lock topology fields including slots, services, container, ports, ingress and Secret references.</li>
@@ -382,6 +382,54 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 <li>At every <a href="../../docs/progressive-delivery/">decision</a>, the external agent supplies the current gate, revision, epoch, reason and evidence references. AgentCD rechecks the resources, readiness generation, route, authorization and approvals.</li>
 <li>A final check precedes the atomic update of stable pointer, application generation and terminal release state. Business monitoring stays external. Background patrol checks Kubernetes resources. A later rollback starts its own run.</li>
 </ul>
+<h2 id="release-lifecycle-hooks" data-alternate="发布生命周期钩子">Release lifecycle hooks<a class="anchor" aria-label="Section link" href="#release-lifecycle-hooks">#</a></h2>
+<p>Configure optional <code>spec.hooks</code> on <code>DeliveryApplication</code> to run policy-approved Kubernetes Job templates automatically at five release points. See <a href="../../files/examples/applications/hooks.yaml">hooks.yaml</a>. Hook templates must be non-direct <code>check</code> Jobs with <code>effect.type=none</code>, <code>verification=jobExit</code> and <code>requireEvidence=false</code> (otherwise <code>release_plan</code> blocks with <code>HOOK_TEMPLATE_INELIGIBLE</code>); administrators may attach up to two workload Secrets via <code>JobTemplate.secretRefs</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Stage</th>
+<th>When it runs</th>
+<th>Bootstrap default</th>
+<th>Failure policies (<code>onFailure</code> / <code>onInconclusive</code> / <code>onTimeout</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>preDeploy</code></td>
+<td>Before deploying the candidate slot</td>
+<td>Skipped unless <code>runOnBootstrap: true</code></td>
+<td><code>block</code> only (aborts before candidate changes)</td>
+</tr>
+<tr>
+<td><code>postDeploy</code></td>
+<td>After candidate Pods and <code>previewService</code> are ready, before production cutover</td>
+<td>Skipped unless <code>runOnBootstrap: true</code></td>
+<td><code>block</code> only (triggers failure handling before cutover)</td>
+</tr>
+<tr>
+<td><code>prePromote</code></td>
+<td>Immediately before switching production traffic</td>
+<td>Always skipped (<code>runOnBootstrap</code> forbidden)</td>
+<td><code>block</code> only</td>
+</tr>
+<tr>
+<td><code>postPromote</code></td>
+<td>After production traffic switches, before/with <code>review100</code></td>
+<td>Skipped unless <code>runOnBootstrap: true</code></td>
+<td><code>review</code> (default), <code>rollback</code> or <code>pause</code>; <code>timeoutSeconds</code> must be strictly <code>&lt; risk.decisionTimeoutSeconds</code></td>
+</tr>
+<tr>
+<td><code>postRollback</code></td>
+<td>Once after rollback restores Services/routes</td>
+<td>Always skipped (<code>runOnBootstrap</code> forbidden)</td>
+<td><code>recoveryRequired</code> only (zero-loop: never starts another rollback)</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li><strong>Fail-closed <code>/dev/termination-log</code> evidence.</strong> Each hook container receives <code>AGENTCD_RUN_ID</code>, <code>AGENTCD_HOOK_STAGE</code>, <code>AGENTCD_ATTEMPT_ID</code>, <code>AGENTCD_OUTPUT_PATH=/dev/termination-log</code>, <code>AGENTCD_EXIT_INCONCLUSIVE=75</code>, plus service host/port and baseline metadata. Exit <code>0</code> with valid JSON <code>{&quot;status&quot;:&quot;passed&quot;,...}</code> yields <code>Passed</code>; exit <code>75</code> or <code>&quot;status&quot;:&quot;inconclusive&quot;</code> yields <code>Inconclusive</code>; malformed, oversized, secret-bearing, or mismatched (<code>runId</code>/<code>stage</code>/<code>attemptId</code>) output fails closed as <code>INVALID_HOOK_OUTPUT</code> or <code>STALE_HOOK_RESULT</code> (never treated as <code>Passed</code>).</li>
+<li><strong>Anchored cutover deadline (<code>cutoverDL</code>).</strong> <code>postPromote</code> shares the cutover deadline anchored when production traffic switched, so a slow or failing <code>postPromote</code> hook never extends the exposure window of <code>review100</code>.</li>
+<li><strong>Zero-loop <code>postRollback</code>.</strong> If <code>postRollback</code> fails, times out or is inconclusive, the run enters <code>RecoveryRequired</code> rather than triggering recursive rollbacks; an authorized operator can verify live health and resolve the failed <code>postRollback</code> attempt via <code>run_control(control=resolve)</code>.</li>
+<li><strong>Step budget.</strong> For canary applications, stages plus enabled forward hooks (<code>preDeploy</code>..<code>postPromote</code>) must fit within the 32-step workflow limit (<code>10 + 3 * len(percentages) + forwardHooks &lt;= 32</code>). Each finished hook emits a <code>release.hook_completed</code> event.</li>
+</ul>
 <h2 id="v1-v2-v3-restore-v2-v4" data-alternate="v1-v2-v3-回退-v2-v4">v1 → v2 → v3 → restore v2 → v4<a class="anchor" aria-label="Section link" href="#v1-v2-v3-restore-v2-v4">#</a></h2>
 <p>Repeat discovery, preview, submission and gate decisions for each release. Read the terminal <code>run_context</code> and check <code>release_history</code> after each change.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
@@ -566,16 +614,16 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
 </small>
     <strong>Progressive delivery</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#register-and-manage-an-application">Register and manage an application</a><a class="h2" href="#give-an-external-agent-a-trial">Give an external agent a trial</a><a class="h2" href="#start-from-an-empty-application">Start from an empty application</a><a class="h2" href="#gates-and-promotion">Gates and promotion</a><a class="h2" href="#v1-v2-v3-restore-v2-v4">v1 → v2 → v3 → restore v2 → v4</a><a class="h2" href="#execution-limits-and-lost-agents">Execution limits and lost agents</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#register-and-manage-an-application">Register and manage an application</a><a class="h2" href="#give-an-external-agent-a-trial">Give an external agent a trial</a><a class="h2" href="#start-from-an-empty-application">Start from an empty application</a><a class="h2" href="#gates-and-promotion">Gates and promotion</a><a class="h2" href="#release-lifecycle-hooks">Release lifecycle hooks</a><a class="h2" href="#v1-v2-v3-restore-v2-v4">v1 → v2 → v3 → restore v2 → v4</a><a class="h2" href="#execution-limits-and-lost-agents">Execution limits and lost agents</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

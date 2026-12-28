@@ -459,6 +459,68 @@ agentctl webhook control shop/shipping <span class="hljs-attr">-f</span> change.
 </code></pre>
   </div><p>命令的 <code>Applied</code> 表示恢复请求已记录。按返回的审计任务核实发起者和理由，再读 <code>migration</code>、<code>replay.done</code>、<code>delivered</code>、<code>failed</code>、<code>lastError</code> 和剩余积压。重放失败仍留在死信中。在线投递与批量重放交替进行。事件和事故 Webhook 由持久化队列统一重试。接收端已读完正文但返回响应头前断线时，本次尝试记录传输错误，后续按重试策略处理。接收端仍须按 <code>Idempotency-Key</code> 去重。迁移只重置匹配原路由的队首重试进度。若迁移仅涉及后续事件，当前队首保留失败次数、最后错误和下次重试时间。重放没有权限更改接收端白名单，也不会推进拉取订阅。配置失配时先由管理员修正 Secret，禁止在命令里传入地址或凭据。</p>
 <p>隔离记录按 64 条封页，成功重投后删除对应条目。未处置死信会持续占用存储，应监控<a href="../../../zh/docs/observability/">投递指标</a>并定期处理。切主、超时和人工隔离前已经在途的请求均可能造成重复送达。接收端应保留原事件 ID 的去重记录。同一事件 Webhook 为熔断和恢复失败保留独立工作线程、游标、重试与死信。<code>webhook_status</code>、<code>webhook_control</code> 都需在处置这类事件时传 <code>lane=incident</code>，普通事件默认 <code>lane=standard</code>。</p>
+<h3 id="notificationpolicy-诊断与分目标恢复" data-alternate="notificationpolicy-diagnostics-and-recovery">NotificationPolicy 诊断与分目标恢复<a class="anchor" aria-label="本节链接" href="#notificationpolicy-诊断与分目标恢复">#</a></h3>
+<p>针对声明式 <a href="../../../zh/docs/maintenance/#通知策略与飞书投递"><code>NotificationPolicy</code></a> 目的地，使用 <code>operations</code> 角色下的三个工具：</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl notification preview shop/shipping <span class="hljs-attr">--event-type</span> release.completed
+agentctl notification status shop/shipping <span class="hljs-attr">--run-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
+agentctl notification control shop/shipping <span class="hljs-attr">-f</span> notif-change.json
+</code></pre>
+  </div><ul>
+<li><code>notification_preview</code>（仅需 <code>read</code>）对受管或独立目标做只读路由演练，返回匹配层级（<code>exact</code>、<code>label</code>、<code>wildcard</code>）、凭据可用状态（<code>ready</code>、<code>secret_unavailable</code>、<code>unconfigured</code>）、被排除策略与告警，绝不泄露凭据。</li>
+<li><code>notification_status</code>（需 <code>read</code> + <code>delivery</code>）查看各目的地的游标、待投递数与死信，或传入 <code>--run-id</code> / <code>--event-id</code> 精确解释每个目的地的投递结果（<code>no_matching_policy</code>、<code>filtered</code>、<code>pending</code>、<code>delivered</code>、<code>failed</code>、<code>dead_lettered</code>）。</li>
+<li><code>notification_control</code>（需 <code>read</code> + <code>delivery</code>）按精确的 <code>fromRoute</code>、<code>toRoute</code> 路由指纹与 <code>reason</code>，仅对单个 <code>(target, policy, destination, lane)</code> 执行幂等 <code>isolate</code>、<code>replay</code> 或 <code>migrate</code>，不影响或重放同目标下的其他目的地。</li>
+</ul>
 <h2 id="验证可回退性" data-alternate="verify-rollback-readiness">验证可回退性<a class="anchor" aria-label="本节链接" href="#验证可回退性">#</a></h2>
 <p>在受管应用的 <code>spec</code> 中配置制品策略。下例适用于镜像已全部固定为 <code>registry/repository@sha256:&lt;64 位小写十六进制&gt;</code> 的应用。静态声明、仓库轮询和 CI 登记均要满足该约束。确认版本库保留了稳定及回退所需的清单和层，并给节点配置拉取权限。</p>
 <div class="code-block">
@@ -1083,7 +1145,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 <h2 id="紧急恢复" data-alternate="emergency-recovery">紧急恢复<a class="anchor" aria-label="本节链接" href="#紧急恢复">#</a></h2>
 <p>优先读 <code>app_inspect(view=diagnosis)</code>、<code>run_context</code> 和 <code>rollback_readiness</code>。核实当前控制方、已完成的写入、未知副作用、来源快照及线上后端。按<a href="../../../zh/docs/applications/">回退流程</a>选择当前任务的回退或以历史任务为来源发起恢复。</p>
 <p>回退独立检查原有的 <code>rollback</code>、必要时的 <code>rollbackCreated</code>、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。</p>
-<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.0.0/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
+<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.0/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1121,16 +1183,16 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </small>
     <strong>API 参考</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#从未处理的事件开始">从未处理的事件开始</a><a class="h3" href="#跨过保留窗口">跨过保留窗口</a><a class="h2" href="#webhook-失败与恢复">Webhook 失败与恢复</a><a class="h2" href="#验证可回退性">验证可回退性</a><a class="h2" href="#变更审批与业务门禁">变更审批与业务门禁</a><a class="h3" href="#分配权限">分配权限</a><a class="h3" href="#从预览到执行">从预览到执行</a><a class="h3" href="#复核当前门禁">复核当前门禁</a><a class="h2" href="#认领与交接">认领与交接</a><a class="h2" href="#紧急恢复">紧急恢复</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#从未处理的事件开始">从未处理的事件开始</a><a class="h3" href="#跨过保留窗口">跨过保留窗口</a><a class="h2" href="#webhook-失败与恢复">Webhook 失败与恢复</a><a class="h3" href="#notificationpolicy-诊断与分目标恢复">NotificationPolicy 诊断与分目标恢复</a><a class="h2" href="#验证可回退性">验证可回退性</a><a class="h2" href="#变更审批与业务门禁">变更审批与业务门禁</a><a class="h3" href="#分配权限">分配权限</a><a class="h3" href="#从预览到执行">从预览到执行</a><a class="h3" href="#复核当前门禁">复核当前门禁</a><a class="h2" href="#认领与交接">认领与交接</a><a class="h2" href="#紧急恢复">紧急恢复</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.0.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

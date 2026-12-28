@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent API reference · AgentCD Docs</title>
-  <meta name="description" content="Run agentctl schema for the 15 default MCP tools, agentctl schema --all for all 37, or agentctl schema run_decide to inspect one input and outpu">
+  <meta name="description" content="Run agentctl schema for the 15 default MCP tools, agentctl schema --all for all 40, or agentctl schema run_decide to inspect one input and outpu">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../docs/api/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,7 +222,7 @@ Operation lookup</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>Run <code>agentctl schema</code> for the 15 default MCP tools, <code>agentctl schema --all</code> for all 37, or <code>agentctl schema run_decide</code> to inspect one input and output schema. <code>agentctl openapi</code> covers 36 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+  </nav><p>Run <code>agentctl schema</code> for the 15 default MCP tools, <code>agentctl schema --all</code> for all 40, or <code>agentctl schema run_decide</code> to inspect one input and output schema. <code>agentctl openapi</code> covers 39 HTTP operations. <code>request_local</code> reads a private client directory.</p>
 <h2 id="operation-lookup" data-alternate="接口速查">Operation lookup<a class="anchor" aria-label="Section link" href="#operation-lookup">#</a></h2>
 <p>The table lists unconditional requirements. Check the schema for alternatives, conditional fields, enums and limits. Pass the application as <code>namespace/app</code> on the CLI. With HTTP, substitute path variables, put the remaining GET fields in the query string and POST fields in the JSON body.</p>
 <div class="reference">
@@ -247,7 +247,7 @@ Operation lookup</a>
         <option value="">All methods</option>
         <option value="GET">GET</option><option value="LOCAL">Local</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">37 operations</output>
+      <output aria-live="polite">40 operations</output>
     </div>
     <table aria-label="MCP tools, HTTP endpoints, and CLI commands">
       <thead><tr><th>MCP tool</th><th>HTTP endpoint</th><th>CLI command</th></tr></thead>
@@ -381,6 +381,21 @@ Operation lookup</a>
       <th scope="row"><a href="#webhook_control">webhook_control</a> <small>operations</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/webhooks<wbr>/control</code></td>
       <td><code>agentctl webhook control</code><small>Required · target, mode, reason</small></td>
+    </tr>
+    <tr id="notification_preview" data-method="GET">
+      <th scope="row"><a href="#notification_preview">notification_preview</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/targets<wbr>/{namespace}<wbr>/{app}<wbr>/notifications<wbr>/preview</code></td>
+      <td><code>agentctl notification preview</code><small>Required · namespace, app</small></td>
+    </tr>
+    <tr id="notification_status" data-method="GET">
+      <th scope="row"><a href="#notification_status">notification_status</a> <small>operations</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/targets<wbr>/{namespace}<wbr>/{app}<wbr>/notifications</code></td>
+      <td><code>agentctl notification status</code><small>Required · namespace, app</small></td>
+    </tr>
+    <tr id="notification_control" data-method="POST">
+      <th scope="row"><a href="#notification_control">notification_control</a> <small>operations</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/notifications<wbr>/control</code></td>
+      <td><code>agentctl notification control</code><small>Required · target, policy, destination, mode, reason</small></td>
     </tr>
     <tr id="event_subscribe" data-method="POST">
       <th scope="row"><a href="#event_subscribe">event_subscribe</a> <small>operations</small></th>
@@ -517,9 +532,9 @@ Operation lookup</a>
 <ul>
 <li><code>onboarding</code>, <code>management</code>, <code>artifacts</code> and <code>governance</code> cover adoption, lifecycle changes, registration and drift repair respectively.</li>
 <li><code>approval</code> enables independent change and gate reviews. <code>collaboration</code> covers claims, transfers and leases. See <a href="../../docs/autonomy/">coordination</a>.</li>
-<li><code>operations</code> covers subscriptions, delivery, archives, capacity and rollback readiness. <code>diagnostics</code> exposes run deltas, revisions, targets and request records.</li>
+<li><code>operations</code> covers subscriptions, <code>NotificationPolicy</code> preview/status/per-destination recovery (<code>notification_preview</code>, <code>notification_status</code>, <code>notification_control</code>), legacy Webhook delivery, archives, capacity and rollback readiness. <code>diagnostics</code> exposes run deltas, revisions, targets and request records.</li>
 </ul>
-<p>Administrators manage Kubernetes RBAC, ReleasePolicy, DeliveryApplication and server flags directly. CLI subcommands remain subject to server authorization.</p>
+<p>Administrators manage Kubernetes RBAC, <code>ReleasePolicy</code>, <code>DeliveryApplication</code>, <code>NotificationPolicy</code> and server flags directly. CLI subcommands remain subject to server authorization.</p>
 <h2 id="connection-identity-and-request-records" data-alternate="连接身份和请求记录">Connection, identity and request records<a class="anchor" aria-label="Section link" href="#connection-identity-and-request-records">#</a></h2>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -914,7 +929,7 @@ Wrap</button>
 <tr>
 <td>409</td>
 <td><code>DELIVERY_CHANGED</code>, <code>ROUTE_CHANGED</code>, <code>REDRIVE_BUSY</code>, <code>MIGRATION_BUSY</code></td>
-<td>Refresh <code>webhook_status</code>, the route and the previous intervention.</td>
+<td>Refresh <code>notification_status</code> (or <code>webhook_status</code>), the route fingerprint and the previous intervention.</td>
 </tr>
 <tr>
 <td>409</td>
@@ -1042,7 +1057,7 @@ Wrap</button>
 <td>Back off and query by the same ID. A timeout leaves the outcome uncertain.</td>
 </tr>
 </tbody>
-</table></div><p>Step errors also include <code>RESOURCE_DRIFT</code>, <code>UID_CHANGED</code>, <code>OWNERSHIP_CONFLICT</code>, <code>JOB_FAILED</code>, <code>TIMEOUT</code>, <code>RESULT_UNKNOWN</code> and <code>EVIDENCE_REQUIRED</code>. Check <a href="../../docs/workflows/">operations and control</a> before intervening.</p>
+</table></div><p>Step errors also include <code>RESOURCE_DRIFT</code>, <code>UID_CHANGED</code>, <code>OWNERSHIP_CONFLICT</code>, <code>LOCAL_NODE_COVERAGE</code>, <code>JOB_FAILED</code>, <code>HOOK_FAILED</code>, <code>HOOK_INCONCLUSIVE</code>, <code>HOOK_TIMEOUT</code>, <code>INVALID_HOOK_OUTPUT</code>, <code>STALE_HOOK_RESULT</code>, <code>TIMEOUT</code>, <code>RESULT_UNKNOWN</code> and <code>EVIDENCE_REQUIRED</code>. Plan findings can also report <code>HOOK_TEMPLATE_INELIGIBLE</code>, <code>LOCAL_TRAFFIC_POLICY</code> or <code>NO_NOTIFICATION_COVERAGE</code>. Check <a href="../../docs/workflows/">operations and control</a> before intervening.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/autonomy/">
     <small><svg aria-hidden="true"
@@ -1084,12 +1099,12 @@ Wrap</button>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

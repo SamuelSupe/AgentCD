@@ -557,6 +557,10 @@ Wrap</button>
 <td>Check status, code, history and external goals. Recovery or failure can also end a release.</td>
 </tr>
 <tr>
+<td><code>release.hook_completed</code></td>
+<td>Inspect hook stage, outcome (<code>Passed</code>/<code>Failed</code>/<code>Inconclusive</code>/<code>Timeout</code>) and recorded evidence.</td>
+</tr>
+<tr>
 <td><code>recovery.failed</code></td>
 <td>Diagnose uncertain rollback operations or repair errors. Escalate if necessary.</td>
 </tr>
@@ -652,6 +656,14 @@ agentctl event unsubscribe shop/catalog <span class="hljs-attr">--subscription</
 </code></pre>
   </div><h3 id="acknowledged-events-and-open-work" data-alternate="已确认事件与未结事项">Acknowledged events and open work<a class="anchor" aria-label="Section link" href="#acknowledged-events-and-open-work">#</a></h3>
 <p>Use <code>agentctl agent inbox --view actionable</code> for work you can perform and <code>--view pending</code> for all visible outstanding items. Narrow the query with <code>agentctl agent inbox shop/catalog --view pending</code>. These live views require no acknowledgement. Consuming a notification leaves its underlying gate, repair or unresolved effect open until separately addressed.</p>
+<h2 id="notification-policies-and-feishu" data-alternate="通知策略与飞书投递">Notification policies and Feishu<a class="anchor" aria-label="Section link" href="#notification-policies-and-feishu">#</a></h2>
+<p>Use declarative <code>NotificationPolicy</code> CRs in the <code>agentcd</code> namespace to fan out events for managed or standalone targets to up to eight independent destinations per target, including signed Feishu custom bots (<code>type: feishu</code>, templates <code>release-card</code> or <code>summary</code>) and HTTPS webhooks (<code>type: webhook</code>, templates <code>envelope</code> or <code>summary</code>, with optional <code>Authorization: Bearer</code> and <code>X-Agentcd-Signature-256</code> HMAC-SHA256 headers). See <a href="../../files/examples/notifications/production-feishu.yaml">production-feishu.yaml</a>.</p>
+<ul>
+<li><strong>Deterministic 3-tier routing.</strong> Policies list explicit <code>targets.namespaces</code> (no <code>*</code>), optional <code>apps</code>/<code>excludeApps</code>, <code>matchLabels</code> (matched against <code>DeliveryApplication.spec.labels</code>), <code>kinds</code> (<code>managed</code>/<code>standalone</code>) and <code>eventTypes</code>. Precedence resolves <code>exact</code> (explicit app) &gt; <code>label</code> (<code>matchLabels</code>) &gt; <code>wildcard</code> (<code>apps: [&quot;*&quot;]</code>), deduplicating identical <code>(type, secretRef)</code> pairs so one event never sends duplicate alerts to the same bot. When policies exist and none match a target, <code>release_plan</code> and <code>app_inspect(view=diagnosis)</code> surface <code>NO_NOTIFICATION_COVERAGE</code>.</li>
+<li><strong>Signed Feishu custom bots &amp; HTTP 200 failure detection.</strong> Feishu destinations sign payloads with HMAC-SHA256 (<code>timestamp</code> + <code>\n</code> + <code>signingSecret</code>) and render non-Turing-complete interactive cards that distinguish verified managed promotions (<code>green</code>) from unverified standalone operations (<code>wathet</code>, never green). Because Feishu custom bots can return HTTP 200 with a nonzero JSON <code>code</code> or <code>StatusCode</code>, AgentCD parses the response body and treats any nonzero code or invalid JSON as a retryable delivery failure (<code>FEISHU_CODE_&lt;n&gt;</code> / <code>INVALID_BOT_RESPONSE</code>).</li>
+<li><strong>Control-plane-only Secret isolation &amp; SSRF egress.</strong> Destination credentials live strictly in the <code>agentcd</code> namespace—either as Secrets labeled <code>agentcd.io/secret-role: notification-destination</code> with <code>type: agentcd.io/notification-destination</code> (enabled via <code>AGENTCD_NOTIFICATION_SECRETS=1</code>) or mounted read-only via <code>-notification-secrets-dir</code> (<code>os.OpenRoot</code>, zero Kubernetes Secrets RBAC). Every resolved IP is validated before dialing to block loopback, link-local, IMDS (<code>169.254.169.254</code> / <code>fd00:ec2::254</code>), private/CGNAT ranges, Kubernetes API IP and pod IP; Feishu defaults to <code>open.feishu.cn</code> and <code>open.larksuite.com</code> unless explicitly extended via <code>-notification-allowed-hosts</code> with a private <code>caPEM</code>.</li>
+<li><strong>Per-destination state and diagnostics.</strong> Each <code>(target, policy, destination)</code> maintains its own <code>NotificationDelivery</code> CR with separate <code>standard</code> and <code>incident</code> lanes. Use <code>notification_preview</code>, <code>notification_status</code> and <code>notification_control</code>—see <a href="../../docs/autonomy/#notificationpolicy-diagnostics-and-recovery">NotificationPolicy diagnostics and recovery</a>.</li>
+</ul>
 <h2 id="webhook-delivery" data-alternate="webhook-投递">Webhook delivery<a class="anchor" aria-label="Section link" href="#webhook-delivery">#</a></h2>
 <p>An administrator configures an HTTPS receiver and 1–1,024 exact <code>targets</code>. Omit <code>eventTypes</code> to select all. <code>caPEM</code> holds the trusted CA chain and <code>token</code> is optional. Build the Secret from a protected file. Keep credentials out of declarations and agent inputs.</p>
 <div class="code-block">
@@ -901,16 +913,16 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </small>
     <strong>Observability</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#retention-policy">Retention policy</a><a class="h2" href="#configuration-and-bindings">Configuration and bindings</a><a class="h2" href="#subscribe-and-acknowledge">Subscribe and acknowledge</a><a class="h3" href="#acknowledged-events-and-open-work">Acknowledged events and open work</a><a class="h2" href="#webhook-delivery">Webhook delivery</a><a class="h2" href="#patrol-and-repair">Patrol and repair</a><a class="h2" href="#verification">Verification</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#retention-policy">Retention policy</a><a class="h2" href="#configuration-and-bindings">Configuration and bindings</a><a class="h2" href="#subscribe-and-acknowledge">Subscribe and acknowledge</a><a class="h3" href="#acknowledged-events-and-open-work">Acknowledged events and open work</a><a class="h2" href="#notification-policies-and-feishu">Notification policies and Feishu</a><a class="h2" href="#webhook-delivery">Webhook delivery</a><a class="h2" href="#patrol-and-repair">Patrol and repair</a><a class="h2" href="#verification">Verification</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.0.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.0.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
