@@ -10,7 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
+	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,11 +34,50 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-const opAnnotation, appLabel, trackLabel, instanceLabel, restartAnnotation, gatewayGroup = "agentcd.io/operation", "agentcd.io/app", "agentcd.io/track", "agentcd.io/workload", "agentcd.io/restarted-by", "gateway.networking.k8s.io"
+const (
+	opAnnotation, appLabel, trackLabel, instanceLabel, restartAnnotation, gatewayGroup = "agentcd.io/operation", "agentcd.io/app", "agentcd.io/track", "agentcd.io/workload", "agentcd.io/restarted-by", "gateway.networking.k8s.io"
+	runLabel, hookLabel, HookOutputPath, HookExitInconclusive                          = "agentcd.io/run", "agentcd.io/hook", "/dev/termination-log", 75
+	maxHookRawBytes, maxHookEvidenceBytes, maxHookSummaryBytes                         = 4096, 2048, 256
+	maxHookMetrics, maxHookEvidenceRefs                                                = 16, 4
+)
 
 type (
-	obj  = unstructured.Unstructured
-	M    = map[string]any
+	obj             = unstructured.Unstructured
+	M               = map[string]any
+	HookTaskContext struct {
+		Cluster            string
+		RunID              string
+		Stage              string
+		StepID             string
+		Attempt            int
+		Strategy           string
+		Bootstrap          bool
+		TargetVersion      string
+		TargetImage        string
+		TargetDeployment   string
+		TargetTrack        string
+		StableVersion      string
+		StableDeployment   string
+		StableTrack        string
+		ProductionService  string
+		ProductionServices []string
+		PreviewService     string
+		ServicePort        int
+		Ports              []v.PortSpec
+		StageReadyAt       string
+		BaselineJSON       string
+	}
+	hookOutputPayload struct {
+		Status       string             `json:"status"`
+		Code         string             `json:"code,omitempty"`
+		Summary      string             `json:"summary,omitempty"`
+		Metrics      map[string]float64 `json:"metrics,omitempty"`
+		Baseline     map[string]float64 `json:"baseline,omitempty"`
+		EvidenceRefs []string           `json:"evidenceRefs,omitempty"`
+		RunID        string             `json:"runId,omitempty"`
+		Stage        string             `json:"stage,omitempty"`
+		AttemptID    string             `json:"attemptId,omitempty"`
+	}
 	Task struct {
 		Release     *v.ReleaseRecord
 		Baselines   []v.Baseline
@@ -42,6 +85,8 @@ type (
 		Actor       string
 		Action      v.Action
 		Undo        *v.Change
+		InRestore   bool
+		Hook        *HookTaskContext
 		DrainRoutes []*v.Change
 		DrainPorts  map[string][]v.PortSpec
 		Expected    *v.Run
@@ -77,6 +122,7 @@ type (
 		Client dynamic.Interface
 		DB     store.Store
 		JobTTL int
+		Clock  func() time.Time
 	}
 	unknownErr string
 	snapshot   struct {
@@ -123,7 +169,19 @@ type (
 	}
 )
 
-var resources = map[string]schema.GroupVersionResource{"Deployment": {Group: "apps", Version: "v1", Resource: "deployments"}, "ConfigMap": {Version: "v1", Resource: "configmaps"}, "Service": {Version: "v1", Resource: "services"}, "HTTPRoute": {Group: gatewayGroup, Version: "v1", Resource: "httproutes"}, "Gateway": {Group: gatewayGroup, Version: "v1", Resource: "gateways"}, "Ingress": {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, "Job": {Group: "batch", Version: "v1", Resource: "jobs"}, "Pod": {Version: "v1", Resource: "pods"}, "ReplicaSet": {Group: "apps", Version: "v1", Resource: "replicasets"}, "EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}}
+var (
+	resources    = map[string]schema.GroupVersionResource{"Deployment": {Group: "apps", Version: "v1", Resource: "deployments"}, "ConfigMap": {Version: "v1", Resource: "configmaps"}, "Service": {Version: "v1", Resource: "services"}, "HTTPRoute": {Group: gatewayGroup, Version: "v1", Resource: "httproutes"}, "Gateway": {Group: gatewayGroup, Version: "v1", Resource: "gateways"}, "Ingress": {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, "Job": {Group: "batch", Version: "v1", Resource: "jobs"}, "Pod": {Version: "v1", Resource: "pods"}, "ReplicaSet": {Group: "apps", Version: "v1", Resource: "replicasets"}, "EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}}
+	hookCodeRe   = regexp.MustCompile(`^[A-Z0-9_]{1,64}$`)
+	hookMetricRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+	hookSecretRe = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:bearer|basic)(?:\s|%20|\+)+\S|-----begin\s|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}|(?:token|secret|password|passwd|apikey|api_key|api-key|authorization|access_key|private_key)\s*[=:]\s*\S|gh[pousr]_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})`)
+)
+
+func (k *Kubernetes) now() time.Time {
+	if k.Clock != nil {
+		return k.Clock().UTC()
+	}
+	return time.Now().UTC()
+}
 
 func (t *Task) Abandon(ctx context.Context) {
 	if t.discard != nil {
@@ -302,7 +360,13 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 	} else if a.Type == "job" {
 		j := t.Grant.Job
 		c.Ensure(j != nil && j.Name == a.Template, v.Err(403, "FORBIDDEN", "missing Job template grant"))
-		t.Op.Job = &v.JobStatus{Effect: policy.JobEffect(*j), Name: "ac-" + t.Op.ID, Image: j.Image, ScriptDigest: v.Hash(j.Script), Identity: j.ServiceAccount, Template: j.Name, Interpreter: j.Interpreter, Direct: j.Direct, RequireEvidence: t.Grant.RequireEvidence}
+		js := &v.JobStatus{Effect: policy.JobEffect(*j), Name: "ac-" + t.Op.ID, Image: j.Image, ScriptDigest: v.Hash(j.Script), SecretRefs: slices.Clone(j.SecretRefs), Identity: j.ServiceAccount, Template: j.Name, Interpreter: j.Interpreter, Direct: j.Direct, RequireEvidence: t.Grant.RequireEvidence}
+		if t.Hook != nil {
+			env := buildJobEnv(t)
+			dig, _ := hashJobEnv(env)
+			js.EnvDigest = dig
+		}
+		t.Op.Job = js
 	} else if !a.ReadOnly() {
 		r := c.Pick(t.Undo != nil, c.Deref(t.Undo).Resource, a.Resource())
 		c.Ensure(r.Kind != "", v.Err(422, "INVALID_ACTION", "unknown resource"))
@@ -563,7 +627,315 @@ func (k *Kubernetes) jobPods(ctx context.Context, t v.Target, name, id string) (
 	}
 	return slices.DeleteFunc(l.Items, func(p obj) bool { return owner(&p, "Job") != id }), nil
 }
-func podStatus(j *v.JobStatus, pods []obj) {
+func buildJobEnv(t *Task) []any {
+	env := []any{
+		M{"name": "AGENTCD_OPERATION_ID", "value": t.Op.ID},
+		M{"name": "AGENTCD_APP", "value": t.Target.App},
+		M{"name": "AGENTCD_NAMESPACE", "value": t.Target.Namespace},
+		M{"name": "HOME", "value": "/tmp"},
+	}
+	h := t.Hook
+	if h == nil {
+		return env
+	}
+	add := func(k, val string) {
+		env = append(env, M{"name": k, "value": val})
+	}
+	addOpt := func(k, val string) {
+		if val != "" {
+			add(k, val)
+		}
+	}
+	addOpt("AGENTCD_CLUSTER", h.Cluster)
+	add("AGENTCD_RUN_ID", h.RunID)
+	add("AGENTCD_HOOK_STAGE", h.Stage)
+	add("AGENTCD_STEP_ID", h.StepID)
+	add("AGENTCD_ATTEMPT", strconv.Itoa(max(1, h.Attempt)))
+	add("AGENTCD_ATTEMPT_ID", t.Op.ID)
+	add("AGENTCD_STRATEGY", h.Strategy)
+	add("AGENTCD_BOOTSTRAP", strconv.FormatBool(h.Bootstrap))
+	addOpt("AGENTCD_TARGET_VERSION", h.TargetVersion)
+	addOpt("AGENTCD_TARGET_IMAGE", h.TargetImage)
+	addOpt("AGENTCD_TARGET_DEPLOYMENT", h.TargetDeployment)
+	addOpt("AGENTCD_TARGET_TRACK", h.TargetTrack)
+	if h.StableVersion != "" {
+		add("AGENTCD_STABLE_VERSION", h.StableVersion)
+		addOpt("AGENTCD_STABLE_DEPLOYMENT", h.StableDeployment)
+		addOpt("AGENTCD_STABLE_TRACK", h.StableTrack)
+	}
+	if h.ProductionService != "" {
+		add("AGENTCD_PRODUCTION_SERVICE", h.ProductionService)
+		add("AGENTCD_PRODUCTION_SERVICE_HOST", fmt.Sprintf("%s.%s.svc", h.ProductionService, t.Target.Namespace))
+		if h.ServicePort > 0 {
+			add("AGENTCD_PRODUCTION_SERVICE_PORT", strconv.Itoa(h.ServicePort))
+		}
+	}
+	if len(h.ProductionServices) > 1 {
+		if b, err := json.Marshal(h.ProductionServices); err == nil {
+			add("AGENTCD_PRODUCTION_SERVICES_JSON", string(b))
+		}
+	}
+	if h.PreviewService != "" {
+		add("AGENTCD_PREVIEW_SERVICE", h.PreviewService)
+		add("AGENTCD_PREVIEW_SERVICE_HOST", fmt.Sprintf("%s.%s.svc", h.PreviewService, t.Target.Namespace))
+		if h.ServicePort > 0 {
+			add("AGENTCD_PREVIEW_SERVICE_PORT", strconv.Itoa(h.ServicePort))
+		}
+	}
+	if len(h.Ports) > 1 {
+		if b, err := json.Marshal(h.Ports); err == nil {
+			add("AGENTCD_PORTS_JSON", string(b))
+		}
+	}
+	addOpt("AGENTCD_STAGE_READY_AT", h.StageReadyAt)
+	addOpt("AGENTCD_BASELINE_JSON", h.BaselineJSON)
+	add("AGENTCD_OUTPUT_PATH", HookOutputPath)
+	add("AGENTCD_EXIT_INCONCLUSIVE", strconv.Itoa(HookExitInconclusive))
+	return env
+}
+func hashJobEnv(env []any) (string, bool) {
+	type kv struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}
+	pairs := make([]kv, 0, len(env))
+	for _, raw := range env {
+		m := c.As[M](raw)
+		name, okN := m["name"].(string)
+		val, okV := m["value"].(string)
+		if !okN || name == "" || !okV || m["valueFrom"] != nil || len(m) > 2 {
+			return "", false
+		}
+		pairs = append(pairs, kv{Name: name, Value: val})
+	}
+	return v.Digest(pairs), true
+}
+func matchesSecretRefs(envFrom []any, want []string) bool {
+	if len(envFrom) != len(want) {
+		return false
+	}
+	for i, raw := range envFrom {
+		m := c.As[M](raw)
+		sr := c.As[M](m["secretRef"])
+		if m["configMapRef"] != nil || m["prefix"] != nil || sr == nil || at[string](sr, "name") != want[i] {
+			return false
+		}
+	}
+	return true
+}
+func matchesJob(o *obj, t *Task, j *v.JobStatus) bool {
+	if j.Template != t.Action.Template || o.GetUID() == "" || token(o) != t.Op.ID || (j.UID != "" && uid(o) != j.UID) || o.GetLabels()["agentcd.io/script"] != t.Op.ID || o.GetLabels()[appLabel] != t.Target.App || field(o, "spec", "template", "spec", "automountServiceAccountToken") != j.Direct || textAt(o, "spec", "template", "spec", "serviceAccountName") != j.Identity {
+		return false
+	}
+	if t.Hook != nil && (o.GetLabels()[runLabel] != t.Hook.RunID || o.GetLabels()[hookLabel] != t.Hook.Stage) {
+		return false
+	}
+	return slices.ContainsFunc(sliceAt(o, "spec", "template", "spec", "containers"), func(value any) bool {
+		ct := c.As[M](value)
+		cmd := at[[]any](ct, "command")
+		if ct["name"] != "script" || len(at[[]any](ct, "args")) != 0 || ct["image"] != j.Image || len(cmd) != 3 || cmd[0] != j.Interpreter || cmd[1] != "-c" || v.Hash(c.As[string](cmd[2])) != j.ScriptDigest {
+			return false
+		}
+		if !matchesSecretRefs(at[[]any](ct, "envFrom"), j.SecretRefs) {
+			return false
+		}
+		if t.Hook != nil || j.EnvDigest != "" {
+			tp := at[string](ct, "terminationMessagePath")
+			if ct["terminationMessagePolicy"] != "File" || (tp != "" && tp != HookOutputPath) {
+				return false
+			}
+			dig, ok := hashJobEnv(at[[]any](ct, "env"))
+			if !ok || dig != j.EnvDigest {
+				return false
+			}
+		}
+		return true
+	})
+}
+func sanitizeHookSummary(raw string) (string, bool, bool) {
+	if len(raw) > maxHookSummaryBytes {
+		if hookSecretRe.MatchString(raw) {
+			return "[redacted]", false, true
+		}
+		return "", false, false
+	}
+	if hookSecretRe.MatchString(raw) {
+		return "[redacted]", false, true
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch == '\r' || ch == '\n' || ch == '\t' {
+			b.WriteByte(' ')
+		} else if ch >= 0x20 && ch != 0x7f {
+			b.WriteByte(ch)
+		}
+	}
+	clean := strings.TrimSpace(b.String())
+	if hookSecretRe.MatchString(clean) {
+		return "[redacted]", false, true
+	}
+	return clean, true, false
+}
+func validEvidenceRef(ref string) bool {
+	if len(ref) == 0 || len(ref) > 256 || hookSecretRe.MatchString(ref) {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		ch := ref[i]
+		if ch <= ' ' || ch > '~' || ch == '?' || ch == '#' {
+			return false
+		}
+	}
+	if strings.Contains(ref, "://") {
+		u, err := url.Parse(ref)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return false
+		}
+	} else if idx := strings.IndexByte(ref, '@'); idx >= 0 {
+		slash := strings.IndexByte(ref, '/')
+		if (slash < 0 || idx < slash) && strings.Contains(ref[:idx], ":") {
+			return false
+		}
+	}
+	return true
+}
+func validateHookMetrics(m map[string]float64) (map[string]float64, bool) {
+	if len(m) == 0 {
+		return nil, true
+	}
+	if len(m) > maxHookMetrics {
+		return nil, false
+	}
+	out := make(map[string]float64, len(m))
+	for k, val := range m {
+		if !hookMetricRe.MatchString(k) || math.IsNaN(val) || math.IsInf(val, 0) {
+			return nil, false
+		}
+		out[k] = val
+	}
+	return out, true
+}
+func ParseHookEvidence(terminal string, exitCode *int, rawMsg, expectedRunID, stage, expectedAttemptID string) v.HookEvidence {
+	ev := v.HookEvidence{Stage: stage}
+	if terminal == "Timeout" {
+		ev.Outcome, ev.Code = "Timeout", "HOOK_TIMEOUT"
+		return ev
+	}
+	if terminal != v.Succeeded && terminal != v.Failed {
+		ev.Outcome, ev.Code = "Unknown", "RESULT_UNKNOWN"
+		return ev
+	}
+	exitOK := terminal == v.Succeeded && (exitCode == nil || *exitCode == 0)
+	exitInconclusive := terminal == v.Failed && exitCode != nil && *exitCode == HookExitInconclusive
+	exitFailed := !exitOK && !exitInconclusive
+
+	if len(rawMsg) > maxHookRawBytes {
+		ev.OutputInvalid = true
+		if exitFailed {
+			ev.Outcome, ev.Code = "Failed", "HOOK_FAILED"
+		} else {
+			ev.Outcome, ev.Code = "Inconclusive", "INVALID_HOOK_OUTPUT"
+		}
+		return ev
+	}
+	trimmed := strings.TrimSpace(rawMsg)
+	if trimmed == "" {
+		switch {
+		case exitOK:
+			ev.Outcome = "Passed"
+		case exitInconclusive:
+			ev.Outcome, ev.Code = "Inconclusive", "HOOK_INCONCLUSIVE"
+		default:
+			ev.Outcome, ev.Code = "Failed", "HOOK_FAILED"
+		}
+		return ev
+	}
+	var payload hookOutputPayload
+	if err := c.Strict([]byte(trimmed), &payload); err != nil {
+		ev.OutputInvalid = true
+		if hookSecretRe.MatchString(trimmed) {
+			ev.Summary = "[redacted]"
+		}
+		if exitFailed {
+			ev.Outcome, ev.Code = "Failed", "HOOK_FAILED"
+		} else {
+			ev.Outcome, ev.Code = "Inconclusive", "INVALID_HOOK_OUTPUT"
+		}
+		return ev
+	}
+	if (payload.RunID != "" && expectedRunID != "" && payload.RunID != expectedRunID) || (payload.Stage != "" && stage != "" && payload.Stage != stage) || (payload.AttemptID != "" && expectedAttemptID != "" && payload.AttemptID != expectedAttemptID) {
+		ev.OutputInvalid = true
+		ev.Outcome, ev.Code = c.Pick(exitFailed, "Failed", "Inconclusive"), "STALE_HOOK_RESULT"
+		return ev
+	}
+	invalid := !c.OneOf(payload.Status, "passed", "failed", "inconclusive") || (payload.Code != "" && !hookCodeRe.MatchString(payload.Code))
+	summary, sumOK, redacted := sanitizeHookSummary(payload.Summary)
+	invalid = invalid || !sumOK
+	metrics, mOK := validateHookMetrics(payload.Metrics)
+	baseline, bOK := validateHookMetrics(payload.Baseline)
+	invalid = invalid || !mOK || !bOK
+	refsOK := len(payload.EvidenceRefs) <= maxHookEvidenceRefs
+	for _, ref := range payload.EvidenceRefs {
+		if !validEvidenceRef(ref) {
+			refsOK = false
+			if hookSecretRe.MatchString(ref) {
+				redacted = true
+			}
+			break
+		}
+	}
+	invalid = invalid || !refsOK
+	if invalid {
+		ev.OutputInvalid = true
+		if redacted {
+			ev.Summary = "[redacted]"
+		}
+		if exitFailed {
+			ev.Outcome, ev.Code = "Failed", "HOOK_FAILED"
+		} else {
+			ev.Outcome, ev.Code = "Inconclusive", "INVALID_HOOK_OUTPUT"
+		}
+		return ev
+	}
+	ev.Summary, ev.Metrics, ev.Baseline = summary, metrics, baseline
+	if len(payload.EvidenceRefs) > 0 {
+		ev.EvidenceRefs = slices.Clone(payload.EvidenceRefs)
+	}
+	switch {
+	case exitFailed:
+		ev.Outcome, ev.Code = "Failed", cmp.Or(payload.Code, "HOOK_FAILED")
+	case exitInconclusive:
+		if payload.Status == "failed" {
+			ev.Outcome, ev.Code = "Failed", cmp.Or(payload.Code, "HOOK_FAILED")
+		} else {
+			ev.Outcome, ev.Code = "Inconclusive", cmp.Or(payload.Code, "HOOK_INCONCLUSIVE")
+			ev.OutputInvalid = payload.Status == "passed"
+		}
+	default:
+		switch payload.Status {
+		case "passed":
+			ev.Outcome, ev.Code = "Passed", payload.Code
+		case "inconclusive":
+			ev.Outcome, ev.Code = "Inconclusive", cmp.Or(payload.Code, "HOOK_INCONCLUSIVE")
+		default:
+			ev.Outcome, ev.Code = "Failed", cmp.Or(payload.Code, "HOOK_FAILED")
+		}
+	}
+	if v.Size(ev) > maxHookEvidenceBytes {
+		ev.Metrics, ev.Baseline, ev.EvidenceRefs = nil, nil, nil
+		if ev.Summary != "[redacted]" {
+			ev.Summary = ""
+		}
+		ev.OutputInvalid = true
+		if ev.Outcome == "Passed" {
+			ev.Outcome, ev.Code = "Inconclusive", "INVALID_HOOK_OUTPUT"
+		}
+	}
+	return ev
+}
+func podStatus(j *v.JobStatus, pods []obj) (termMsg string) {
 	if len(pods) > 0 {
 		chosen := slices.MaxFunc(pods, func(a, b obj) int {
 			return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), strings.Compare(a.GetName(), b.GetName()))
@@ -573,9 +945,13 @@ func podStatus(j *v.JobStatus, pods []obj) {
 			if ctr := c.As[M](x); ctr["name"] == "script" {
 				code, ok, _ := unstructured.NestedInt64(ctr, "state", "terminated", "exitCode")
 				c.SetIf(&j.ExitCode, ok, new(int(code)))
+				if ok {
+					termMsg, _, _ = unstructured.NestedString(ctr, "state", "terminated", "message")
+				}
 			}
 		}
 	}
+	return termMsg
 }
 func stoppedJob(o *obj, pods []obj) bool {
 	return jobTerminal(o) != "" && integer(o, "status", "active") == 0 && integer(o, "status", "terminating") == 0 && !slices.ContainsFunc(pods, func(p obj) bool {
@@ -583,7 +959,28 @@ func stoppedJob(o *obj, pods []obj) bool {
 	})
 }
 func finishJob(op *v.Operation) {
-	if j := op.Job; j.RequireEvidence {
+	j := op.Job
+	if j.Hook != nil {
+		if j.CancelRequested && j.Terminal == "Timeout" {
+			op.State, op.Code, op.Message = v.Cancelled, "CANCELLED", "Job terminated after cancellation"
+			return
+		}
+		res := M{"job": j.Name, "podsObserved": j.PodsObserved, "hook": j.Hook}
+		switch j.Hook.Outcome {
+		case "Passed":
+			Succeed(op, res)
+		case "Inconclusive":
+			op.State, op.Code, op.Message, op.Result = v.Failed, c.Pick(c.OneOf(j.Hook.Code, "INVALID_HOOK_OUTPUT", "STALE_HOOK_RESULT"), j.Hook.Code, "HOOK_INCONCLUSIVE"), cmp.Or(j.Hook.Summary, "lifecycle hook result inconclusive"), res
+		case "Timeout":
+			op.State, op.Code, op.Message, op.Result = v.Failed, "HOOK_TIMEOUT", "lifecycle hook exceeded its deadline", res
+		case "Failed":
+			op.State, op.Code, op.Message, op.Result = v.Failed, c.Pick(j.Hook.Code == "STALE_HOOK_RESULT", "STALE_HOOK_RESULT", "HOOK_FAILED"), cmp.Or(j.Hook.Summary, "lifecycle hook reported failure"), res
+		default:
+			Unknown(op, "incomplete hook terminal evidence")
+		}
+		return
+	}
+	if j.RequireEvidence {
 		Unknown(op, "Job stopped, external effects require an authorized completion receipt")
 		op.Code, op.Result = "EVIDENCE_REQUIRED", M{"jobState": j.Terminal}
 	} else if j.Terminal == v.Succeeded {
@@ -600,21 +997,32 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 	execTask(ctx, t, func() {
 		j, jobs := t.Op.Job, k.client(t.Target, "Job")
 		ensureUnk(j != nil, "missing persisted Job identity")
-		if recovering && j.Stopped && j.UID != "" && j.Terminal != "" {
+		if recovering && j.Stopped && j.UID != "" && j.Terminal != "" && (t.Hook == nil || j.Hook != nil) {
 			finishJob(&t.Op)
 			return
 		}
 		if !recovering {
-			gt, labels, dur, cctx, cancel := t.Grant.Job, M{appLabel: t.Target.App, "agentcd.io/script": t.Op.ID}, int64(300), ctx, context.CancelFunc(func() {})
+			gt, lbls, dur, cctx, cancel := t.Grant.Job, M{appLabel: t.Target.App, "agentcd.io/script": t.Op.ID}, int64(300), ctx, context.CancelFunc(func() {})
+			if t.Hook != nil {
+				lbls[runLabel], lbls[hookLabel] = t.Hook.RunID, t.Hook.Stage
+			}
 			if t.Op.Deadline != nil {
-				rem := time.Until(*t.Op.Deadline)
+				rem := t.Op.Deadline.Sub(k.now())
 				c.DoIf(rem <= 0, func() { t.Op.Sent, t.Op.Job = false, nil }, func() { c.Check(context.DeadlineExceeded) })
 				dur = int64((rem + time.Second - 1) / time.Second)
-				cctx, cancel = context.WithDeadline(ctx, *t.Op.Deadline)
+				cctx, cancel = context.WithTimeout(ctx, rem)
 			}
-			spec := M{"backoffLimit": int64(0), "completions": int64(1), "parallelism": int64(1), "activeDeadlineSeconds": dur, "template": M{"metadata": M{"labels": labels}, "spec": M{"serviceAccountName": gt.ServiceAccount, "automountServiceAccountToken": gt.Direct, "restartPolicy": "Never", "terminationGracePeriodSeconds": int64(10), "enableServiceLinks": false, "securityContext": M{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": M{"type": "RuntimeDefault"}}, "volumes": []any{M{"name": "tmp", "emptyDir": M{"sizeLimit": "32Mi"}}}, "containers": []any{M{"name": "script", "image": gt.Image, "imagePullPolicy": "IfNotPresent", "command": []any{gt.Interpreter, "-c", gt.Script}, "env": []any{M{"name": "AGENTCD_OPERATION_ID", "value": t.Op.ID}, M{"name": "AGENTCD_APP", "value": t.Target.App}, M{"name": "AGENTCD_NAMESPACE", "value": t.Target.Namespace}, M{"name": "HOME", "value": "/tmp"}}, "securityContext": M{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": M{"drop": []any{"ALL"}}}, "resources": M{"limits": M{"cpu": "500m", "memory": "256Mi", "ephemeral-storage": "64Mi"}, "requests": M{"cpu": "10m", "memory": "16Mi"}}, "volumeMounts": []any{M{"name": "tmp", "mountPath": "/tmp"}}}}}}}
+			ctr := M{"name": "script", "image": gt.Image, "imagePullPolicy": "IfNotPresent", "command": []any{gt.Interpreter, "-c", gt.Script}, "env": buildJobEnv(t), "terminationMessagePath": HookOutputPath, "terminationMessagePolicy": "File", "securityContext": M{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": M{"drop": []any{"ALL"}}}, "resources": M{"limits": M{"cpu": "500m", "memory": "256Mi", "ephemeral-storage": "64Mi"}, "requests": M{"cpu": "10m", "memory": "16Mi"}}, "volumeMounts": []any{M{"name": "tmp", "mountPath": "/tmp"}}}
+			if len(gt.SecretRefs) > 0 {
+				envFrom := make([]any, len(gt.SecretRefs))
+				for i, s := range gt.SecretRefs {
+					envFrom[i] = M{"secretRef": M{"name": s}}
+				}
+				ctr["envFrom"] = envFrom
+			}
+			spec := M{"backoffLimit": int64(0), "completions": int64(1), "parallelism": int64(1), "activeDeadlineSeconds": dur, "template": M{"metadata": M{"labels": lbls}, "spec": M{"serviceAccountName": gt.ServiceAccount, "automountServiceAccountToken": gt.Direct, "restartPolicy": "Never", "terminationGracePeriodSeconds": int64(10), "enableServiceLinks": false, "securityContext": M{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": M{"type": "RuntimeDefault"}}, "volumes": []any{M{"name": "tmp", "emptyDir": M{"sizeLimit": "32Mi"}}}, "containers": []any{ctr}}}}
 			c.PutIf(spec, k.JobTTL > 0, "ttlSecondsAfterFinished", any(int64(k.JobTTL)))
-			o, err := jobs.Create(cctx, &obj{Object: M{"apiVersion": "batch/v1", "kind": "Job", "metadata": M{"name": j.Name, "namespace": t.Target.Namespace, "labels": labels, "annotations": M{opAnnotation: t.Op.ID}}, "spec": spec}}, metav1.CreateOptions{FieldManager: "agentcd"})
+			o, err := jobs.Create(cctx, &obj{Object: M{"apiVersion": "batch/v1", "kind": "Job", "metadata": M{"name": j.Name, "namespace": t.Target.Namespace, "labels": lbls, "annotations": M{opAnnotation: t.Op.ID}}, "spec": spec}}, metav1.CreateOptions{FieldManager: "agentcd"})
 			cancel()
 			c.Ensure(err == nil || !definitive(err) || apierrors.IsAlreadyExists(err), err)
 			c.DoIf(err == nil, func() { j.UID = uid(o) })
@@ -624,11 +1032,7 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 			ensureUnk(!apierrors.IsNotFound(err), "Job not found, terminal evidence unavailable")
 			msg, pods := "Job observation interrupted", []obj(nil)
 			if err == nil {
-				ensureUnk(j.Template == t.Action.Template && o.GetUID() != "" && token(o) == t.Op.ID && (j.UID == "" || uid(o) == j.UID) && o.GetLabels()["agentcd.io/script"] == t.Op.ID && o.GetLabels()[appLabel] == t.Target.App && field(o, "spec", "template", "spec", "automountServiceAccountToken") == j.Direct && textAt(o, "spec", "template", "spec", "serviceAccountName") == j.Identity && slices.ContainsFunc(sliceAt(o, "spec", "template", "spec", "containers"), func(value any) bool {
-					ct := c.As[M](value)
-					cmd := at[[]any](ct, "command")
-					return ct["name"] == "script" && len(at[[]any](ct, "args")) == 0 && ct["image"] == j.Image && len(cmd) == 3 && cmd[0] == j.Interpreter && cmd[1] == "-c" && v.Hash(c.As[string](cmd[2])) == j.ScriptDigest
-				}), "Job name was reused or operation marker differs")
+				ensureUnk(matchesJob(o, t, j), "Job name was reused or operation marker differs")
 				j.UID, msg = uid(o), "cannot verify Job Pod termination"
 				pods, err = k.jobPods(ctx, t.Target, j.Name, j.UID)
 			}
@@ -641,11 +1045,17 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 				continue
 			}
 			failures = 0
-			podStatus(j, pods)
-			observed := time.Now().UTC()
+			termMsg := podStatus(j, pods)
+			observed := k.now()
 			now := observed.Truncate(time.Second)
 			j.Stopped = stoppedJob(o, pods)
-			c.DoIf(j.Stopped, func() { j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods) })
+			c.DoIf(j.Stopped, func() {
+				j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods)
+				if t.Hook != nil {
+					ev := ParseHookEvidence(j.Terminal, j.ExitCode, termMsg, t.Hook.RunID, t.Hook.Stage, t.Op.ID)
+					j.Hook = &ev
+				}
+			})
 			c.SetIf(&j.LastObserved, !j.Stopped && (j.LastObserved == nil || now.Sub(*j.LastObserved) >= 5*time.Second), &now)
 			if t.ProbeOnly {
 				c.Call1(j.Stopped, finishJob, &t.Op)
@@ -669,6 +1079,9 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 			}
 		}
 	})
+	if t.Hook != nil && t.Op.State == v.Failed && t.Op.Code == "TIMEOUT" {
+		t.Op.Code, t.Op.Message = "HOOK_TIMEOUT", "lifecycle hook exceeded its deadline"
+	}
 }
 func configProofDigest(o *obj) string {
 	return v.Digest([]any{objectDigest(o), o.Object["data"], o.Object["binaryData"], o.Object["immutable"]})

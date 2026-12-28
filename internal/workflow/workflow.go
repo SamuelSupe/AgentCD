@@ -41,6 +41,7 @@ var (
 	tagCount      atomic.Int32
 	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode")
 	actionAllowed = map[string]uint32{}
+	HookStages    = []string{"preDeploy", "postDeploy", "prePromote", "postPromote", "postRollback"}
 )
 
 func init() {
@@ -230,7 +231,7 @@ func Plan(plan v.Plan) error {
 		seen[s.ID], total = true, total+1+s.Retries
 		if err := cmp.Or(check(
 			rule{dup || !matchBytes(s.ID, 48, cAlpha, cAlnum|cUnd|cDash) || !okDeps, "invalid step ID or dependencies"},
-			rule{outRange(s.Retries, 0, v.MaxRetries) || outRange(s.Backoff, 0, 3600) || outRange(s.Timeout, 0, 86400) || !c.OneOf(s.OnFailure, "", "stop", "pause", "rollback") || s.Action.SourceRunID != "" || len(s.RetryOn) > 0 && s.Retries == 0 || s.Action.Type == "rollback" && i != len(plan.Steps)-1 || slices.ContainsFunc(s.RetryOn, func(code string) bool {
+			rule{outRange(s.Retries, 0, v.MaxRetries) || outRange(s.Backoff, 0, 3600) || outRange(s.Timeout, 0, 86400) || !c.OneOf(s.OnFailure, "", "stop", "pause", "rollback", "review") || s.OnFailure == "review" && s.Action.Type != "job" || s.Action.SourceRunID != "" || len(s.RetryOn) > 0 && s.Retries == 0 || s.Action.Type == "rollback" && i != len(plan.Steps)-1 || slices.ContainsFunc(s.RetryOn, func(code string) bool {
 				return !c.OneOf(code, "NOT_FOUND", "TIMEOUT", "EXECUTOR_UNAVAILABLE", "JOB_FAILED")
 			}), "invalid step configuration"},
 		), Action(s.Action)); err != nil {
@@ -243,13 +244,16 @@ func CheckResume(r *v.Run, pos *v.Position) error {
 	if pos == nil || pos.Iteration != 1 {
 		return Invalid("resumeAt must identify a valid step and iteration")
 	} else if pos.StepID == "$end" {
-		return check(rule{slices.ContainsFunc(r.Plan.Steps, func(s v.Step) bool { return !Done(Latest(r, s.ID)) }), "cannot finish with remaining steps"})
+		return check(rule{slices.ContainsFunc(r.Plan.Steps, func(s v.Step) bool { return !Settled(s, Latest(r, s.ID)) }), "cannot finish with remaining steps"})
 	}
 	i, a := Index(r.Plan, pos.StepID), Latest(r, pos.StepID)
 	return check(
 		rule{i < 0, "resumeAt must identify a valid step and iteration"},
-		rule{i >= 0 && slices.ContainsFunc(Needs(r.Plan, i), func(id string) bool { return Index(r.Plan, id) < 0 || !Done(Latest(r, id)) }), "resumeAt has unmet dependencies"},
-		rule{a != nil && (!(a.State == v.Waiting || a.State == v.Ready || a.RetryAt != nil || a.State == v.Failed && a.Evidence != "" && a.OnFailure != "pause") || a.Iteration != pos.Iteration), "resume position is already executed or unreachable"},
+		rule{i >= 0 && slices.ContainsFunc(Needs(r.Plan, i), func(id string) bool {
+			j := Index(r.Plan, id)
+			return j < 0 || !Settled(r.Plan.Steps[j], Latest(r, id))
+		}), "resumeAt has unmet dependencies"},
+		rule{a != nil && (!(a.State == v.Waiting || a.State == v.Ready || a.RetryAt != nil || a.State == v.Failed && a.Evidence != "" && a.OnFailure != "pause" && a.OnFailure != "review") || a.Iteration != pos.Iteration), "resume position is already executed or unreachable"},
 	)
 }
 func EffectiveRisk(app v.Application) v.RiskPolicy {
@@ -353,18 +357,125 @@ func validateAppEndpoints(app v.Application) error {
 	}
 	return check(rule{!Name(app.Service) || app.Service == app.PreviewService, "invalid Service or duplicate previewService"})
 }
+func HookStepID(stage string) string {
+	if stage == "postRollback" {
+		return "hook:postRollback"
+	}
+	return "hook_" + stage
+}
+func HookStageOfStep(stepID string) (string, bool) {
+	switch stepID {
+	case "hook_preDeploy":
+		return "preDeploy", true
+	case "hook_postDeploy":
+		return "postDeploy", true
+	case "hook_prePromote":
+		return "prePromote", true
+	case "hook_postPromote":
+		return "postPromote", true
+	case "hook:postRollback", "hook_postRollback":
+		return "postRollback", true
+	default:
+		return "", false
+	}
+}
+func HookStageOfAttempt(a v.Attempt) (string, bool) {
+	if a.UndoOf == "hook:postRollback" {
+		return "postRollback", true
+	}
+	if a.Manual || a.UndoOf != "" {
+		return "", false
+	}
+	return HookStageOfStep(a.StepID)
+}
+func IsHookAttempt(a v.Attempt) bool {
+	_, ok := HookStageOfAttempt(a)
+	return ok
+}
+func EffectiveHook(stage string, h *v.HookSpec) v.HookSpec {
+	eff := c.Deref(h)
+	eff.TimeoutSeconds = cmp.Or(eff.TimeoutSeconds, 60)
+	switch stage {
+	case "postPromote":
+		eff.OnFailure = cmp.Or(eff.OnFailure, "review")
+		eff.OnInconclusive = cmp.Or(eff.OnInconclusive, "review")
+		eff.OnTimeout = cmp.Or(eff.OnTimeout, eff.OnInconclusive)
+	case "postRollback":
+		eff.OnFailure = cmp.Or(eff.OnFailure, "recoveryRequired")
+		eff.OnInconclusive = cmp.Or(eff.OnInconclusive, "recoveryRequired")
+		eff.OnTimeout = cmp.Or(eff.OnTimeout, eff.OnInconclusive)
+	default:
+		eff.OnFailure = cmp.Or(eff.OnFailure, "block")
+		eff.OnInconclusive = cmp.Or(eff.OnInconclusive, "block")
+		eff.OnTimeout = cmp.Or(eff.OnTimeout, eff.OnInconclusive)
+	}
+	return eff
+}
+func ForwardHookCount(h *v.ReleaseHooks) int {
+	if h == nil {
+		return 0
+	}
+	return c.Pick(h.PreDeploy != nil, 1, 0) + c.Pick(h.PostDeploy != nil, 1, 0) + c.Pick(h.PrePromote != nil, 1, 0) + c.Pick(h.PostPromote != nil, 1, 0)
+}
+func validateHooks(app v.Application) error {
+	if app.Hooks.Empty() {
+		return nil
+	}
+	risk := EffectiveRisk(app)
+	for _, stage := range HookStages {
+		hs := app.Hooks.Spec(stage)
+		if hs == nil {
+			continue
+		}
+		eff := EffectiveHook(stage, hs)
+		if err := check(
+			rule{!Name(hs.Template), fmt.Sprintf("hook %s requires a valid template name", stage)},
+			rule{hs.TimeoutSeconds != 0 && outRange(hs.TimeoutSeconds, 5, 3600), fmt.Sprintf("hook %s timeoutSeconds must be in 5..3600", stage)},
+		); err != nil {
+			return err
+		}
+		switch stage {
+		case "preDeploy", "postDeploy", "prePromote":
+			if err := check(
+				rule{!c.OneOf(hs.OnFailure, "", "block") || !c.OneOf(hs.OnInconclusive, "", "block") || !c.OneOf(hs.OnTimeout, "", "block"), fmt.Sprintf("hook %s only allows block failure policies", stage)},
+				rule{stage == "prePromote" && hs.RunOnBootstrap, "prePromote hook cannot run on bootstrap releases"},
+			); err != nil {
+				return err
+			}
+		case "postPromote":
+			if err := check(
+				rule{!c.OneOf(hs.OnFailure, "", "review", "rollback", "pause") || !c.OneOf(hs.OnInconclusive, "", "review", "pause", "rollback") || !c.OneOf(hs.OnTimeout, "", "review", "pause", "rollback"), "postPromote hook allows only review, pause or rollback policies"},
+				rule{eff.TimeoutSeconds >= risk.DecisionTimeoutSeconds, "postPromote timeoutSeconds must be strictly less than risk.decisionTimeoutSeconds"},
+			); err != nil {
+				return err
+			}
+		case "postRollback":
+			if err := check(
+				rule{!c.OneOf(hs.OnFailure, "", "recoveryRequired") || !c.OneOf(hs.OnInconclusive, "", "recoveryRequired") || !c.OneOf(hs.OnTimeout, "", "recoveryRequired"), "postRollback hook only allows recoveryRequired failure policies"},
+				rule{hs.RunOnBootstrap, "postRollback hook cannot run on bootstrap releases"},
+			); err != nil {
+				return err
+			}
+		}
+	}
+	fwd := ForwardHookCount(app.Hooks)
+	if app.Strategy == "canary" {
+		return check(rule{10+3*len(app.Percentages)+fwd > v.MaxSteps, "canary stages and lifecycle hooks exceed the 32-step workflow limit"})
+	}
+	return check(rule{7+2*len(app.EffectiveServices())+fwd > v.MaxSteps, "services and lifecycle hooks exceed the 32-step workflow limit"})
+}
 func validateStrategy(app v.Application) error {
 	if err := validateAppEndpoints(app); err != nil {
 		return err
 	}
 	if app.Strategy != "canary" {
-		return check(rule{app.Strategy != "blueGreen" || app.Route != nil || len(app.Percentages) > 0, "choose blueGreen with a Service or canary with an HTTPRoute"})
+		return cmp.Or(check(rule{app.Strategy != "blueGreen" || app.Route != nil || len(app.Percentages) > 0, "choose blueGreen with a Service or canary with an HTTPRoute"}), validateHooks(app))
 	}
 	ok := app.Route != nil && !outRange(len(app.Percentages), 1, 7) && app.Percentages[len(app.Percentages)-1] == 100
 	for i, w := range app.Percentages {
 		ok = ok && w > 0 && w <= 100 && (i == 0 || w > app.Percentages[i-1])
 	}
-	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })())
+	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })(), validateHooks(app))
 }
 func Application(app v.Application) error {
 	a, p, r := app.Approval, app.ArtifactPolicy, EffectiveRisk(app)
@@ -451,9 +562,24 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 		add(true, id, rt)
 		add(true, accID, v.Action{Type: "routeReady", Name: app.Route.Name})
 	}
+	addHook := func(stage string) {
+		hs := app.Hooks.Spec(stage)
+		if hs == nil || bootstrap && (stage == "prePromote" || !hs.RunOnBootstrap) {
+			return
+		}
+		eff := EffectiveHook(stage, hs)
+		p.Steps = append(p.Steps, v.Step{
+			ID:        HookStepID(stage),
+			Action:    v.Action{Type: "job", Template: eff.Template},
+			Timeout:   eff.TimeoutSeconds,
+			OnFailure: c.Pick(stage == "postPromote", eff.OnFailure, "pause"),
+		})
+	}
+	addHook("preDeploy")
 	add(art.ConfigMap != "" && !reuse, "config", v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config})
 	add(true, "candidate", deployVersion(app, slot, art))
 	add(true, "ready", v.Action{Type: "ready", Name: slot.Deployment})
+	addHook("postDeploy")
 	if !bootstrap {
 		var modes map[string]string
 		for _, svc := range svcs {
@@ -470,11 +596,13 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 			p.Protect = &v.Availability{Services: app.ServiceNames(), MinReady: app.MinReady, LocalTrafficModes: modes}
 		}
 		addSvc("previewService", "backends", app.PreviewService, false, "")
+		addHook("prePromote")
 	}
 	if !bootstrap && app.Strategy == "canary" {
 		for _, w := range app.Percentages {
 			suf := strconv.Itoa(w)
 			addRoute("traffic"+suf, "accepted"+suf, w, true)
+			c.DoIf(w == 100, func() { addHook("postPromote") })
 			add(true, "review"+suf, v.Action{Type: "decision"})
 		}
 		addSvc("promote", "promotedBackends", svcs[0].Name, false, svcs[0].LocalTrafficMode)
@@ -486,6 +614,7 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 			addSvc(id, epID, svc.Name, !bootstrap, svc.LocalTrafficMode)
 		}
 		c.DoIf(bootstrap && app.Route != nil, func() { addRoute("officialRoute", "accepted", 0, false) })
+		addHook("postPromote")
 		add(true, "review100", v.Action{Type: "decision"})
 	}
 	add(!bootstrap, "drain", v.Action{Type: "drain", Track: "stable", Seconds: app.DrainSeconds})
@@ -500,6 +629,31 @@ func Latest(r *v.Run, step string) *v.Attempt {
 	return nil
 }
 func Done(a *v.Attempt) bool { return a != nil && a.State == v.Succeeded }
+func Settled(s v.Step, a *v.Attempt) bool {
+	return Done(a) || a != nil && a.State == v.Failed && a.RetryAt == nil && a.OnFailure == "review" && s.Action.Type == "job"
+}
+func CutoverAnchor(r *v.Run) (startedAt, deadline time.Time, ok bool) {
+	if r == nil || r.Release == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	hi := Index(r.Plan, HookStepID("postPromote"))
+	if hi <= 0 {
+		return time.Time{}, time.Time{}, false
+	}
+	ready := Latest(r, r.Plan.Steps[hi-1].ID)
+	if !Done(ready) || ready.EndedAt == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	t0 := *ready.EndedAt
+	to := cmp.Or(r.Release.Risk.DecisionTimeoutSeconds, 300)
+	return t0, t0.Add(time.Duration(to) * time.Second), true
+}
+func clampCutoverDeadline(r *v.Run, stepID string, dl *time.Time) *time.Time {
+	if _, cutDL, ok := CutoverAnchor(r); ok && (stepID == HookStepID("postPromote") || stepID == "review100") && (dl == nil || cutDL.Before(*dl)) {
+		return new(cutDL)
+	}
+	return dl
+}
 func stepDeadline(step v.Step, now time.Time) *time.Time {
 	t := cmp.Or(step.Timeout, c.Pick(c.OneOf(step.Action.Type, "decision", "wait"), 0, c.Pick(step.Action.Type == "drain", step.Action.Seconds+30, c.Pick(c.OneOf(step.Action.Type, "job", "ready", "routeReady", "endpoints"), 300, 30))))
 	return c.Pick(t > 0, new(now.Add(time.Duration(t)*time.Second)), nil)
@@ -546,7 +700,7 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 		}
 	}
 	changed, active, complete, waiting, timed, stop := false, 0, 0, false, false, (*v.Attempt)(nil)
-	for _, a := range latest[:n] {
+	for i, a := range latest[:n] {
 		if a == nil {
 			continue
 		}
@@ -564,8 +718,9 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 			r.Control.Mode, r.Control.Reason, r.State = v.Suspended, "operation result unknown: "+a.ID, v.Paused
 			return true
 		}
+		settled := Settled(r.Plan.Steps[i], a)
 		timed, waiting = timed || a.State == v.Waiting && a.Type != "decision" || a.RetryAt != nil, waiting || a.State == v.Waiting && a.Type == "decision"
-		complete, active, stop = complete+c.Pick(Done(a), 1, 0), active+c.Pick(a.State == v.Started, 1, 0), c.Pick(stop == nil && (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil, a, stop)
+		complete, active, stop = complete+c.Pick(settled, 1, 0), active+c.Pick(a.State == v.Started, 1, 0), c.Pick(stop == nil && !settled && (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil, a, stop)
 	}
 	if stop != nil && active != 0 {
 		return changed
@@ -586,15 +741,15 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 			activeActs = append(activeActs, lookup(a).Action)
 		}
 		for i, s := range r.Plan.Steps {
-			if s.Needs == nil && i > 0 && !Done(latest[i-1]) || s.Needs != nil && slices.ContainsFunc(s.Needs, func(id string) bool {
+			if s.Needs == nil && i > 0 && !Settled(r.Plan.Steps[i-1], latest[i-1]) || s.Needs != nil && slices.ContainsFunc(s.Needs, func(id string) bool {
 				j := Index(r.Plan, id)
-				return j < 0 || !Done(latest[j])
+				return j < 0 || !Settled(r.Plan.Steps[j], latest[j])
 			}) {
 				continue
 			}
 			cur, rev, it, num, actor := latest[i], r.Revision, 1, 1, r.Control.Holder
 			if cur != nil {
-				if Done(cur) || cur.State != v.Ready && (cur.RetryAt == nil || now.Before(*cur.RetryAt)) {
+				if Settled(s, cur) || cur.State != v.Ready && (cur.RetryAt == nil || now.Before(*cur.RetryAt)) {
 					continue
 				}
 				rev, it, num, s = c.Pick(cur.State == v.Ready, r.Revision, cur.Revision), c.Pick(cur.State == v.Ready, 1, cur.Iteration), c.Pick(cur.State == v.Ready, 1, cur.Number+1), lookup(cur)
@@ -605,11 +760,12 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 				continue
 			}
 			if cur != nil && cur.State == v.Ready {
-				cur.Actor, cur.Epoch, cur.State, cur.StartedAt, cur.Deadline, r.State = actor, r.Control.Epoch, v.Started, now, stepDeadline(s, now), v.Running
+				cur.Actor, cur.Epoch, cur.State, cur.StartedAt, cur.Deadline, r.State = actor, r.Control.Epoch, v.Started, now, clampCutoverDeadline(r, s.ID, stepDeadline(s, now)), v.Running
 			} else if len(r.Steps) >= MaxAttemptHistory {
 				r.Control.Mode, r.Control.Reason, r.State = v.Suspended, "attempt history limit", v.Paused
 			} else {
 				a := Start(r, s, it, num, rev, actor, now)
+				a.Deadline = clampCutoverDeadline(r, s.ID, a.Deadline)
 				if a.Type == "rollback" && a.State == v.Started {
 					a.State, a.EndedAt = v.Succeeded, &now
 					Drain(r, "rollback", actor, "workflow requested rollback")

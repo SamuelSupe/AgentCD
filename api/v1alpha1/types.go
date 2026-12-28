@@ -19,7 +19,7 @@ const (
 
 var (
 	Actions        = map[string]ActionFields{"deploy": {"name image replicas track", "port ports container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track", "port targetPort ports minReady drainSeconds localTrafficMode"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady ports localTrafficMode"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
-	EventTypes     = strings.Fields("artifact.registered release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
+	EventTypes     = strings.Fields("artifact.registered release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.completed release.hook_completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
 	actionResource = map[string]string{"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment", "config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute"}
 )
 
@@ -196,6 +196,7 @@ type JobTemplate struct {
 	ServiceAccount  string     `json:"serviceAccount"`
 	Interpreter     string     `json:"interpreter"`
 	Script          string     `json:"script"`
+	SecretRefs      []string   `json:"secretRefs,omitempty"`
 	Direct          bool       `json:"direct,omitempty"`
 	BoundTarget     *Target    `json:"boundTarget,omitempty"`
 	RequireEvidence bool       `json:"requireEvidence,omitempty"`
@@ -268,6 +269,7 @@ type Application struct {
 	ArtifactPolicy ArtifactPolicy  `json:"artifactPolicy,omitzero"`
 	Retention      Retention       `json:"retention,omitzero"`
 	Patrol         PatrolPolicy    `json:"patrol,omitzero"`
+	Hooks          *ReleaseHooks   `json:"hooks,omitempty"`
 	ServicePort    int             `json:"servicePort,omitempty"`
 	Target         Target          `json:"target"`
 	Strategy       string          `json:"strategy"`
@@ -286,6 +288,51 @@ type Application struct {
 	ArtifactSource *ArtifactSource `json:"artifactSource,omitempty"`
 	Versions       []Artifact      `json:"versions"`
 	Risk           RiskPolicy      `json:"risk"`
+}
+type ReleaseHooks struct {
+	PreDeploy    *HookSpec `json:"preDeploy,omitempty"`
+	PostDeploy   *HookSpec `json:"postDeploy,omitempty"`
+	PrePromote   *HookSpec `json:"prePromote,omitempty"`
+	PostPromote  *HookSpec `json:"postPromote,omitempty"`
+	PostRollback *HookSpec `json:"postRollback,omitempty"`
+}
+type HookSpec struct {
+	Template       string `json:"template"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	OnFailure      string `json:"onFailure,omitempty"`
+	OnInconclusive string `json:"onInconclusive,omitempty"`
+	OnTimeout      string `json:"onTimeout,omitempty"`
+	RunOnBootstrap bool   `json:"runOnBootstrap,omitempty"`
+}
+type ReleaseHooksSnapshot struct {
+	Service        string                `json:"service"`
+	Services       []string              `json:"services,omitempty"`
+	PreviewService string                `json:"previewService"`
+	ServicePort    int                   `json:"servicePort"`
+	Ports          []PortSpec            `json:"ports,omitempty"`
+	RouteHost      string                `json:"routeHost,omitempty"`
+	RoutePath      string                `json:"routePath,omitempty"`
+	Order          []string              `json:"order,omitempty"`
+	Specs          map[string]PinnedHook `json:"specs,omitempty"`
+}
+type PinnedHook struct {
+	Template       string `json:"template"`
+	TemplateDigest string `json:"templateDigest"`
+	TimeoutSeconds int    `json:"timeoutSeconds"`
+	OnFailure      string `json:"onFailure"`
+	OnInconclusive string `json:"onInconclusive"`
+	OnTimeout      string `json:"onTimeout"`
+	Skipped        string `json:"skipped,omitempty"`
+}
+type HookEvidence struct {
+	Stage         string             `json:"stage"`
+	Outcome       string             `json:"outcome"`
+	Code          string             `json:"code,omitempty"`
+	Summary       string             `json:"summary,omitempty"`
+	Metrics       map[string]float64 `json:"metrics,omitempty"`
+	Baseline      map[string]float64 `json:"baseline,omitempty"`
+	EvidenceRefs  []string           `json:"evidenceRefs,omitempty"`
+	OutputInvalid bool               `json:"outputInvalid,omitempty"`
 }
 type Slot struct {
 	Deployment string `json:"deployment"`
@@ -368,24 +415,25 @@ type ApplicationState struct {
 	LastRelease    string      `json:"lastReleaseId,omitempty"`
 }
 type ReleaseRecord struct {
-	FinalOutcome      *DeliveryOutcome `json:"finalOutcome,omitempty"`
-	RollbackLimits    []RollbackLimit  `json:"rollbackLimits,omitempty"`
-	ApprovalPolicy    ApprovalPolicy   `json:"approvalPolicy,omitzero"`
-	Approval          *Approval        `json:"approval,omitempty"`
-	ArtifactPolicy    ArtifactPolicy   `json:"artifactPolicy,omitzero"`
-	Parent            string           `json:"previousReleaseId,omitempty"`
-	PromotedAt        *time.Time       `json:"promotedAt,omitempty"`
-	RestoredAt        *time.Time       `json:"restoredAt,omitempty"`
-	ApplicationDigest string           `json:"applicationDigest"`
-	TopologyDigest    string           `json:"topologyDigest"`
-	Generation        int64            `json:"baseGeneration"`
-	Strategy          string           `json:"strategy"`
-	Stable            *VersionRef      `json:"stable,omitempty"`
-	Candidate         VersionRef       `json:"candidate"`
-	Risk              RiskPolicy       `json:"risk"`
-	Result            string           `json:"result,omitempty"`
-	Incident          *Incident        `json:"incident,omitempty"`
-	Protection        *Protection      `json:"protection,omitempty"`
+	FinalOutcome      *DeliveryOutcome      `json:"finalOutcome,omitempty"`
+	RollbackLimits    []RollbackLimit       `json:"rollbackLimits,omitempty"`
+	ApprovalPolicy    ApprovalPolicy        `json:"approvalPolicy,omitzero"`
+	Approval          *Approval             `json:"approval,omitempty"`
+	ArtifactPolicy    ArtifactPolicy        `json:"artifactPolicy,omitzero"`
+	Hooks             *ReleaseHooksSnapshot `json:"hooks,omitempty"`
+	Parent            string                `json:"previousReleaseId,omitempty"`
+	PromotedAt        *time.Time            `json:"promotedAt,omitempty"`
+	RestoredAt        *time.Time            `json:"restoredAt,omitempty"`
+	ApplicationDigest string                `json:"applicationDigest"`
+	TopologyDigest    string                `json:"topologyDigest"`
+	Generation        int64                 `json:"baseGeneration"`
+	Strategy          string                `json:"strategy"`
+	Stable            *VersionRef           `json:"stable,omitempty"`
+	Candidate         VersionRef            `json:"candidate"`
+	Risk              RiskPolicy            `json:"risk"`
+	Result            string                `json:"result,omitempty"`
+	Incident          *Incident             `json:"incident,omitempty"`
+	Protection        *Protection           `json:"protection,omitempty"`
 }
 type Protection struct {
 	Phase     string    `json:"phase"`
@@ -593,25 +641,28 @@ type Operation struct {
 	Evidence       string         `json:"evidence,omitempty"`
 }
 type JobStatus struct {
-	Effect          JobEffect  `json:"effect,omitzero"`
-	Name            string     `json:"name"`
-	UID             string     `json:"uid,omitempty"`
-	ScriptDigest    string     `json:"scriptDigest"`
-	Template        string     `json:"template"`
-	Interpreter     string     `json:"interpreter"`
-	Direct          bool       `json:"direct,omitempty"`
-	Image           string     `json:"image"`
-	Identity        string     `json:"identity"`
-	Pod             string     `json:"pod,omitempty"`
-	PodUID          string     `json:"podUid,omitempty"`
-	ExitCode        *int       `json:"exitCode,omitempty"`
-	CancelRequested bool       `json:"cancelRequested,omitempty"`
-	Stopped         bool       `json:"stopped,omitempty"`
-	Terminal        string     `json:"terminal,omitempty"`
-	PodsObserved    int        `json:"podsObserved,omitempty"`
-	CancelError     string     `json:"cancelError,omitempty"`
-	RequireEvidence bool       `json:"requireEvidence,omitempty"`
-	LastObserved    *time.Time `json:"lastObservedAt,omitempty"`
+	Effect          JobEffect     `json:"effect,omitzero"`
+	Name            string        `json:"name"`
+	UID             string        `json:"uid,omitempty"`
+	ScriptDigest    string        `json:"scriptDigest"`
+	EnvDigest       string        `json:"envDigest,omitempty"`
+	SecretRefs      []string      `json:"secretRefs,omitempty"`
+	Template        string        `json:"template"`
+	Interpreter     string        `json:"interpreter"`
+	Direct          bool          `json:"direct,omitempty"`
+	Image           string        `json:"image"`
+	Identity        string        `json:"identity"`
+	Pod             string        `json:"pod,omitempty"`
+	PodUID          string        `json:"podUid,omitempty"`
+	ExitCode        *int          `json:"exitCode,omitempty"`
+	CancelRequested bool          `json:"cancelRequested,omitempty"`
+	Stopped         bool          `json:"stopped,omitempty"`
+	Terminal        string        `json:"terminal,omitempty"`
+	PodsObserved    int           `json:"podsObserved,omitempty"`
+	CancelError     string        `json:"cancelError,omitempty"`
+	RequireEvidence bool          `json:"requireEvidence,omitempty"`
+	Hook            *HookEvidence `json:"hook,omitempty"`
+	LastObserved    *time.Time    `json:"lastObservedAt,omitempty"`
 }
 type Attempt struct {
 	Review          *GateReview `json:"review,omitempty"`
@@ -1054,7 +1105,29 @@ func (a Application) ServiceLocalTrafficMode(name string) string {
 }
 func (a Application) IsMultiPort() bool    { return len(a.Ports) > 1 }
 func (a Application) IsMultiService() bool { return len(a.Services) > 1 }
-func (p ApprovalPolicy) Required() int     { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
+func (h *ReleaseHooks) Empty() bool {
+	return h == nil || h.PreDeploy == nil && h.PostDeploy == nil && h.PrePromote == nil && h.PostPromote == nil && h.PostRollback == nil
+}
+func (h *ReleaseHooks) Spec(stage string) *HookSpec {
+	if h == nil {
+		return nil
+	}
+	switch stage {
+	case "preDeploy":
+		return h.PreDeploy
+	case "postDeploy":
+		return h.PostDeploy
+	case "prePromote":
+		return h.PrePromote
+	case "postPromote":
+		return h.PostPromote
+	case "postRollback":
+		return h.PostRollback
+	default:
+		return nil
+	}
+}
+func (p ApprovalPolicy) Required() int { return map[string]int{"independent": 1, "dual": 2}[p.Mode] }
 func (p ApprovalPolicy) Open(now time.Time) bool {
 	at := now.UTC().Format("15:04")
 	return p.StartUTC == "" && p.EndUTC == "" || p.StartUTC > p.EndUTC && (at >= p.StartUTC || at < p.EndUTC) || p.StartUTC <= p.EndUTC && at >= p.StartUTC && at < p.EndUTC

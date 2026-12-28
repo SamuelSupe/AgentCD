@@ -161,13 +161,24 @@ func (s *snapshot) eachRule(actor string, t *v.Target, fn func(*compiledDoc, *co
 		}
 	}
 }
+func (r *compiledRule) validSecretRefs(refs []string) bool {
+	if len(refs) > 2 {
+		return false
+	}
+	for i, s := range refs {
+		if !workflow.Name(s) || slices.Contains(refs[:i], s) || !r.res[kSec].has(s) {
+			return false
+		}
+	}
+	return true
+}
 func (r *compiledRule) jobFor(t v.Target, name string) *v.JobTemplate {
 	i := slices.IndexFunc(r.Jobs, func(j v.JobTemplate) bool { return j.Name == name })
 	if i < 0 || slices.IndexFunc(r.Jobs[i+1:], func(j v.JobTemplate) bool { return j.Name == name }) >= 0 {
 		return nil
 	}
 	j, x := &r.Jobs[i], JobEffect(r.Jobs[i])
-	return c.Pick((j.BoundTarget == nil || *j.BoundTarget == t) && workflow.Name(j.Name) && workflow.Name(j.ServiceAccount) && PinnedImage(j.Image) && c.OneOf(j.Purpose, "check", "migration") && strings.HasPrefix(j.Interpreter, "/") && !strings.Contains(j.Interpreter, "\x00") && j.Script != "" && len(j.Script) <= 16<<10 && !strings.Contains(j.Script, "\x00") && (!j.Direct || j.BoundTarget != nil) && len(x.Instructions) <= 256 && !strings.ContainsAny(x.Instructions, "\x00\r\n") && (x.Verification == "externalReceipt" || x.Verification == "jobExit" && !j.RequireEvidence && !j.Direct && j.Purpose != "migration" && x.Type == "none") && (x.Type == "none" && !j.Direct && j.Purpose != "migration" && x.Reversibility == "notApplicable" || c.OneOf(x.Type, "cluster", "database", "external") && c.OneOf(x.Reversibility, "compensatable", "irreversible")), j, nil)
+	return c.Pick((j.BoundTarget == nil || *j.BoundTarget == t) && workflow.Name(j.Name) && workflow.Name(j.ServiceAccount) && PinnedImage(j.Image) && c.OneOf(j.Purpose, "check", "migration") && strings.HasPrefix(j.Interpreter, "/") && !strings.Contains(j.Interpreter, "\x00") && j.Script != "" && len(j.Script) <= 16<<10 && !strings.Contains(j.Script, "\x00") && (!j.Direct || j.BoundTarget != nil) && r.validSecretRefs(j.SecretRefs) && len(x.Instructions) <= 256 && !strings.ContainsAny(x.Instructions, "\x00\r\n") && (x.Verification == "externalReceipt" || x.Verification == "jobExit" && !j.RequireEvidence && !j.Direct && j.Purpose != "migration" && x.Type == "none") && (x.Type == "none" && !j.Direct && j.Purpose != "migration" && x.Reversibility == "notApplicable" || c.OneOf(x.Type, "cluster", "database", "external") && c.OneOf(x.Reversibility, "compensatable", "irreversible")), j, nil)
 }
 func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 	at := a.Type
@@ -308,6 +319,13 @@ func JobEffect(j v.JobTemplate) v.JobEffect {
 	x.Reversibility = cmp.Or(x.Reversibility, c.Pick(x.Type == "none", "notApplicable", "irreversible"))
 	x.Verification = cmp.Or(x.Verification, c.Pick(j.RequireEvidence || j.Direct || j.Purpose == "migration" || x.Type != "none", "externalReceipt", "jobExit"))
 	return x
+}
+func HookTemplateEligible(j *v.JobTemplate) bool {
+	if j == nil {
+		return false
+	}
+	x := JobEffect(*j)
+	return j.Purpose == "check" && !j.Direct && !j.RequireEvidence && x.Type == "none" && x.Reversibility == "notApplicable" && x.Verification == "jobExit"
 }
 func TemplateRisks(_ context.Context, p Access, who string, t v.Target) (risks []v.TemplateRisk, err error) {
 	s, _ := p.(*snapshot)

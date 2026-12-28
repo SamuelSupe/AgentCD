@@ -348,6 +348,19 @@ spec:
                       minItems: 1
                       items:
                         type: string
+                    jobs:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          secretRefs:
+                            type: array
+                            maxItems: 2
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 63
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true
@@ -392,6 +405,14 @@ spec:
               message: multiple services require blueGreen strategy
             - rule: "!has(self.ports) || size(self.ports) == 1 || self.strategy == 'blueGreen'"
               message: multiple ports require blueGreen strategy
+            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : 300)"
+              message: postPromote hook timeoutSeconds must be strictly less than risk.decisionTimeoutSeconds
+            - rule: "!has(self.hooks) || !has(self.hooks.prePromote) || !has(self.hooks.prePromote.runOnBootstrap) || !self.hooks.prePromote.runOnBootstrap"
+              message: prePromote hook cannot run on bootstrap releases
+            - rule: "!has(self.hooks) || !has(self.hooks.postRollback) || !has(self.hooks.postRollback.runOnBootstrap) || !self.hooks.postRollback.runOnBootstrap"
+              message: postRollback hook cannot run on bootstrap releases
+            - rule: "self.strategy != 'canary' || !has(self.hooks) || (10 + 3 * (has(self.percentages) ? size(self.percentages) : 0) + (has(self.hooks.preDeploy) ? 1 : 0) + (has(self.hooks.postDeploy) ? 1 : 0) + (has(self.hooks.prePromote) ? 1 : 0) + (has(self.hooks.postPromote) ? 1 : 0)) <= 32"
+              message: canary stages and lifecycle hooks exceed the 32-step workflow limit
             properties:
               target:
                 type: object
@@ -437,6 +458,59 @@ spec:
                   mode: {type: string, enum: ["ignore", "notify", "approval", "auto"]}
                   intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
                   graceSeconds: {type: integer, minimum: 5, maximum: 86400}
+              hooks:
+                type: object
+                properties:
+                  preDeploy:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  postDeploy:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  prePromote:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block]}
+                      onInconclusive: {type: string, enum: [block]}
+                      onTimeout: {type: string, enum: [block]}
+                      runOnBootstrap: {type: boolean}
+                  postPromote:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [review, rollback, pause]}
+                      onInconclusive: {type: string, enum: [review, pause, rollback]}
+                      onTimeout: {type: string, enum: [review, pause, rollback]}
+                      runOnBootstrap: {type: boolean}
+                  postRollback:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [recoveryRequired]}
+                      onInconclusive: {type: string, enum: [recoveryRequired]}
+                      onTimeout: {type: string, enum: [recoveryRequired]}
+                      runOnBootstrap: {type: boolean}
               strategy:
                 type: string
                 enum: [canary, blueGreen]
