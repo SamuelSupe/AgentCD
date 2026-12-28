@@ -51,6 +51,9 @@ func (l *lock) retire() {
 		l.cancel()
 	}
 }
+func (l *lock) Create(context.Context, resourcelock.LeaderElectionRecord) error {
+	return errors.New("missing agentcd-leader Lease, apply deploy/rbac.yaml")
+}
 func (l *lock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []byte, error) {
 	rec, data, err := l.LeaseLock.Get(ctx)
 	if err == nil && rec.HolderIdentity != l.Identity() {
@@ -63,9 +66,6 @@ func (l *lock) Get(ctx context.Context) (*resourcelock.LeaderElectionRecord, []b
 		}
 	}
 	return rec, data, err
-}
-func (l *lock) Create(context.Context, resourcelock.LeaderElectionRecord) error {
-	return errors.New("missing agentcd-leader Lease, apply deploy/rbac.yaml")
 }
 func (l *lock) Update(ctx context.Context, rec resourcelock.LeaderElectionRecord) error {
 	start := time.Now()
@@ -94,19 +94,18 @@ func New(election, checks coordination.CoordinationV1Interface, namespace, pod, 
 	return t, err
 }
 func (t *Term) lease(ctx context.Context) (*coordinationv1.Lease, string, error) {
-	l, err := t.leases.Get(ctx, Name, metav1.GetOptions{})
-	if err != nil || l.Spec.HolderIdentity == nil {
+	if l, err := t.leases.Get(ctx, Name, metav1.GetOptions{}); err != nil || l.Spec.HolderIdentity == nil {
 		return l, "", err
+	} else {
+		return l, *l.Spec.HolderIdentity, nil
 	}
-	return l, *l.Spec.HolderIdentity, nil
 }
 func (t *Term) Run(ctx context.Context, start func(context.Context) error) error {
 	election, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t.lock.cancel = cancel
-	done := make(chan struct{})
+	done, err := make(chan struct{}), ErrLost
 	go func() { defer close(done); t.elector.Run(election) }()
-	err := ErrLost
 	select {
 	case lead := <-t.started:
 		if lead.Err() == nil && t.Active() {
@@ -126,23 +125,24 @@ func (t *Term) Active() bool {
 	return at != nil && !t.lock.stopped.Load() && time.Since(*at) < renewDeadline
 }
 func (t *Term) RestoreFloor(ctx context.Context) (time.Time, error) {
-	l, _, err := t.lease(ctx)
-	if err != nil || l.Annotations[RestoredAt] == "" {
+	if l, _, err := t.lease(ctx); err != nil || l.Annotations[RestoredAt] == "" {
 		return time.Time{}, err
+	} else {
+		return time.Parse(time.RFC3339Nano, l.Annotations[RestoredAt])
 	}
-	return time.Parse(time.RFC3339Nano, l.Annotations[RestoredAt])
 }
 func (t *Term) Peer(ctx context.Context) string {
 	if t.lock.stopped.Load() || t.lock.renewed.Load() != nil {
 		return ""
 	}
-	_, holder, err := t.lease(ctx)
-	host, _, _ := strings.Cut(holder, "/")
-	own, _, _ := strings.Cut(t.lock.Identity(), "/")
-	if err != nil || own == "" || own == host || net.ParseIP(host) == nil {
-		return ""
+	if _, holder, err := t.lease(ctx); err == nil {
+		host, _, _ := strings.Cut(holder, "/")
+		own, _, _ := strings.Cut(t.lock.Identity(), "/")
+		if own != "" && own != host && net.ParseIP(host) != nil {
+			return host
+		}
 	}
-	return host
+	return ""
 }
 func (t *Term) Check(ctx context.Context) error {
 	if !t.Active() {
@@ -150,11 +150,9 @@ func (t *Term) Check(ctx context.Context) error {
 	}
 	check, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_, holder, err := t.lease(check)
-	if err != nil {
+	if _, holder, err := t.lease(check); err != nil {
 		return fmt.Errorf("check controller lease: %w", err)
-	}
-	if holder != t.lock.Identity() {
+	} else if holder != t.lock.Identity() {
 		t.lock.retire()
 	}
 	if !t.Active() {
@@ -178,11 +176,11 @@ func (t *Term) Release(ctx context.Context) error {
 	if t.lock.renewed.Load() == nil {
 		return nil
 	}
-	l, holder, err := t.lease(ctx)
-	if err != nil || holder != t.lock.Identity() {
+	if l, holder, err := t.lease(ctx); err != nil || holder != t.lock.Identity() {
+		return err
+	} else {
+		l.Spec.HolderIdentity = nil
+		_, err = t.leases.Update(ctx, l, metav1.UpdateOptions{})
 		return err
 	}
-	l.Spec.HolderIdentity = nil
-	_, err = t.leases.Update(ctx, l, metav1.UpdateOptions{})
-	return err
 }

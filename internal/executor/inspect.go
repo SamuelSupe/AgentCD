@@ -30,27 +30,27 @@ type (
 	}
 )
 
-func isClusterIP(svc *obj) bool {
-	return textAt(svc, "spec", "type") == "ClusterIP" && textAt(svc, "spec", "clusterIP") != "None" && field(svc, "spec", "publishNotReadyAddresses") != true
+func isClusterIP(s *obj) bool {
+	return textAt(s, "spec", "type") == "ClusterIP" && textAt(s, "spec", "clusterIP") != "None" && field(s, "spec", "publishNotReadyAddresses") != true
 }
-func matchesSelector(selector, podLabels M) bool {
-	if len(selector) == 0 {
+func matchesSelector(sel, podLabels M) bool {
+	if len(sel) == 0 {
 		return false
 	}
-	for k, val := range selector {
+	for k, val := range sel {
 		if podLabels[k] != val {
 			return false
 		}
 	}
 	return true
 }
-func threatens(selector M, dep *obj, after v.Patch, minimum int, adoptedDepUID string) bool {
-	if (adoptedDepUID == "" || string(dep.GetUID()) != adoptedDepUID) && !matchesSelector(selector, mapAt(dep, "spec", "template", "metadata", "labels")) {
+func threatens(sel M, dep *obj, after v.Patch, minimum int, adoptedUID string) bool {
+	if (adoptedUID == "" || string(dep.GetUID()) != adoptedUID) && !matchesSelector(sel, mapAt(dep, "spec", "template", "metadata", "labels")) {
 		return false
 	}
-	for _, pair := range [][2]string{{"track", trackLabel}, {"application", appLabel}} {
-		if val, ok := after[pair[0]]; ok {
-			if selVal, has := selector[pair[1]]; has && val != selVal {
+	for _, p := range [][2]string{{"track", trackLabel}, {"application", appLabel}} {
+		if val, ok := after[p[0]]; ok {
+			if want, has := sel[p[1]]; has && val != want {
 				return true
 			}
 		}
@@ -59,13 +59,14 @@ func threatens(selector M, dep *obj, after v.Patch, minimum int, adoptedDepUID s
 	return hasRep && pick(val != nil, valueInt(val), 1) < minimum
 }
 func (k *Kubernetes) serviceBackend(ctx context.Context, svc *obj, t v.Target, port int) error {
-	spec := mapAt(svc, "spec")
-	if p, err := one(spec, "ports"); err == nil && valueInt(p["port"]) == port && spec["type"] == "ClusterIP" && svc.GetDeletionTimestamp() == nil {
-		if textAt(svc, "spec", "selector", appLabel) == t.App {
-			return nil
+	if spec := mapAt(svc, "spec"); svc.GetDeletionTimestamp() == nil && spec["type"] == "ClusterIP" {
+		if p, err := one(spec, "ports"); err == nil && valueInt(p["port"]) == port {
+			if textAt(svc, "spec", "selector", appLabel) == t.App {
+				return nil
+			}
+			_, err = k.originalOwner(ctx, t, v.Resource{Kind: "Service", Name: svc.GetName()}, string(svc.GetUID()), mapAt(svc, "spec", "selector"))
+			return err
 		}
-		_, err = k.originalOwner(ctx, t, v.Resource{Kind: "Service", Name: svc.GetName()}, string(svc.GetUID()), mapAt(svc, "spec", "selector"))
-		return err
 	}
 	return v.Err(422, "INVALID_BACKEND", "Service %s must select this application and expose the requested port", svc.GetName())
 }
@@ -75,8 +76,8 @@ func podReady(o *obj) bool {
 		return c["type"] == "Ready" && c["status"] == "True"
 	})
 }
-func (k *Kubernetes) podsForSelector(ctx context.Context, t v.Target, selector M, depUID string) (map[string]bool, error) {
-	ready, _, err := k.selectedPods(ctx, t, selector, depUID)
+func (k *Kubernetes) podsForSelector(ctx context.Context, t v.Target, sel M, depUID string) (map[string]bool, error) {
+	ready, _, err := k.selectedPods(ctx, t, sel, depUID)
 	return ready, err
 }
 func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, depUID string) (ready map[string]bool, items []obj, err error) {
@@ -89,8 +90,7 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 		sel[key] = s
 	}
 	l := must(k.client(t, "Pod").List(ctx, metav1.ListOptions{LabelSelector: sel.String()}))
-	ready, selected := map[string]bool{}, map[string]bool{}
-	var setName string
+	ready, selected, setName := map[string]bool{}, map[string]bool{}, ""
 	for i := range l.Items {
 		o := &l.Items[i]
 		if depUID != "" {
@@ -116,7 +116,7 @@ func (k *Kubernetes) readyService(ctx context.Context, t v.Target, svc *obj, min
 	}
 	return k.verifyEndpoints(ctx, t, svc, minimum, pods, 0)
 }
-func (k *Kubernetes) walkEndpoints(ctx context.Context, t v.Target, svc *obj, fn func(s *obj, uid string, eps []any) error) error {
+func (k *Kubernetes) walkEndpoints(ctx context.Context, t v.Target, svc *obj, fn func(*obj, string, []any) error) error {
 	l, err := k.client(t, "EndpointSlice").List(ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + svc.GetName()})
 	for i := 0; err == nil && i < len(l.Items); i++ {
 		if s := &l.Items[i]; s.GetDeletionTimestamp() == nil {
@@ -125,43 +125,34 @@ func (k *Kubernetes) walkEndpoints(ctx context.Context, t v.Target, svc *obj, fn
 	}
 	return err
 }
-func (k *Kubernetes) verifyEndpoints(ctx context.Context, t v.Target, svc *obj, minimum int, pods map[string]bool, adoptionPort int) error {
+func (k *Kubernetes) verifyEndpoints(ctx context.Context, t v.Target, svc *obj, minimum int, pods map[string]bool, adoptionPort int) (err error) {
+	defer catch(&err)
 	seen := map[string]bool{}
-	if err := k.walkEndpoints(ctx, t, svc, func(s *obj, uid string, eps []any) error {
+	check(k.walkEndpoints(ctx, t, svc, func(s *obj, uid string, eps []any) error {
 		owned := uid == string(svc.GetUID())
 		if adoptionPort != 0 && len(eps) > 0 {
-			if port, err := one(s.Object, "ports"); !owned || err != nil || port["protocol"] != "TCP" || valueInt(port["port"]) != adoptionPort {
-				return v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName())
-			}
+			port, perr := one(s.Object, "ports")
+			ensure(owned && perr == nil && port["protocol"] == "TCP" && valueInt(port["port"]) == adoptionPort, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
 		}
-		if !owned {
-			return nil
-		}
-		for _, raw := range eps {
+		for _, raw := range pick(owned, eps, nil) {
 			if item := as[M](raw); at[M](item, "conditions")["ready"] == true {
 				podUID := at[string](at[M](item, "targetRef"), "uid")
-				if !pods[podUID] {
-					return v.Err(409, "BACKENDS_CONVERGING", "Service %s still includes a stale backend", svc.GetName())
-				}
+				ensure(pods[podUID], v.Err(409, "BACKENDS_CONVERGING", "Service %s still includes a stale backend", svc.GetName()))
 				seen[podUID] = true
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	if len(seen) < minimum {
-		return v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s has %d verified backends, need %d", svc.GetName(), len(seen), minimum)
-	}
+	}))
+	ensure(len(seen) >= minimum, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s has %d verified backends, need %d", svc.GetName(), len(seen), minimum))
 	return nil
 }
 func deploymentFacts(o *obj) M {
 	desired, observed, available, updated := integer(o, "spec", "replicas"), integer(o, "status", "observedGeneration"), integer(o, "status", "availableReplicas"), integer(o, "status", "updatedReplicas")
 	list := sliceAt(o, "spec", "template", "spec", "containers")
-	containers := make([]M, 0, len(list))
-	for _, item := range list {
+	containers := make([]M, len(list))
+	for i, item := range list {
 		c := as[M](item)
-		containers = append(containers, M{"name": c["name"], "image": c["image"], "envFrom": c["envFrom"]})
+		containers[i] = M{"name": c["name"], "image": c["image"], "envFrom": c["envFrom"]}
 	}
 	return M{"name": o.GetName(), "uid": string(o.GetUID()), "generation": o.GetGeneration(), "observedGeneration": observed,
 		"replicas": desired, "updated": updated, "available": available, "containers": containers,
@@ -169,29 +160,27 @@ func deploymentFacts(o *obj) M {
 		"track": field(o, "spec", "template", "metadata", "labels", trackLabel)}
 }
 func (k *Kubernetes) endpoints(ctx context.Context, t v.Target, svc *obj) (M, error) {
-	name := svc.GetName()
 	if svc.GetDeletionTimestamp() != nil {
-		return nil, drift(v.Resource{Kind: "Service", Name: name}, "deletion in progress")
+		return nil, drift(v.Resource{Kind: "Service", Name: svc.GetName()}, "deletion in progress")
 	}
 	backends, count, ready := []M{}, 0, 0
 	err := k.walkEndpoints(ctx, t, svc, func(_ *obj, uid string, eps []any) error {
-		if uid != "" && uid != string(svc.GetUID()) {
-			return nil
-		}
-		for _, item := range eps {
-			ep := as[M](item)
-			cond := at[M](ep, "conditions")
-			count++
-			if cond["ready"] == true {
-				ready++
-			}
-			if len(backends) < 24 {
-				backends = append(backends, M{"addresses": ep["addresses"], "pod": at[M](ep, "targetRef")["name"], "ready": cond["ready"]})
+		if uid == "" || uid == string(svc.GetUID()) {
+			for _, item := range eps {
+				ep := as[M](item)
+				cond := at[M](ep, "conditions")
+				count++
+				if cond["ready"] == true {
+					ready++
+				}
+				if len(backends) < 24 {
+					backends = append(backends, M{"addresses": ep["addresses"], "pod": at[M](ep, "targetRef")["name"], "ready": cond["ready"]})
+				}
 			}
 		}
 		return nil
 	})
-	return M{"service": name, "uid": string(svc.GetUID()), "count": count, "ready": ready, "backends": backends, "truncated": count > len(backends)}, err
+	return M{"service": svc.GetName(), "uid": string(svc.GetUID()), "count": count, "ready": ready, "backends": backends, "truncated": count > len(backends)}, err
 }
 func owner(o *obj, kind string) string { return string(ownerRef(o, kind).UID) }
 func ownerRef(o *obj, kind string) metav1.OwnerReference {
@@ -272,9 +261,8 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 		}
 	}
 	sets := must(k.podOwners(ctx, t, allowed, ""))
-	list := must(k.client(t, "Pod").List(ctx, metav1.ListOptions{}))
-	for i := range list.Items {
-		if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] && len(pods) < 100 {
+	for i, list := 0, must(k.client(t, "Pod").List(ctx, metav1.ListOptions{})); i < len(list.Items) && len(pods) < 100; i++ {
+		if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] {
 			pods = append(pods, M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")})
 		}
 	}
@@ -284,10 +272,7 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 func (k *Kubernetes) Stopped(ctx context.Context, t v.Target, op v.Operation) (bool, error) {
 	if c := op.Change; c != nil && c.Remove {
 		o, err := k.get(ctx, t, c.Resource)
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return err == nil && c.UID != "" && string(o.GetUID()) == c.UID && o.GetDeletionTimestamp() == nil, err
+		return err == nil && c.UID != "" && string(o.GetUID()) == c.UID && o.GetDeletionTimestamp() == nil, pick[error](apierrors.IsNotFound(err), nil, err)
 	}
 	if op.Job == nil {
 		return true, nil
@@ -306,12 +291,10 @@ func (k *Kubernetes) Stopped(ctx context.Context, t v.Target, op v.Operation) (b
 	pods, err := k.jobPods(ctx, t, j.Name, j.UID)
 	return err == nil && stoppedJob(o, pods), err
 }
-func adoptionConflict(r v.Resource, why string) error {
-	return v.Err(409, "ADOPTION_CONFLICT", "%s: %s", r, why)
-}
+func adoptErr(r v.Resource, s string) error { return v.Err(409, "ADOPTION_CONFLICT", "%s: %s", r, s) }
 func (k *Kubernetes) AdoptionCandidate(ctx context.Context, app v.Application, slot v.Slot) (*v.AdoptionCandidate, error) {
 	dep, err := k.get(ctx, app.Target, v.Resource{Kind: "Deployment", Name: slot.Deployment})
-	if apierrors.IsNotFound(err) || err != nil || dep.GetDeletionTimestamp() != nil || metav1.GetControllerOf(dep) != nil || dep.GetLabels()[appLabel] != "" && dep.GetLabels()[appLabel] != app.Target.App {
+	if err != nil || dep.GetDeletionTimestamp() != nil || metav1.GetControllerOf(dep) != nil || dep.GetLabels()[appLabel] != "" && dep.GetLabels()[appLabel] != app.Target.App {
 		return nil, pick[error](apierrors.IsNotFound(err), nil, err)
 	}
 	c, err := containerMap(dep, app.Container)
@@ -327,25 +310,25 @@ func (k *Kubernetes) InspectAdoption(ctx context.Context, app v.Application, ver
 		r := v.Resource{Kind: "Deployment", Name: slot.Deployment}
 		if o, gerr := k.get(ctx, app.Target, r); !apierrors.IsNotFound(gerr) {
 			check(gerr)
-			ensure(dep == nil, adoptionConflict(r, "the other slot must be empty"))
+			ensure(dep == nil, adoptErr(r, "the other slot must be empty"))
 			dep, ref.Slot = o, slot
 		}
 	}
 	ensure(dep != nil, v.Err(409, "ADOPTION_CONFLICT", "expected one live Deployment in a declared slot"))
-	prev := v.Resource{Kind: "Service", Name: app.PreviewService}
-	if _, perr := k.get(ctx, app.Target, prev); !apierrors.IsNotFound(perr) {
+	if _, perr := k.get(ctx, app.Target, v.Resource{Kind: "Service", Name: app.PreviewService}); !apierrors.IsNotFound(perr) {
 		check(perr)
-		return ref, adoptionConflict(prev, "preview Service must be absent")
+		return ref, adoptErr(v.Resource{Kind: "Service", Name: app.PreviewService}, "preview Service must be absent")
 	}
 	c := must(containerMap(dep, app.Container))
 	for _, art := range app.Versions {
-		if version != "" && art.Version != version || c["image"] != art.Image || int64(art.Replicas) != integer(dep, "spec", "replicas") {
-			continue
-		}
-		ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
-		ref.Version, ref.Image, ref.Replicas, ref.ConfigMap, ref.ArtifactDigest = art.Version, art.Image, art.Replicas, art.ConfigMap, v.Digest(art)
-		if art.ConfigMap != "" {
-			ref.ConfigDigest = v.Digest(art.Config)
+		if version == "" || art.Version == version {
+			if c["image"] == art.Image && int64(art.Replicas) == integer(dep, "spec", "replicas") {
+				ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
+				ref.Version, ref.Image, ref.Replicas, ref.ConfigMap, ref.ArtifactDigest = art.Version, art.Image, art.Replicas, art.ConfigMap, v.Digest(art)
+				if art.ConfigMap != "" {
+					ref.ConfigDigest = v.Digest(art.Config)
+				}
+			}
 		}
 	}
 	ensure(ref.Version != "", v.Err(409, "ARTIFACT_MISMATCH", "register a version matching the live image and replica count"))
@@ -368,51 +351,48 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 	defer catch(&err)
 	t, state := app.Target, &v.Adoption{}
 	add := func(r v.Resource, o *obj) {
-		ensure(o.GetDeletionTimestamp() == nil && o.GetUID() != "" && metav1.GetControllerOf(o) == nil, adoptionConflict(r, "resource is being deleted or managed by another controller"))
-		ensure(o.GetLabels()[appLabel] == "" || o.GetLabels()[appLabel] == t.App, adoptionConflict(r, "labelled for another target"))
+		ensure(o.GetDeletionTimestamp() == nil && o.GetUID() != "" && metav1.GetControllerOf(o) == nil && (o.GetLabels()[appLabel] == "" || o.GetLabels()[appLabel] == t.App), adoptErr(r, "resource is deleting, foreign-owned or labelled for another target"))
 		state.Resources = append(state.Resources, baseline(r, o))
 	}
 	load := func(kind, name string) *obj {
 		r := v.Resource{Kind: kind, Name: name}
 		o, gerr := k.get(ctx, t, r)
-		ensure(!apierrors.IsNotFound(gerr), adoptionConflict(r, "resource is missing"))
+		ensure(!apierrors.IsNotFound(gerr), adoptErr(r, "resource is missing"))
 		check(gerr)
 		add(r, o)
 		return o
 	}
 	d := v.Resource{Kind: "Deployment", Name: ref.Slot.Deployment}
 	add(d, dep)
-	ensure(deploymentFacts(dep)["ready"] == true && field(dep, "spec", "paused") != true, adoptionConflict(d, "Deployment must be ready and unpaused"))
+	ensure(deploymentFacts(dep)["ready"] == true && field(dep, "spec", "paused") != true, adoptErr(d, "Deployment must be ready and unpaused"))
 	for key, want := range map[string]string{appLabel: t.App, trackLabel: ref.Slot.Track, instanceLabel: d.Name} {
 		label := textAt(dep, "spec", "template", "metadata", "labels", key)
-		ensure(label == "" || label == want, adoptionConflict(d, "Pod labels conflict with the declared slot"))
+		ensure(label == "" || label == want, adoptErr(d, "Pod labels conflict with the declared slot"))
 	}
 	fields := must(desired(dep, t, v.Action{Type: "deploy", Name: d.Name, Image: ref.Image, Container: app.Container, Replicas: &ref.Replicas, Port: app.Port, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}, "", false))
 	delete(fields, "track")
 	delete(fields, "application")
-	ensure(compare(dep, app.Container, fields) == nil, adoptionConflict(d, "container, port or configuration differs from the selected version"))
-	svc := load("Service", app.Service)
-	sel, sr := mapAt(svc, "spec", "selector"), v.Resource{Kind: "Service", Name: app.Service}
-	ensure(len(sel) > 0 && isClusterIP(svc), adoptionConflict(sr, "require a selector-based, non-headless ClusterIP Service with ready endpoints"))
+	ensure(compare(dep, app.Container, fields) == nil, adoptErr(d, "container, port or configuration differs from the selected version"))
+	svc, sr := load("Service", app.Service), v.Resource{Kind: "Service", Name: app.Service}
+	sel := mapAt(svc, "spec", "selector")
 	port, perr := one(mapAt(svc, "spec"), "ports")
 	c, cerr := containerMap(dep, app.Container)
-	ensure(perr == nil && cerr == nil, adoptionConflict(sr, "expected one port and a declared container"))
 	cp, cperr := one(c, "ports")
-	ensure(cperr == nil && port["protocol"] == "TCP" && cp["protocol"] == "TCP" && valueInt(port["port"]) == app.PublicPort() && (port["targetPort"] != nil && port["targetPort"] == cp["name"] || valueInt(port["targetPort"]) == app.Port), adoptionConflict(sr, "port or targetPort does not match the application"))
+	ensure(len(sel) > 0 && isClusterIP(svc) && perr == nil && cerr == nil && cperr == nil && port["protocol"] == "TCP" && cp["protocol"] == "TCP" && valueInt(port["port"]) == app.PublicPort() && (port["targetPort"] != nil && port["targetPort"] == cp["name"] || valueInt(port["targetPort"]) == app.Port), adoptErr(sr, "Service selector, type or port does not match the application"))
 	pods, selected, serr := k.selectedPods(ctx, t, sel, string(dep.GetUID()))
 	check(serr)
 	if report != nil {
 		report.runningPods(app, ref, pods, selected)
 	}
-	ensure(len(pods) == ref.Replicas, adoptionConflict(sr, "Service does not exclusively select all replicas"))
+	ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
 	check(k.verifyEndpoints(ctx, t, svc, ref.Replicas, pods, app.Port))
 	state.ServiceSelectorDigest = v.Digest(sel)
 	if ref.ConfigMap != "" {
-		ensure(matchesConfig(load("ConfigMap", ref.ConfigMap), ref.ConfigDigest), adoptionConflict(d, "need the matching immutable ConfigMap"))
+		ensure(matchesConfig(load("ConfigMap", ref.ConfigMap), ref.ConfigDigest), adoptErr(d, "need the matching immutable ConfigMap"))
 	}
 	if rt := app.Route; rt != nil {
 		route := load("HTTPRoute", rt.Name)
-		check(k.gatewayReady(ctx, t, rt.Gateway))
+		check(k.GatewayStatus(ctx, t, rt.Gateway))
 		check(stableRoute(app, route))
 	}
 	slot := pick(app.Slots[0] == ref.Slot, app.Slots[1], app.Slots[0])
@@ -423,24 +403,23 @@ func cloneSlot(dep, svc *obj, t v.Target, a v.Action) (next *obj, err error) {
 	defer catch(&err)
 	r := v.Resource{Kind: "Deployment", Name: dep.GetName()}
 	var selector metav1.LabelSelector
-	ensure(runtime.DefaultUnstructuredConverter.FromUnstructured(mapAt(dep, "spec", "selector"), &selector) == nil && len(selector.MatchLabels) > 0 && len(selector.MatchExpressions) == 0, adoptionConflict(r, "only matchLabels Deployment selectors are supported"))
+	ensure(runtime.DefaultUnstructuredConverter.FromUnstructured(mapAt(dep, "spec", "selector"), &selector) == nil && len(selector.MatchLabels) > 0 && len(selector.MatchExpressions) == 0, adoptErr(r, "only matchLabels Deployment selectors are supported"))
 	template, found, terr := unstructured.NestedMap(dep.Object, "spec", "template")
-	ensure(terr == nil && found, adoptionConflict(r, "missing Pod template"))
 	vols, _, _ := unstructured.NestedSlice(template, "spec", "volumes")
-	ensure(!slices.ContainsFunc(vols, func(raw any) bool {
+	ensure(terr == nil && found && !slices.ContainsFunc(vols, func(raw any) bool {
 		vol := as[M](raw)
 		return vol["persistentVolumeClaim"] != nil || vol["hostPath"] != nil
-	}), adoptionConflict(r, "a second slot cannot share persistent or host volumes"))
+	}), adoptErr(r, "missing Pod template or shared persistent/host volumes"))
 	svcLabels, ok, _ := unstructured.NestedStringMap(svc.Object, "spec", "selector")
 	labelsMap, _, _ := unstructured.NestedStringMap(template, "metadata", "labels")
-	ensure(ok && len(svcLabels) > 0 && len(labelsMap) > 0, adoptionConflict(r, "missing Service selector or Pod labels"))
+	ensure(ok && len(svcLabels) > 0 && len(labelsMap) > 0, adoptErr(r, "missing Service selector or Pod labels"))
 	for _, m := range []map[string]string{selector.MatchLabels, svcLabels} {
 		for key := range m {
 			delete(labelsMap, key)
 		}
 	}
 	labelsMap[appLabel], labelsMap[trackLabel], labelsMap[instanceLabel] = t.App, a.Track, a.Name
-	ensure(!labels.SelectorFromSet(selector.MatchLabels).Matches(labels.Set(labelsMap)) && !labels.SelectorFromSet(svcLabels).Matches(labels.Set(labelsMap)), adoptionConflict(r, "candidate would overlap the live selectors"))
+	ensure(!labels.SelectorFromSet(selector.MatchLabels).Matches(labels.Set(labelsMap)) && !labels.SelectorFromSet(svcLabels).Matches(labels.Set(labelsMap)), adoptErr(r, "candidate would overlap the live selectors"))
 	check(unstructured.SetNestedStringMap(template, labelsMap, "metadata", "labels"))
 	next = initial(t, a)
 	next.Object["spec"].(M)["template"] = template
@@ -453,42 +432,41 @@ func (k *Kubernetes) newObject(ctx context.Context, t *Task) (out *obj, err erro
 	defer catch(&err)
 	var dep, svc *obj
 	for _, b := range t.Release.Stable.Adopted.Resources {
-		if b.Resource.Kind != "Deployment" && b.Resource.Kind != "Service" {
-			continue
-		}
-		o := must(k.get(ctx, t.Target, b.Resource))
-		ensure(baseline(b.Resource, o) == b && o.GetDeletionTimestamp() == nil && metav1.GetControllerOf(o) == nil, drift(b.Resource, "adoption baseline changed"))
-		check(k.owned(ctx, t.Target, b.Resource, o))
-		if b.Resource.Kind == "Deployment" {
-			dep = o
-		} else {
-			svc = o
+		if b.Resource.Kind == "Deployment" || b.Resource.Kind == "Service" {
+			o := must(k.get(ctx, t.Target, b.Resource))
+			ensure(baseline(b.Resource, o) == b && o.GetDeletionTimestamp() == nil && metav1.GetControllerOf(o) == nil, drift(b.Resource, "adoption baseline changed"))
+			check(k.owned(ctx, t.Target, b.Resource, o))
+			if b.Resource.Kind == "Deployment" {
+				dep = o
+			} else {
+				svc = o
+			}
 		}
 	}
 	ensure(dep != nil && svc != nil, errors.New("missing adoption baseline"))
 	return cloneSlot(dep, svc, t.Target, t.Action)
 }
-func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource, uid string, selector M) (string, error) {
-	if uid != "" && len(selector) > 0 {
+func (k *Kubernetes) originalOwner(ctx context.Context, t v.Target, r v.Resource, uid string, sel M) (string, error) {
+	if uid != "" && len(sel) > 0 {
 		_, b, s, err := decodeBinding(ctx, k.DB, t, r)
 		if err != nil && !errors.Is(err, store.NotFound) {
 			return "", err
 		}
-		if err == nil && b.Target == t && b.Resource == r && s.UID == uid && s.Original != nil && s.Original.SelectorDigest == v.Digest(selector) && s.Original.DeploymentUID != "" {
+		if err == nil && b.Target == t && b.Resource == r && s.UID == uid && s.Original != nil && s.Original.SelectorDigest == v.Digest(sel) && s.Original.DeploymentUID != "" {
 			return s.Original.DeploymentUID, nil
 		}
 	}
 	return "", v.Err(409, "INVALID_BACKEND", "expected the managed or the verified original selector for this Service")
 }
-func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, uid string, selector M) (map[string]bool, error) {
+func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, uid string, sel M) (map[string]bool, error) {
 	var ownerUID string
-	if selector[appLabel] != t.App || selector[trackLabel] == nil {
+	if sel[appLabel] != t.App || sel[trackLabel] == nil {
 		var err error
-		if ownerUID, err = k.originalOwner(ctx, t, r, uid, selector); err != nil {
+		if ownerUID, err = k.originalOwner(ctx, t, r, uid, sel); err != nil {
 			return nil, err
 		}
 	}
-	return k.podsForSelector(ctx, t, selector, ownerUID)
+	return k.podsForSelector(ctx, t, sel, ownerUID)
 }
 func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	defer catch(&err)
@@ -497,12 +475,11 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	check(k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}}))
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch") {
-			j := workflow.Index(r.Plan, a.StepID)
-			if j < 0 || a.Change == nil {
-				break
+			if j := workflow.Index(r.Plan, a.StepID); j >= 0 && a.Change != nil {
+				ensure(must(k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoute: a.Change, Protect: r.Plan.Protect, Baselines: PendingBaselines(r)})), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+				return nil
 			}
-			ensure(must(k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoute: a.Change, Protect: r.Plan.Protect, Baselines: PendingBaselines(r)})), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
-			return nil
+			break
 		}
 	}
 	return v.Err(409, "NOT_READY", "no applied route for the waiting decision")
@@ -517,43 +494,32 @@ func (k *Kubernetes) owned(ctx context.Context, t v.Target, res v.Resource, o *o
 	}
 	return nil
 }
-func matchesConfig(o *obj, digest string) bool {
-	return o.Object["immutable"] == true && o.Object["binaryData"] == nil && v.Digest(o.Object["data"]) == digest
+func matchesConfig(o *obj, d string) bool {
+	return o.Object["immutable"] == true && o.Object["binaryData"] == nil && v.Digest(o.Object["data"]) == d
 }
 func (k *Kubernetes) VerifyConfig(ctx context.Context, t v.Target, ref v.VersionRef) string {
 	res := v.Resource{Kind: "ConfigMap", Name: ref.ConfigMap}
-	o, err := k.get(ctx, t, res)
-	switch {
-	case apierrors.IsNotFound(err):
-		return "CONFIG_MISSING"
-	case err != nil:
-		return "CONFIG_UNAVAILABLE"
-	case k.owned(ctx, t, res, o) != nil:
+	if o, err := k.get(ctx, t, res); err != nil {
+		return pick(apierrors.IsNotFound(err), "CONFIG_MISSING", "CONFIG_UNAVAILABLE")
+	} else if k.owned(ctx, t, res, o) != nil {
 		return "CONFIG_OWNERSHIP_CHANGED"
-	case !matchesConfig(o, ref.ConfigDigest):
-		return "CONFIG_MISMATCH"
+	} else {
+		return pick(matchesConfig(o, ref.ConfigDigest), "Available", "CONFIG_MISMATCH")
 	}
-	return "Available"
 }
 func (k *Kubernetes) ReuseConfig(ctx context.Context, t v.Target, art v.Artifact) (bool, error) {
 	if art.ConfigMap == "" {
 		return false, nil
 	}
 	res := v.Resource{Kind: "ConfigMap", Name: art.ConfigMap}
-	o, err := k.get(ctx, t, res)
-	if apierrors.IsNotFound(err) || err != nil {
+	if o, err := k.get(ctx, t, res); err != nil {
 		return false, pick[error](apierrors.IsNotFound(err), nil, err)
-	}
-	if err = k.owned(ctx, t, res, o); err != nil {
+	} else if err = k.owned(ctx, t, res, o); err != nil {
 		return false, err
-	}
-	if !matchesConfig(o, v.Digest(art.Config)) {
+	} else if !matchesConfig(o, v.Digest(art.Config)) {
 		return false, drift(res, "registered config differs from the retained immutable version")
 	}
 	return true, nil
-}
-func (k *Kubernetes) GatewayStatus(ctx context.Context, t v.Target, name string) error {
-	return k.gatewayReady(ctx, t, name)
 }
 func (k *Kubernetes) CheckStable(ctx context.Context, app v.Application, ref v.VersionRef) error {
 	return (&workloadView{Kubernetes: k}).CheckStable(ctx, app, ref)
@@ -564,29 +530,28 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 	}
 	defer catch(&err)
 	t := app.Target
-	load := func(res v.Resource, missing string) *obj {
+	load := func(res v.Resource) *obj {
 		o, gerr := k.get(ctx, t, res)
-		ensure(!apierrors.IsNotFound(gerr), drift(res, missing))
+		ensure(!apierrors.IsNotFound(gerr), drift(res, "stable resource disappeared"))
 		check(gerr)
 		check(k.owned(ctx, t, res, o))
 		return o
 	}
 	for _, a := range workflow.StableActions(app, ref)[:2] {
-		res := a.Resource()
-		o := load(res, "stable resource disappeared")
+		o := load(a.Resource())
 		check(compare(o, a.Container, must(desired(o, t, a, "", false))))
 		if a.Type == "deploy" {
-			ensure(deploymentFacts(o)["ready"] == true, drift(res, "stable Deployment is not ready"))
+			ensure(deploymentFacts(o)["ready"] == true, drift(a.Resource(), "stable Deployment is not ready"))
 		} else {
 			check(k.readyService(ctx, t, o, app.MinReady))
 		}
 	}
 	if ref.ConfigMap != "" {
 		res := v.Resource{Kind: "ConfigMap", Name: ref.ConfigMap}
-		ensure(matchesConfig(load(res, "stable config disappeared"), ref.ConfigDigest), drift(res, "stable configuration changed"))
+		ensure(matchesConfig(load(res), ref.ConfigDigest), drift(res, "stable configuration changed"))
 	}
 	if rt := app.Route; rt != nil {
-		check(stableRoute(app, load(v.Resource{Kind: "HTTPRoute", Name: rt.Name}, "stable route disappeared")))
+		check(stableRoute(app, load(v.Resource{Kind: "HTTPRoute", Name: rt.Name})))
 	}
 	return nil
 }

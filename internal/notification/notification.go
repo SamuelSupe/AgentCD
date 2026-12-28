@@ -170,11 +170,11 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 	want := Notice{v.Hash(d.cluster + "/" + id + "/circuit"), d.cluster, id, run.Target, i.StepID, i.Code, i.Action, i.At}
 	row, rerr := d.db.Get(ctx, store.Notices, id)
 	if errors.Is(rerr, store.NotFound) {
-		cur, gerr := d.db.Get(ctx, store.Runs, id)
-		if errors.Is(gerr, store.NotFound) {
+		if cur, gerr := d.db.Get(ctx, store.Runs, id); errors.Is(gerr, store.NotFound) {
 			return 0, nil
+		} else {
+			ensure(must(cur, gerr).UID == source.UID, "notification source changed")
 		}
-		ensure(must(cur, gerr).UID == source.UID, "notification source changed")
 		row = must(store.Ensure(ctx, d.db, store.Notices, id, want))
 	} else {
 		must(0, rerr)
@@ -227,7 +227,7 @@ func warningEvents(events coretyped.EventInterface, namespace string) func(conte
 			} else if cur.InvolvedObject != ev.InvolvedObject || cur.Reason != ev.Reason || cur.Message != ev.Message || cur.Type != ev.Type {
 				return "EventConflict"
 			} else {
-				err = nil
+				return ""
 			}
 		}
 		if err != nil {
@@ -235,13 +235,6 @@ func warningEvents(events coretyped.EventInterface, namespace string) func(conte
 		}
 		return ""
 	}
-}
-func optBound(p *int, lo, hi int, msg string) int {
-	if p == nil {
-		return 0
-	}
-	ensure(*p >= lo && *p <= hi, msg)
-	return *p
 }
 func LoadEventWebhook(path string) (w *Webhook, err error) {
 	if path == "" {
@@ -260,8 +253,14 @@ func LoadEventWebhook(path string) (w *Webhook, err error) {
 	ensure(contract.Strict(must(os.ReadFile(path)), &c) == nil, "invalid webhook JSON")
 	u, uerr := url.Parse(c.URL)
 	roots := x509.NewCertPool()
-	attempts := optBound(c.Attempts, 1, 32, "event webhook maxAttempts must be between 1 and 32 or omitted")
-	maxPending := optBound(c.MaxPending, 5, 86400, "event webhook maxPendingSeconds must be between 5 and 86400 or omitted")
+	optInt := func(p *int, lo, hi int) int {
+		if p == nil {
+			return 0
+		}
+		ensure(*p >= lo && *p <= hi, "event webhook limit out of range")
+		return *p
+	}
+	attempts, maxPending := optInt(c.Attempts, 1, 32), optInt(c.MaxPending, 5, 86400)
 	ensure(len(c.Targets) > 0 && len(c.Targets) <= 1024 && !slices.ContainsFunc(c.Targets, func(t v.Target) bool { return workflow.Target(t) != nil }) &&
 		!slices.ContainsFunc(c.Types, func(k string) bool { return !slices.Contains(v.EventTypes, k) }) &&
 		uerr == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.ContainsAny(c.Token, "\r\n") &&

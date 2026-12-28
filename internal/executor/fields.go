@@ -15,9 +15,7 @@ import (
 
 const gatewayGroup = "gateway.networking.k8s.io"
 
-var templateMetaKeys = map[string][2]string{
-	"track": {"labels", trackLabel}, "application": {"labels", appLabel}, "restart": {"annotations", restartAnnotation},
-}
+var templateMetaKeys = map[string][2]string{"track": {"labels", trackLabel}, "application": {"labels", appLabel}, "restart": {"annotations", restartAnnotation}}
 
 func initial(t v.Target, a v.Action) *obj {
 	r := a.Resource()
@@ -68,8 +66,7 @@ func desired(o *obj, t v.Target, a v.Action, id string, creating bool) (p v.Patc
 		ensure(creating, v.Err(409, "CONFIG_VERSION_EXISTS", "use a new versioned ConfigMap name"))
 		p["configDigest"] = v.Digest(a.Data)
 	case "service":
-		typ := textAt(o, "spec", "type")
-		ensure(typ == "" || typ == "ClusterIP", v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP"))
+		ensure(textAt(o, "spec", "type") == "" || textAt(o, "spec", "type") == "ClusterIP", v.Err(422, "UNSUPPORTED_RESOURCE", "service must be ClusterIP"))
 		p["selector"], p["port"], p["targetPort"] = M{appLabel: t.App, trackLabel: a.Track}, int64(a.Port), int64(cmp.Or(a.TargetPort, a.Port))
 	case "traffic":
 		return routePatch(o, a, creating)
@@ -145,7 +142,10 @@ func slot(o *obj, container, key string, write bool) (m M, attr string, err erro
 	switch key {
 	case "image", "envFrom", "containerPort":
 		c := must(containerMap(o, container))
-		return pick(key == "containerPort", func() M { return must(one(c, "ports")) }, func() M { return c })(), key, nil
+		if key == "containerPort" {
+			c = must(one(c, "ports"))
+		}
+		return c, key, nil
 	case "replicas", "selector", "rules", "parentRefs", "hostnames", "class":
 		return spec, pick(key == "class", "ingressClassName", key), nil
 	case "port", "targetPort":
@@ -195,7 +195,6 @@ func apply(o *obj, container string, patch v.Patch) (err error) {
 	}
 	return nil
 }
-
 func routePatch(o *obj, a v.Action, creating bool) (v.Patch, error) {
 	tr := a.Traffic
 	patch := v.Patch{"hostnames": []any{a.Host}, "parentRefs": []any{M{"name": tr.Gateway, "group": gatewayGroup, "kind": "Gateway"}}}
@@ -249,8 +248,7 @@ func dedicatedRoute(o *obj, a v.Action) bool {
 		} else if h, err := one(match, "headers"); err != nil || h["type"] != "Exact" || len(match) != 2 {
 			return false
 		}
-		refs := at[[]any](rule, "backendRefs")
-		if len(refs) == 0 || len(refs) > 2 || slices.ContainsFunc(refs, func(raw any) bool {
+		if refs := at[[]any](rule, "backendRefs"); len(refs) == 0 || len(refs) > 2 || slices.ContainsFunc(refs, func(raw any) bool {
 			ref := as[M](raw)
 			return len(ref) != 5 || ref["kind"] != "Service" || ref["group"] != "" || valueInt(ref["port"]) != a.Port || ref["weight"] == nil || ref["name"] != a.Traffic.StableService && ref["name"] != a.Traffic.CandidateService
 		}) {
@@ -274,7 +272,7 @@ func routeAccepted(o *obj) bool {
 			generationCondition(st["conditions"], "Accepted", o.GetGeneration()) && generationCondition(st["conditions"], "ResolvedRefs", o.GetGeneration())
 	})
 }
-func (k *Kubernetes) gatewayReady(ctx context.Context, t v.Target, name string) error {
+func (k *Kubernetes) GatewayStatus(ctx context.Context, t v.Target, name string) error {
 	o, err := k.get(ctx, t, v.Resource{Kind: "Gateway", Name: name})
 	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 		return v.Err(422, "GATEWAY_UNAVAILABLE", "authorized Gateway %s and Gateway API v1 are required for weighted routing", name)
@@ -307,11 +305,10 @@ func (k *Kubernetes) routeReady(ctx context.Context, t *Task) {
 	})
 }
 func requiredReady(t *Task, svcName string) int {
-	m := max(1, t.Action.MinReady)
 	if t.Protect != nil && (svcName == "" || t.Protect.Service == svcName) {
-		m = max(m, t.Protect.MinReady)
+		return max(1, t.Action.MinReady, t.Protect.MinReady)
 	}
-	return m
+	return max(1, t.Action.MinReady)
 }
 func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, c *v.Change) (err error) {
 	defer catch(&err)
@@ -322,8 +319,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, c *v.Change) (er
 		sel := mapAt(svc, "spec", "selector")
 		ensure(t.Action.Type != "deploy" || sel[trackLabel] == nil || t.Action.Track != sel[trackLabel], v.Err(409, "TRACK_ALREADY_LIVE", "candidate track already receives requests from the protected Service"))
 		if !c.Created {
-			o := must(k.get(ctx, t.Target, c.Resource))
-			var adoptedUID string
+			o, adoptedUID := must(k.get(ctx, t.Target, c.Resource)), ""
 			if sel[appLabel] != t.Target.App || sel[trackLabel] == nil {
 				adoptedUID, _ = k.originalOwner(ctx, t.Target, svcRes, string(svc.GetUID()), sel)
 			}
@@ -340,7 +336,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, c *v.Change) (er
 	case "HTTPRoute":
 		parents := as[[]any](c.After["parentRefs"])
 		ensure(len(parents) == 1, drift(c.Resource, "missing Gateway parent"))
-		check(k.gatewayReady(ctx, t.Target, at[string](as[M](parents[0]), "name")))
+		check(k.GatewayStatus(ctx, t.Target, at[string](as[M](parents[0]), "name")))
 		checked := map[string]bool{}
 		for _, entry := range as[[]any](c.After["rules"]) {
 			for _, raw := range at[[]any](as[M](entry), "backendRefs") {
@@ -369,7 +365,6 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, c *v.Change) (er
 	}
 	return nil
 }
-
 func referencesObject(a v.Action, r v.Resource) bool {
 	return a.Resource() == r || r.Kind == "ConfigMap" && a.ConfigMap == r.Name ||
 		r.Kind == "Service" && (a.Service == r.Name || a.Traffic != nil && (a.Traffic.StableService == r.Name || a.Traffic.CandidateService == r.Name)) ||
@@ -386,8 +381,10 @@ func PendingBaselines(r *v.Run) (pending []v.Baseline) {
 		return nil
 	}
 	written := map[v.Resource]bool{}
-	for key := range managedFields(r) {
-		written[key.resource] = true
+	for i := range r.Steps {
+		if op := &r.Steps[i].Operation; op.State == v.Succeeded && op.Change != nil {
+			written[op.Change.Resource] = true
+		}
 	}
 	for _, b := range r.Baselines {
 		if !written[b.Resource] {
@@ -418,7 +415,6 @@ func (k *Kubernetes) checkBaseline(ctx context.Context, t *Task) error {
 	}
 	return nil
 }
-
 func drift(r v.Resource, why string) error { return v.Err(409, "RESOURCE_DRIFT", "%s: %s", r, why) }
 func differentFields(expected, got v.Patch) (changed []string) {
 	for key, want := range expected {
@@ -439,21 +435,20 @@ func compare(o *obj, container string, expected v.Patch) error {
 	return err
 }
 
-type snapshot struct {
-	uid     string
-	values  v.Patch
-	removed bool
-}
-type managedKey struct {
-	resource  v.Resource
-	container string
-}
+type (
+	snapshot struct {
+		uid     string
+		values  v.Patch
+		removed bool
+	}
+	managedKey struct {
+		resource  v.Resource
+		container string
+	}
+)
 
 func fieldKey(c *v.Change, name string) managedKey {
-	if name == "image" || name == "envFrom" || name == "containerPort" {
-		return managedKey{c.Resource, c.Container}
-	}
-	return managedKey{resource: c.Resource}
+	return pick(name == "image" || name == "envFrom" || name == "containerPort", managedKey{c.Resource, c.Container}, managedKey{resource: c.Resource})
 }
 func managedFields(r *v.Run) map[managedKey]snapshot {
 	last := map[managedKey]snapshot{}
@@ -506,10 +501,7 @@ func CheckPreimage(r *v.Run, c *v.Change) error {
 				break
 			}
 			if prev, found := ch.After[name]; found && fieldKey(ch, name) == wantKey {
-				if seenUID == "" {
-					seenUID = ch.UID
-				}
-				if seenUID != c.UID {
+				if cmp.Or(seenUID, ch.UID) != c.UID {
 					return drift(c.Resource, "UID changed between steps")
 				}
 				if !jsonEqual(prev, current) {

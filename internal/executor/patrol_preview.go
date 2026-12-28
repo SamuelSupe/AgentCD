@@ -16,17 +16,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-type correction struct {
-	live   *obj
-	action v.Action
-	patch  v.Patch
-}
-type observation struct {
-	v.Inspection
-	changes                 []correction
-	deployment              *obj
-	ready, serving, gateway bool
-}
+type (
+	correction struct {
+		live   *obj
+		action v.Action
+		patch  v.Patch
+	}
+	observation struct {
+		v.Inspection
+		changes                 []correction
+		deployment              *obj
+		ready, serving, gateway bool
+	}
+	stableCheck struct {
+		k   *Kubernetes
+		app v.Application
+		ref v.VersionRef
+		observation
+	}
+	projection struct {
+		k         *Kubernetes
+		report    *v.Preview
+		live      map[v.Resource]*obj
+		bindings  map[v.Resource]v.BindingState
+		conflicts map[v.Resource]bool
+		services  []string
+	}
+)
 
 func (x *observation) add(res v.Resource, o *obj, key string, want, got any, repairable, health bool) {
 	uid := ""
@@ -53,11 +69,9 @@ func displayField(field string, value any) string {
 	case "envFrom":
 		var names []string
 		for _, raw := range as[[]any](value) {
-			m := as[M](raw)
-			if ref := at[M](m, "configMapRef"); ref != nil {
-				names = append(names, fmt.Sprint(ref["name"]))
-			}
-			if m["secretRef"] != nil {
+			if m := as[M](raw); m["configMapRef"] != nil {
+				names = append(names, fmt.Sprint(at[M](m, "configMapRef")["name"]))
+			} else if m["secretRef"] != nil {
 				names = append(names, "[secret reference]")
 			}
 		}
@@ -89,15 +103,13 @@ func displayField(field string, value any) string {
 	}
 	return "sha256:" + v.Digest(value)
 }
-func unprefixedConfig(container M) (name string) {
-	for _, raw := range at[[]any](container, "envFrom") {
-		if e := as[M](raw); e["prefix"] == nil || e["prefix"] == "" {
-			if ref := at[M](e, "configMapRef"); ref != nil {
-				if name != "" {
-					return "[multiple]"
-				}
-				name = at[string](ref, "name")
+func unprefixedConfig(c M) (name string) {
+	for _, raw := range at[[]any](c, "envFrom") {
+		if e := as[M](raw); (e["prefix"] == nil || e["prefix"] == "") && e["configMapRef"] != nil {
+			if name != "" {
+				return "[multiple]"
 			}
+			name = at[string](at[M](e, "configMapRef"), "name")
 		}
 	}
 	return name
@@ -107,22 +119,22 @@ func (x *observation) runningPods(app v.Application, ref v.VersionRef, ready map
 	counts, mismatched := map[rev]v.PodVersion{}, 0
 	for i := range pods {
 		if p := &pods[i]; p.GetDeletionTimestamp() == nil {
-			var group rev
+			var g rev
 			for _, item := range sliceAt(p, "spec", "containers") {
 				if c := as[M](item); c["name"] == app.Container {
-					group.image, group.config = at[string](c, "image"), unprefixedConfig(c)
+					g.image, g.config = at[string](c, "image"), unprefixedConfig(c)
 					break
 				}
 			}
-			if group.image != ref.Image || group.config != ref.ConfigMap {
+			if g.image != ref.Image || g.config != ref.ConfigMap {
 				mismatched++
 			}
-			count := counts[group]
-			count.Image, count.ConfigMap, count.Replicas = displayField("image", group.image), group.config, count.Replicas+1
+			c := counts[g]
+			c.Image, c.ConfigMap, c.Replicas = displayField("image", g.image), g.config, c.Replicas+1
 			if ready[string(p.GetUID())] {
-				count.Ready++
+				c.Ready++
 			}
-			counts[group] = count
+			counts[g] = c
 		}
 	}
 	x.Running = slices.SortedFunc(maps.Values(counts), func(a, b v.PodVersion) int {
@@ -144,17 +156,9 @@ func (k *Kubernetes) ObserveStable(ctx context.Context, app v.Application, ref v
 	x, err := k.observeStable(ctx, app, ref)
 	return x.Inspection, err
 }
-
-type stableCheck struct {
-	k   *Kubernetes
-	app v.Application
-	ref v.VersionRef
-	observation
-}
-
 func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v.VersionRef) (out observation, err error) {
 	defer catch(&err)
-	x := stableCheck{k: k, app: app, ref: ref, observation: observation{Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}}
+	x := stableCheck{k, app, ref, observation{Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}}
 	if ref.ConfigMap != "" {
 		res := v.Resource{Kind: "ConfigMap", Name: ref.ConfigMap}
 		if cfg := must(x.load(ctx, res)); cfg != nil {
@@ -236,7 +240,7 @@ func (x *stableCheck) checkAction(ctx context.Context, a v.Action, o *obj) error
 		x.flag(!isClusterIP(o), res, o, "routing", "ready ClusterIP", "unsupported service", false)
 	case "traffic":
 		x.flag(!routeAccepted(o), res, o, "accepted", true, false, true)
-		if err := x.k.gatewayReady(ctx, app.Target, app.Route.Gateway); err != nil {
+		if err := x.k.GatewayStatus(ctx, app.Target, app.Route.Gateway); err != nil {
 			if !isFault(err) {
 				return err
 			}
@@ -320,19 +324,9 @@ func (k *Kubernetes) RepairStable(ctx context.Context, app v.Application, ref v.
 	}
 	return nil, nil
 }
-
-type projection struct {
-	k         *Kubernetes
-	report    *v.Preview
-	live      map[v.Resource]*obj
-	bindings  map[v.Resource]v.BindingState
-	conflicts map[v.Resource]bool
-	services  []string
-}
-
 func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
 	defer catch(&err)
-	x := projection{k: k, report: p, live: map[v.Resource]*obj{}, bindings: map[v.Resource]v.BindingState{}, conflicts: map[v.Resource]bool{}}
+	x := projection{k, p, map[v.Resource]*obj{}, map[v.Resource]v.BindingState{}, map[v.Resource]bool{}, nil}
 	services := map[string]bool{}
 	check(store.Walk(ctx, k.DB, store.Bindings, func(row store.Record) error {
 		var b v.Binding
@@ -342,11 +336,11 @@ func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
 		}
 		if b.Target != p.Target {
 			x.conflicts[b.Resource] = true
-			return nil
-		}
-		x.bindings[b.Resource] = s
-		if b.Resource.Kind == "Service" && s.UID != "" {
-			services[b.Resource.Name] = true
+		} else {
+			x.bindings[b.Resource] = s
+			if b.Resource.Kind == "Service" && s.UID != "" {
+				services[b.Resource.Name] = true
+			}
 		}
 		return nil
 	}))
@@ -356,8 +350,7 @@ func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
 		svc, lerr := x.load(ctx, r)
 		if lerr == nil && svc == nil {
 			lerr = v.Err(409, "MISSING_BASELINE", "protected Service %s must already exist", r.Name)
-		}
-		if lerr == nil {
+		} else if lerr == nil {
 			lerr = k.readyService(ctx, p.Target, svc, guard.MinReady)
 		}
 		check(x.block("", lerr))
@@ -423,7 +416,7 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) (err erro
 	}
 	if a.Traffic != nil {
 		must(x.load(ctx, v.Resource{Kind: "Gateway", Name: a.Traffic.Gateway}))
-		check(x.k.gatewayReady(ctx, p.Target, a.Traffic.Gateway))
+		check(x.k.GatewayStatus(ctx, p.Target, a.Traffic.Gateway))
 	}
 	o := must(x.load(ctx, r))
 	if p.Release != nil && !a.ReadOnly() && o != nil && token(o) != "<preview>" {
@@ -434,8 +427,7 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) (err erro
 		im.UID = string(o.GetUID())
 		return nil
 	}
-	task := &Task{Target: p.Target, Release: p.Release, Action: a, Op: v.Operation{ID: "<operation-id>"}}
-	live, missing := o, o == nil
+	task, live, missing := &Task{Target: p.Target, Release: p.Release, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
 	if missing {
 		o = must(x.k.newObject(ctx, task))
 	}
@@ -480,19 +472,17 @@ func (x *projection) route(ctx context.Context, a v.Action, im *v.Impact, o *obj
 		ensure(!c.Created, v.Err(409, "MISSING_BASELINE", "establish the stable HTTPRoute before a protected canary"))
 		if token(o) != "<preview>" {
 			stable, base, initAct := 0, *tr, a
-			base.Header, base.Percent = nil, &stable
-			initAct.Traffic = &base
+			base.Header, base.Percent, initAct.Traffic = nil, &stable, &base
 			want := must(routePatch(nil, initAct, true))
 			ensure(routeAccepted(o) && sameBaseline(c.Before, want), v.Err(409, "UNSAFE_BASELINE", "expected an accepted stable-only HTTPRoute"))
 		}
 	}
 	for _, name := range im.AffectedServices {
-		if name == tr.CandidateService && *tr.Percent == 0 && tr.Header == nil {
-			continue
+		if name != tr.CandidateService || *tr.Percent != 0 || tr.Header != nil {
+			svc := must(x.load(ctx, v.Resource{Kind: "Service", Name: name}))
+			ensure(svc != nil, v.Err(409, "MISSING_BACKEND", "Service %s must exist before switching", name))
+			check(x.k.serviceBackend(ctx, svc, p.Target, a.Port))
 		}
-		svc := must(x.load(ctx, v.Resource{Kind: "Service", Name: name}))
-		ensure(svc != nil, v.Err(409, "MISSING_BACKEND", "Service %s must exist before switching", name))
-		check(x.k.serviceBackend(ctx, svc, p.Target, a.Port))
 	}
 	return nil
 }
@@ -501,30 +491,23 @@ func sameBaseline(got, want v.Patch) bool {
 		return true
 	}
 	m := canonical(got).(M)
-	rule, err := one(m, "rules")
-	if err != nil {
-		return false
+	if rule, err := one(m, "rules"); err == nil {
+		if ref, err := one(rule, "backendRefs"); err == nil && valueInt(ref["weight"]) >= 1 {
+			ref["weight"] = int64(100)
+			return jsonEqual(m, want)
+		}
 	}
-	ref, err := one(rule, "backendRefs")
-	if err != nil || valueInt(ref["weight"]) < 1 {
-		return false
-	}
-	ref["weight"] = int64(100)
-	return jsonEqual(m, want)
+	return false
 }
 func (x *projection) workload(ctx context.Context, s v.Step, im *v.Impact, dep *obj) (err error) {
 	defer catch(&err)
 	p := x.report
 	for _, name := range x.services {
 		svc := must(x.load(ctx, v.Resource{Kind: "Service", Name: name}))
-		if svc == nil {
+		if svc == nil || len(mapAt(svc, "spec", "selector")) == 0 {
 			continue
 		}
-		sel := mapAt(svc, "spec", "selector")
-		if len(sel) == 0 {
-			continue
-		}
-		var adoptedUID string
+		sel, adoptedUID := mapAt(svc, "spec", "selector"), ""
 		if orig := x.bindings[v.Resource{Kind: "Service", Name: name}].Original; orig != nil {
 			adoptedUID = orig.DeploymentUID
 		}

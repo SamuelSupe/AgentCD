@@ -3,13 +3,16 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	v "agentcd/api/v1alpha1"
@@ -29,20 +32,19 @@ type (
 	obj  = unstructured.Unstructured
 	M    = map[string]any
 	Task struct {
-		Release    *v.ReleaseRecord
-		Baselines  []v.Baseline
-		Target     v.Target
-		Actor      string
-		Action     v.Action
-		Undo       *v.Change
-		Expected   *v.Run
-		Protect    *v.Availability
-		DrainRoute *v.Change
-		Grant      policy.Grant
-		Op         v.Operation
-		ProbeOnly  bool
-		Checkpoint func(v.Operation) (bool, error)
-		discard    func(context.Context) error
+		Release          *v.ReleaseRecord
+		Baselines        []v.Baseline
+		Target           v.Target
+		Actor            string
+		Action           v.Action
+		Undo, DrainRoute *v.Change
+		Expected         *v.Run
+		Protect          *v.Availability
+		Grant            policy.Grant
+		Op               v.Operation
+		ProbeOnly        bool
+		Checkpoint       func(v.Operation) (bool, error)
+		discard          func(context.Context) error
 	}
 	BoundResource struct {
 		v.Binding
@@ -75,28 +77,22 @@ type (
 )
 
 var resources = map[string]schema.GroupVersionResource{
-	"Deployment":    {Group: "apps", Version: "v1", Resource: "deployments"},
-	"ConfigMap":     {Version: "v1", Resource: "configmaps"},
-	"Service":       {Version: "v1", Resource: "services"},
-	"HTTPRoute":     {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
-	"Gateway":       {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"},
-	"Ingress":       {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
-	"Job":           {Group: "batch", Version: "v1", Resource: "jobs"},
-	"Pod":           {Version: "v1", Resource: "pods"},
-	"ReplicaSet":    {Group: "apps", Version: "v1", Resource: "replicasets"},
-	"EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
+	"Deployment": {Group: "apps", Version: "v1", Resource: "deployments"}, "ConfigMap": {Version: "v1", Resource: "configmaps"},
+	"Service": {Version: "v1", Resource: "services"}, "HTTPRoute": {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
+	"Gateway": {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}, "Ingress": {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"Job": {Group: "batch", Version: "v1", Resource: "jobs"}, "Pod": {Version: "v1", Resource: "pods"},
+	"ReplicaSet": {Group: "apps", Version: "v1", Resource: "replicasets"}, "EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
 }
 
 func (t *Task) Abandon(ctx context.Context) {
-	if t.discard == nil {
-		return
+	if t.discard != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if t.discard(cleanup) != nil {
+			slog.Warn("unused resource claim retained", "operation", t.Op.ID)
+		}
+		t.discard = nil
 	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if t.discard(cleanup) != nil {
-		slog.Warn("unused resource claim retained", "operation", t.Op.ID)
-	}
-	t.discard = nil
 }
 func catch(err *error) {
 	if r := recover(); r != nil {
@@ -113,19 +109,15 @@ func must[T any](x T, err error) T {
 	}
 	return x
 }
-func check(err error) {
-	if err != nil {
-		panic(failErr{err})
-	}
-}
+func check(err error) { must(0, err) }
 func ensure(ok bool, err error) {
 	if !ok {
 		panic(failErr{err})
 	}
 }
-func ensureUnk(ok bool, msg string) {
+func ensureUnk(ok bool, m string) {
 	if !ok {
-		panic(unknownErr(msg))
+		panic(unknownErr(m))
 	}
 }
 func pick[T any](c bool, a, b T) T {
@@ -170,11 +162,11 @@ func Fail(op *v.Operation, err error) {
 		op.Code, op.Message, op.Retryable = "EXECUTOR_UNAVAILABLE", "executor unavailable", true
 	}
 }
-func Unknown(op *v.Operation, reason string) {
-	op.State, op.Code, op.Message, op.Retryable = v.Unknown, "RESULT_UNKNOWN", reason, false
+func Unknown(op *v.Operation, r string) {
+	op.State, op.Code, op.Message, op.Retryable = v.Unknown, "RESULT_UNKNOWN", r, false
 }
-func Succeed(op *v.Operation, facts map[string]any) {
-	op.State, op.Code, op.Message, op.Retryable, op.Result = v.Succeeded, "", "", false, facts
+func Succeed(op *v.Operation, f M) {
+	op.State, op.Code, op.Message, op.Retryable, op.Result = v.Succeeded, "", "", false, f
 }
 func definitive(err error) bool {
 	return apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsAlreadyExists(err) || apierrors.IsForbidden(err) ||
@@ -234,10 +226,7 @@ func integer(o *obj, path ...string) int64 {
 	val, _, _ := unstructured.NestedInt64(o.Object, path...)
 	return val
 }
-func textAt(o *obj, path ...string) string {
-	val, _, _ := unstructured.NestedString(o.Object, path...)
-	return val
-}
+func textAt(o *obj, path ...string) string { return as[string](field(o, path...)) }
 func mapAt(o *obj, path ...string) M       { return as[M](field(o, path...)) }
 func sliceAt(o *obj, path ...string) []any { return as[[]any](field(o, path...)) }
 func token(o *obj) string                  { return o.GetAnnotations()[opAnnotation] }
@@ -264,16 +253,13 @@ func toInt64(x any) (int64, bool) {
 	if rv := reflect.ValueOf(x); rv.CanInt() {
 		return rv.Int(), true
 	} else if rv.CanUint() {
-		u := rv.Uint()
-		return int64(u), u <= math.MaxInt64
+		return int64(rv.Uint()), rv.Uint() <= math.MaxInt64
 	}
 	return 0, false
 }
 func valueInt(x any) int {
-	if n, ok := toInt64(x); ok && n >= 0 && n <= math.MaxInt32 {
-		return int(n)
-	}
-	return 0
+	n, ok := toInt64(x)
+	return pick(ok && n >= 0 && n <= math.MaxInt32, int(n), 0)
 }
 func canonical(value any) any {
 	if p, ok := value.(v.Patch); ok {
@@ -284,8 +270,6 @@ func canonical(value any) any {
 		return x
 	case int:
 		return int64(x)
-	case int32:
-		return int64(x)
 	case M:
 		if x == nil {
 			return nil
@@ -293,15 +277,6 @@ func canonical(value any) any {
 		out := make(M, len(x))
 		for k, val := range x {
 			out[k] = canonical(val)
-		}
-		return out
-	case map[string]string:
-		if x == nil {
-			return nil
-		}
-		out := make(M, len(x))
-		for k, val := range x {
-			out[k] = val
 		}
 		return out
 	case []any:
@@ -319,51 +294,30 @@ func canonical(value any) any {
 	_ = kjson.UnmarshalCaseSensitivePreserveInts(b, &x)
 	return x
 }
-func isNilVal(x any) bool {
-	if x == nil {
-		return true
+func norm(x any) any {
+	switch val := x.(type) {
+	case v.Patch:
+		return pick[any](val == nil, nil, M(val))
+	case M:
+		return pick[any](val == nil, nil, val)
+	case []any:
+		return pick[any](val == nil, nil, val)
 	}
-	if m, ok := x.(M); ok {
-		return m == nil
-	}
-	s, ok := x.([]any)
-	return ok && s == nil
+	return x
 }
 func jsonEqual(a, b any) bool {
-	if p, ok := a.(v.Patch); ok {
-		a = M(p)
-	}
-	if p, ok := b.(v.Patch); ok {
-		b = M(p)
-	}
-	if isNilVal(a) || isNilVal(b) {
-		return isNilVal(a) && isNilVal(b)
+	if a, b = norm(a), norm(b); a == nil || b == nil {
+		return a == b
 	}
 	switch x := a.(type) {
 	case string, bool:
 		return a == b
 	case M:
 		y, ok := b.(M)
-		if !ok || len(x) != len(y) {
-			return false
-		}
-		for k, v1 := range x {
-			if v2, ok := y[k]; !ok || !jsonEqual(v1, v2) {
-				return false
-			}
-		}
-		return true
+		return ok && maps.EqualFunc(x, y, jsonEqual)
 	case []any:
 		y, ok := b.([]any)
-		if !ok || len(x) != len(y) {
-			return false
-		}
-		for i := range x {
-			if !jsonEqual(x[i], y[i]) {
-				return false
-			}
-		}
-		return true
+		return ok && slices.EqualFunc(x, y, jsonEqual)
 	}
 	if i1, ok := toInt64(a); ok {
 		i2, ok2 := toInt64(b)
@@ -395,21 +349,18 @@ func binding(ctx context.Context, db store.Store, t v.Target, c *v.Change, confi
 }
 func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 	defer catch(&err)
-	a := t.Action
-	if a.Type == "ready" || a.Type == "routeReady" {
+	if a := t.Action; a.Type == "ready" || a.Type == "routeReady" {
 		t.Op.ObservedUID = string(must(k.get(ctx, t.Target, a.Resource())).GetUID())
 		return nil
-	}
-	if a.ReadOnly() {
+	} else if a.ReadOnly() {
 		return nil
-	}
-	if a.Type == "job" {
+	} else if a.Type == "job" {
 		j := t.Grant.Job
 		ensure(j != nil && j.Name == a.Template, v.Err(403, "FORBIDDEN", "missing Job template grant"))
 		t.Op.Job = &v.JobStatus{Effect: policy.JobEffect(*j), Name: "ac-" + t.Op.ID, Image: j.Image, ScriptDigest: v.Hash(j.Script), Identity: j.ServiceAccount, Template: j.Name, Interpreter: j.Interpreter, Direct: j.Direct, RequireEvidence: t.Grant.RequireEvidence}
 		return nil
 	}
-	r := a.Resource()
+	r := t.Action.Resource()
 	if t.Undo != nil {
 		r = t.Undo.Resource
 	}
@@ -435,10 +386,7 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 func propose(t *Task, r v.Resource, o *obj, missing bool) (change *v.Change, err error) {
 	defer catch(&err)
 	a := t.Action
-	change = &v.Change{Resource: r, Marker: t.Op.ID, Container: a.Container, Created: missing}
-	if a.DrainSeconds > 0 {
-		change.Drain = &v.Drain{Seconds: a.DrainSeconds}
-	}
+	change = &v.Change{Resource: r, Marker: t.Op.ID, Container: a.Container, Created: missing, Drain: pick(a.DrainSeconds > 0, &v.Drain{Seconds: a.DrainSeconds}, nil)}
 	if missing {
 		ensure(t.Undo == nil, drift(r, "object no longer exists"))
 		ensure(slices.Contains([]string{"deploy", "config", "service", "ingress", "traffic"}, a.Type), apierrors.NewNotFound(resources[r.Kind].GroupResource(), r.Name))
@@ -462,8 +410,7 @@ func propose(t *Task, r v.Resource, o *obj, missing bool) (change *v.Change, err
 		if a.Type == "image" || a.Type == "deploy" || a.Type == "configure" {
 			change.Container = at[string](must(containerMap(o, a.Container)), "name")
 		}
-		change.After = must(desired(o, t.Target, a, t.Op.ID, missing))
-		if !missing {
+		if change.After = must(desired(o, t.Target, a, t.Op.ID, missing)); !missing {
 			change.Before = must(values(o, a.Container, change.After))
 		}
 	}
@@ -498,34 +445,27 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 	if recovering {
 		return k.reconcile(ctx, t)
 	}
-	var o *obj
-	var err error
+	abandon := func(err error) {
+		if err != nil {
+			panic(abandonErr{err})
+		}
+	}
+	o, err := (*obj)(nil), error(nil)
 	if c.Created {
 		o, err = k.newObject(ctx, t)
 	} else if o, err = k.get(ctx, t.Target, c.Resource); err == nil {
-		if string(o.GetUID()) != c.UID || o.GetDeletionTimestamp() != nil {
-			err = drift(c.Resource, "UID changed or deletion in progress")
-		} else {
-			err = compare(o, c.Container, c.Before)
-		}
+		err = pick(string(o.GetUID()) != c.UID || o.GetDeletionTimestamp() != nil, drift(c.Resource, "UID changed or deletion in progress"), compare(o, c.Container, c.Before))
 	}
-	if err != nil {
-		panic(abandonErr{err})
-	}
+	abandon(err)
 	api, retryDep := k.client(t.Target, c.Resource.Kind), !c.Created && c.Resource.Kind == "Deployment"
 	for tries := 1; ; tries++ {
 		before := o
 		if retryDep {
 			o = before.DeepCopy()
 		}
-		if err = apply(o, c.Container, c.After); err == nil {
-			err = k.checkRouting(ctx, t, c)
-		}
-		if err == nil && t.Expected != nil && (c.Resource.Kind == "Ingress" || c.Resource.Kind == "Service" || c.Resource.Kind == "HTTPRoute") {
-			err = pick(t.Expected.Restore != nil, k.Verify, k.verifyReadiness)(ctx, t.Expected)
-		}
-		if err != nil {
-			panic(abandonErr{err})
+		abandon(cmp.Or(apply(o, c.Container, c.After), k.checkRouting(ctx, t, c)))
+		if t.Expected != nil && slices.Contains([]string{"Ingress", "Service", "HTTPRoute"}, c.Resource.Kind) {
+			abandon(pick(t.Expected.Restore != nil, k.Verify, k.verifyReadiness)(ctx, t.Expected))
 		}
 		setMarker(o, t.Op.ID)
 		if c.Created {
@@ -545,7 +485,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 	}
 	if err != nil {
 		if definitive(err) {
-			panic(abandonErr{err})
+			abandon(err)
 		}
 		return k.reconcile(ctx, t)
 	}
@@ -573,8 +513,7 @@ func (k *Kubernetes) written(ctx context.Context, t *Task, o *obj) M {
 	res := M{"uid": c.UID, "resourceVersion": o.GetResourceVersion(), "generation": o.GetGeneration(), "resource": c.Resource.String()}
 	if c.Resource.Kind == "HTTPRoute" && t.Action.Traffic != nil {
 		res["requestedPercent"], res["gateway"], res["headerOverride"] = *t.Action.Traffic.Percent, t.Action.Traffic.Gateway, t.Action.Traffic.Header != nil
-	}
-	if c.Resource.Kind == "Deployment" {
+	} else if c.Resource.Kind == "Deployment" {
 		res["replicas"], res["available"] = integer(o, "spec", "replicas"), integer(o, "status", "availableReplicas")
 	}
 	return res
@@ -601,17 +540,16 @@ func (k *Kubernetes) execRemove(ctx context.Context, t *Task, recovering bool) M
 			check(derr)
 		}
 	}
-	if perr := poll(ctx, 300*time.Millisecond, func() (bool, error) {
-		o, gerr := k.get(ctx, t.Target, c.Resource)
-		if apierrors.IsNotFound(gerr) {
+	if err := poll(ctx, 300*time.Millisecond, func() (bool, error) {
+		if o, gerr := k.get(ctx, t.Target, c.Resource); apierrors.IsNotFound(gerr) {
 			return true, nil
+		} else {
+			ensureUnk(gerr == nil && string(o.GetUID()) == c.UID && o.GetDeletionTimestamp() != nil && !t.ProbeOnly, "unable to confirm termination of the created resource")
+			return false, nil
 		}
-		ensureUnk(gerr == nil && string(o.GetUID()) == c.UID && o.GetDeletionTimestamp() != nil, "unable to confirm termination of the created resource")
-		ensureUnk(!t.ProbeOnly, "object deletion is still pending")
-		return false, nil
-	}); perr != nil {
-		ensureUnk(!isCtxErr(perr), "object deletion is still pending")
-		check(perr)
+	}); err != nil {
+		ensureUnk(!isCtxErr(err), "object deletion is still pending")
+		check(err)
 	}
 	rec, spec, state, berr := decodeBinding(ctx, k.DB, t.Target, c.Resource)
 	ensureUnk(berr == nil && spec.Target == t.Target && spec.Resource == c.Resource, "resource absent, binding cannot be verified")
@@ -634,11 +572,10 @@ func pollFacts(ctx context.Context, interval time.Duration, facts *M, fn func() 
 func (k *Kubernetes) execReadEndpoints(ctx context.Context, t *Task) M {
 	r := t.Action.Resource()
 	svc := must(k.get(ctx, t.Target, r))
-	facts := must(k.endpoints(ctx, t.Target, svc))
+	facts, first := must(k.endpoints(ctx, t.Target, svc)), true
 	if t.Action.MinReady <= 0 {
 		return facts
 	}
-	first := true
 	pollFacts(ctx, 250*time.Millisecond, &facts, func() (bool, error) {
 		cur := svc
 		if !first {
@@ -647,10 +584,8 @@ func (k *Kubernetes) execReadEndpoints(ctx context.Context, t *Task) M {
 			facts = must(k.endpoints(ctx, t.Target, cur))
 		}
 		first = false
-		if rerr := k.readyService(ctx, t.Target, cur, t.Action.MinReady); rerr != nil {
-			return false, pick[error](isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS"), nil, rerr)
-		}
-		return true, nil
+		rerr := k.readyService(ctx, t.Target, cur, t.Action.MinReady)
+		return rerr == nil, pick[error](isFault(rerr, "BACKENDS_CONVERGING", "INSUFFICIENT_BACKENDS"), nil, rerr)
 	})
 	return facts
 }
@@ -724,9 +659,7 @@ func (k *Kubernetes) drain(ctx context.Context, t *Task) {
 		var since time.Time
 		wait := time.Duration(t.Action.Seconds) * time.Second
 		check(poll(ctx, 250*time.Millisecond, func() (bool, error) {
-			ready := must(k.routeReadyNow(ctx, t))
-			now := time.Now().UTC()
-			if !ready {
+			if ready, now := must(k.routeReadyNow(ctx, t)), time.Now().UTC(); !ready {
 				since = time.Time{}
 			} else if since.IsZero() {
 				since = now
@@ -751,6 +684,7 @@ func (k *Kubernetes) jobObject(t *Task) *obj {
 		"template": M{"metadata": M{"labels": labels}, "spec": M{
 			"serviceAccountName": j.ServiceAccount, "automountServiceAccountToken": j.Direct, "restartPolicy": "Never", "terminationGracePeriodSeconds": int64(10), "enableServiceLinks": false,
 			"securityContext": M{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": M{"type": "RuntimeDefault"}},
+			"volumes":         []any{M{"name": "tmp", "emptyDir": M{"sizeLimit": "32Mi"}}},
 			"containers": []any{M{
 				"name": "script", "image": j.Image, "imagePullPolicy": "IfNotPresent", "command": []any{j.Interpreter, "-c", j.Script},
 				"env":             []any{M{"name": "AGENTCD_OPERATION_ID", "value": t.Op.ID}, M{"name": "AGENTCD_APP", "value": t.Target.App}, M{"name": "AGENTCD_NAMESPACE", "value": t.Target.Namespace}, M{"name": "HOME", "value": "/tmp"}},
@@ -758,7 +692,6 @@ func (k *Kubernetes) jobObject(t *Task) *obj {
 				"resources":       M{"limits": M{"cpu": "500m", "memory": "256Mi", "ephemeral-storage": "64Mi"}, "requests": M{"cpu": "10m", "memory": "16Mi"}},
 				"volumeMounts":    []any{M{"name": "tmp", "mountPath": "/tmp"}},
 			}},
-			"volumes": []any{M{"name": "tmp", "emptyDir": M{"sizeLimit": "32Mi"}}},
 		}},
 	}
 	if k.JobTTL > 0 {
@@ -787,17 +720,14 @@ func podStatus(j *v.JobStatus, pods []obj) {
 	if len(pods) == 0 {
 		return
 	}
-	chosen := &pods[0]
-	for i := 1; i < len(pods); i++ {
-		if next, a, b := &pods[i], pods[i].GetCreationTimestamp(), chosen.GetCreationTimestamp(); a.After(b.Time) || a.Equal(&b) && next.GetName() > chosen.GetName() {
-			chosen = next
-		}
-	}
+	chosen := slices.MaxFunc(pods, func(a, b obj) int {
+		return cmp.Or(a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time), strings.Compare(a.GetName(), b.GetName()))
+	})
 	if j.PodUID != string(chosen.GetUID()) {
 		j.ExitCode = nil
 	}
 	j.Pod, j.PodUID = chosen.GetName(), string(chosen.GetUID())
-	for _, c := range sliceAt(chosen, "status", "containerStatuses") {
+	for _, c := range sliceAt(&chosen, "status", "containerStatuses") {
 		if ctr := as[M](c); ctr["name"] == "script" {
 			if code, ok, _ := unstructured.NestedInt64(ctr, "state", "terminated", "exitCode"); ok {
 				n := int(code)
@@ -812,12 +742,10 @@ func stoppedJob(o *obj, pods []obj) bool {
 }
 func finishJob(op *v.Operation) {
 	j := op.Job
-	if j.RequireEvidence {
+	switch {
+	case j.RequireEvidence:
 		Unknown(op, "Job stopped, external effects require an authorized completion receipt")
 		op.Code, op.Result = "EVIDENCE_REQUIRED", M{"jobState": j.Terminal}
-		return
-	}
-	switch {
 	case j.Terminal == v.Succeeded:
 		Succeed(op, M{"job": j.Name, "podsObserved": j.PodsObserved})
 	case j.CancelRequested && j.Terminal == "Timeout":
@@ -890,36 +818,34 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 		podStatus(j, pods)
 		observed := time.Now().UTC()
 		now := observed.Truncate(time.Second)
-		if j.LastObserved == nil || now.Sub(*j.LastObserved) >= 5*time.Second {
-			j.LastObserved = &now
-		}
 		if j.Stopped = stoppedJob(o, pods); j.Stopped {
 			j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods)
+		} else if j.LastObserved == nil || now.Sub(*j.LastObserved) >= 5*time.Second {
+			j.LastObserved = &now
 		}
 		var cancel bool
 		if !t.ProbeOnly {
 			if cancel, err = t.Checkpoint(t.Op); err != nil {
 				return
 			}
-		} else if !j.Stopped {
-			return
 		}
 		if j.Stopped {
 			finishJob(&t.Op)
 			return
 		}
-		if cancel || j.CancelRequested || t.Op.Deadline != nil && !observed.Before(*t.Op.Deadline) {
-			if cancel && !j.CancelRequested {
-				j.CancelRequested = true
-				if _, err = t.Checkpoint(t.Op); err != nil {
-					return
-				}
+		if t.ProbeOnly {
+			return
+		}
+		if cancel && !j.CancelRequested {
+			j.CancelRequested = true
+			if _, err = t.Checkpoint(t.Op); err != nil {
+				return
 			}
-			if integer(o, "spec", "activeDeadlineSeconds") != 1 {
-				_ = unstructured.SetNestedField(o.Object, int64(1), "spec", "activeDeadlineSeconds")
-				_, uerr := jobs.Update(ctx, o, metav1.UpdateOptions{})
-				j.CancelError = pick(uerr == nil, "", pick(apierrors.IsForbidden(uerr) || apierrors.IsUnauthorized(uerr), "deadline update denied, waiting for terminal evidence", "deadline update not confirmed, will retry"))
-			}
+		}
+		if (j.CancelRequested || t.Op.Deadline != nil && !observed.Before(*t.Op.Deadline)) && integer(o, "spec", "activeDeadlineSeconds") != 1 {
+			_ = unstructured.SetNestedField(o.Object, int64(1), "spec", "activeDeadlineSeconds")
+			_, uerr := jobs.Update(ctx, o, metav1.UpdateOptions{})
+			j.CancelError = pick(uerr == nil, "", pick(apierrors.IsForbidden(uerr) || apierrors.IsUnauthorized(uerr), "deadline update denied, waiting for terminal evidence", "deadline update not confirmed, will retry"))
 		}
 		if !until(ctx, 700*time.Millisecond) {
 			return
@@ -986,11 +912,8 @@ func (k *Kubernetes) RetireBinding(ctx context.Context, b v.Binding, state v.Bin
 		return false, nil
 	}
 	o, err := k.get(ctx, b.Target, res)
-	if apierrors.IsNotFound(err) {
-		return state.RetiredUID != "" || state.Config != nil && !state.Config.CleanupAfter.IsZero(), nil
-	}
 	if err != nil {
-		return false, err
+		return apierrors.IsNotFound(err) && (state.RetiredUID != "" || state.Config != nil && !state.Config.CleanupAfter.IsZero()), pick[error](apierrors.IsNotFound(err), nil, err)
 	}
 	proof := state.Config
 	if res.Kind != "ConfigMap" || state.UID == "" || state.UID != string(o.GetUID()) || o.GetResourceVersion() == "" ||

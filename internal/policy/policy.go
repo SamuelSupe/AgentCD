@@ -20,6 +20,7 @@ import (
 )
 
 type (
+	M     = map[string]any
 	Grant struct {
 		Job             *v.JobTemplate
 		TrafficGate     *v.TrafficGate
@@ -31,22 +32,22 @@ type (
 	}
 	Engine struct{ DB store.Store }
 	strSet struct {
-		any  bool
-		one  string
-		many map[string]struct{}
+		all bool
+		one string
+		set map[string]bool
 	}
 	compiledRule struct {
-		raw                                                    v.Rule
-		namespaces, apps, actions, images, hosts, repo, deploy strSet
-		resources                                              map[string]strSet
-		jobs                                                   map[string]*v.JobTemplate
+		raw                                             v.Rule
+		ns, app, act, img, host, repo, dep, svc, rt, gw strSet
+		res                                             map[string]strSet
+		jobs                                            map[string]*v.JobTemplate
 	}
 	compiledDoc struct {
-		raw     []byte
-		version string
-		rules   []compiledRule
-		bySub   map[string][]int
-		wild    []int
+		name, uid, ver, version string
+		raw                     []byte
+		rules                   []compiledRule
+		bySub                   map[string][]int
+		wild                    []int
 	}
 	snapshot struct {
 		one  *compiledDoc
@@ -57,8 +58,11 @@ type (
 )
 
 var (
+	lastDoc  atomic.Pointer[compiledDoc]
 	docCache sync.Map
 	docCount atomic.Int32
+	drainAct = v.Action{Type: "drain"}
+	rbAct    = v.Action{Type: "rollback"}
 )
 
 func pick[T any](c bool, a, b T) T {
@@ -67,146 +71,118 @@ func pick[T any](c bool, a, b T) T {
 	}
 	return b
 }
-func as[T any](x any) (z T) { z, _ = x.(T); return z }
-func makeSet(list []string) (s strSet) {
-	if slices.Contains(list, "*") {
-		return strSet{any: true}
-	}
-	if len(list) == 1 {
-		return strSet{one: list[0]}
-	}
-	if len(list) > 1 {
-		s.many = make(map[string]struct{}, len(list))
-		for _, x := range list {
-			s.many[x] = struct{}{}
-		}
-	}
-	return s
+func as[T any](x any) (z T)       { z, _ = x.(T); return z }
+func mStr(m any, k string) string { return as[string](as[M](m)[k]) }
+func forbid(a string, t v.Target) error {
+	return v.Err(403, "FORBIDDEN", "no matching authorization for %s on %s", a, t)
 }
 func (s strSet) has(x string) bool {
-	if s.any {
-		return true
+	return s.all || x != "" && s.one == x || len(s.set) > 0 && s.set[x]
+}
+func makeSet(l []string) strSet {
+	if slices.Contains(l, "*") {
+		return strSet{all: true}
 	}
-	if s.many == nil {
-		return s.one != "" && s.one == x
+	if len(l) <= 1 {
+		return strSet{one: strings.Join(l, "")}
 	}
-	_, ok := s.many[x]
-	return ok
+	m := make(map[string]bool, len(l))
+	for _, x := range l {
+		m[x] = true
+	}
+	return strSet{set: m}
 }
 func PinnedImage(image string) bool {
 	repo, pin, ok := strings.Cut(image, "@sha256:")
-	if !ok || len(repo) == 0 || len(pin) != 64 {
-		return false
-	}
-	for i := range len(repo) {
-		if c := repo[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("./_:-", c) >= 0) {
-			return false
-		}
-	}
-	for i := range 64 {
-		if c := pin[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return ok && len(repo) > 0 && len(pin) == 64 &&
+		strings.IndexFunc(repo, func(c rune) bool {
+			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexRune("./_:-", c) >= 0)
+		}) < 0 &&
+		strings.IndexFunc(pin, func(c rune) bool { return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') }) < 0
 }
 func compileDoc(row store.Record) (*compiledDoc, error) {
+	if c := lastDoc.Load(); c != nil && c.name == row.Name && c.uid == row.UID && c.ver == row.Version && bytes.Equal(c.raw, row.Spec) {
+		return c, nil
+	}
 	key := [3]string{row.Name, row.UID, row.Version}
-	if val, ok := docCache.Load(key); ok {
-		if c := val.(*compiledDoc); bytes.Equal(c.raw, row.Spec) {
-			return c, nil
-		}
+	if val, ok := docCache.Load(key); ok && bytes.Equal(val.(*compiledDoc).raw, row.Spec) {
+		lastDoc.Store(val.(*compiledDoc))
+		return val.(*compiledDoc), nil
 	}
 	var spec v.Policy
 	if err := row.Decode(&spec, nil); err != nil {
 		return nil, err
 	}
-	doc := &compiledDoc{raw: bytes.Clone(row.Spec), version: row.Name + "@" + row.Version, rules: make([]compiledRule, len(spec.Rules)), bySub: map[string][]int{}}
+	doc := &compiledDoc{row.Name, row.UID, row.Version, row.Name + "@" + row.Version, bytes.Clone(row.Spec), make([]compiledRule, len(spec.Rules)), map[string][]int{}, nil}
 	for i, r := range spec.Rules {
-		cr := compiledRule{raw: r, namespaces: makeSet(r.Namespaces), apps: makeSet(r.Apps), actions: makeSet(r.Actions), images: makeSet(r.Images), hosts: makeSet(r.Hosts)}
+		cr := compiledRule{raw: r, ns: makeSet(r.Namespaces), app: makeSet(r.Apps), act: makeSet(r.Actions), img: makeSet(r.Images), host: makeSet(r.Hosts), res: make(map[string]strSet, len(r.Resources)), jobs: make(map[string]*v.JobTemplate, len(r.Jobs))}
 		var repos []string
 		for _, img := range r.Images {
 			if base, ok := strings.CutSuffix(img, "@sha256:*"); ok {
 				repos = append(repos, base)
 			}
 		}
-		cr.repo = makeSet(repos)
-		if len(r.Resources) > 0 {
-			cr.resources = make(map[string]strSet, len(r.Resources))
-			for k, vals := range r.Resources {
-				cr.resources[k] = makeSet(vals)
-			}
-			cr.deploy = cr.resources["Deployment"]
+		for k, vals := range r.Resources {
+			cr.res[k] = makeSet(vals)
 		}
-		if len(r.Jobs) > 0 {
-			cr.jobs = make(map[string]*v.JobTemplate, len(r.Jobs))
-			for ji := range r.Jobs {
-				j := &r.Jobs[ji]
-				_, dup := cr.jobs[j.Name]
-				cr.jobs[j.Name] = pick[*v.JobTemplate](!dup && workflow.Name(j.Name) && workflow.Name(j.ServiceAccount) && PinnedImage(j.Image) && (j.Purpose == "check" || j.Purpose == "migration") &&
-					strings.HasPrefix(j.Interpreter, "/") && strings.IndexByte(j.Interpreter, 0) < 0 && j.Script != "" && len(j.Script) <= 16<<10 &&
-					strings.IndexByte(j.Script, 0) < 0 && (!j.Direct || j.BoundTarget != nil) && validEffect(*j), j, nil)
-			}
+		cr.repo, cr.dep, cr.svc, cr.rt, cr.gw = makeSet(repos), cr.res["Deployment"], cr.res["Service"], cr.res["HTTPRoute"], cr.res["Gateway"]
+		for ji := range r.Jobs {
+			j := &r.Jobs[ji]
+			_, dup := cr.jobs[j.Name]
+			cr.jobs[j.Name] = pick[*v.JobTemplate](!dup && workflow.Name(j.Name) && workflow.Name(j.ServiceAccount) && PinnedImage(j.Image) && (j.Purpose == "check" || j.Purpose == "migration") &&
+				strings.HasPrefix(j.Interpreter, "/") && strings.IndexByte(j.Interpreter, 0) < 0 && j.Script != "" && len(j.Script) <= 16<<10 &&
+				strings.IndexByte(j.Script, 0) < 0 && (!j.Direct || j.BoundTarget != nil) && validEffect(*j), j, nil)
 		}
 		doc.rules[i] = cr
 		for _, sub := range r.Subjects {
 			if sub == "*" {
-				if len(doc.wild) == 0 || doc.wild[len(doc.wild)-1] != i {
-					doc.wild = append(doc.wild, i)
-				}
-			} else if s := doc.bySub[sub]; len(s) == 0 || s[len(s)-1] != i {
-				doc.bySub[sub] = append(s, i)
+				doc.wild = append(doc.wild, i)
+			} else {
+				doc.bySub[sub] = append(doc.bySub[sub], i)
 			}
 		}
+	}
+	doc.wild = slices.Compact(doc.wild)
+	for sub, list := range doc.bySub {
+		if len(doc.wild) > 0 {
+			list = append(list, doc.wild...)
+			slices.Sort(list)
+		}
+		doc.bySub[sub] = slices.Compact(list)
 	}
 	if docCount.Add(1) > 256 {
 		docCache.Clear()
 		docCount.Store(1)
 	}
 	docCache.Store(key, doc)
+	lastDoc.Store(doc)
 	return doc, nil
 }
 func compile(rows ...store.Record) (s snapshot) {
-	if len(rows) == 1 {
-		s.one, s.err = compileDoc(rows[0])
-		return s
-	}
-	if len(rows) > 1 {
-		s.docs = make([]*compiledDoc, 0, len(rows))
-		for _, row := range rows {
-			doc, err := compileDoc(row)
-			if err != nil {
-				s.err = err
-				break
-			}
+	for _, row := range rows {
+		if doc, err := compileDoc(row); err != nil {
+			s.err = err
+			break
+		} else if len(rows) == 1 {
+			s.one = doc
+		} else {
 			s.docs = append(s.docs, doc)
 		}
 	}
 	return s
 }
 func loadSnap(ctx context.Context, p Access) (snapshot, bool, error) {
-	switch x := p.(type) {
-	case snapshot:
-		return x, true, nil
-	case Engine:
-		rows, err := x.DB.List(ctx, store.Policies)
-		if err != nil {
-			return snapshot{}, false, err
-		}
-		return compile(rows...), true, nil
-	case *Engine:
-		if x != nil {
-			return loadSnap(ctx, *x)
-		}
+	if e, ok := p.(*Engine); ok && e != nil {
+		p = *e
+	}
+	if s, ok := p.(snapshot); ok {
+		return s, true, nil
+	}
+	if e, ok := p.(Engine); ok {
+		rows, err := e.DB.List(ctx, store.Policies)
+		return compile(rows...), err == nil, err
 	}
 	return snapshot{}, false, nil
-}
-func (e Engine) Check(ctx context.Context, actor string, t v.Target, a v.Action) (Grant, error) {
-	s, _, err := loadSnap(ctx, e)
-	if err != nil {
-		return Grant{}, err
-	}
-	return s.check(actor, t, &a)
 }
 func Snapshot(ctx context.Context, p Access) (Access, error) {
 	if s, ok, err := loadSnap(ctx, p); err != nil || ok {
@@ -214,69 +190,38 @@ func Snapshot(ctx context.Context, p Access) (Access, error) {
 	}
 	return p, nil
 }
-func Evaluate(records []store.Record, actor string, t v.Target, a v.Action) (Grant, error) {
-	s := compile(records...)
-	return s.check(actor, t, &a)
+func Evaluate(r []store.Record, a string, t v.Target, act v.Action) (Grant, error) {
+	return compile(r...).check(a, t, &act)
 }
-func (s snapshot) Check(_ context.Context, actor string, t v.Target, a v.Action) (Grant, error) {
-	return s.check(actor, t, &a)
+func (s snapshot) Check(_ context.Context, a string, t v.Target, act v.Action) (Grant, error) {
+	return s.check(a, t, &act)
 }
-func (d *compiledDoc) eachRule(actor string, fn func(*compiledRule) bool) bool {
-	exact, wild := d.bySub[actor], d.wild
-	for i, j := 0, 0; i < len(exact) || j < len(wild); {
-		var idx int
-		if j >= len(wild) || i < len(exact) && exact[i] < wild[j] {
-			idx, i = exact[i], i+1
-		} else {
-			idx, j = wild[j], j+1
-			if i < len(exact) && exact[i] == idx {
-				i++
+func (e Engine) Check(ctx context.Context, a string, t v.Target, act v.Action) (Grant, error) {
+	if s, _, err := loadSnap(ctx, e); err != nil {
+		return Grant{}, err
+	} else {
+		return s.check(a, t, &act)
+	}
+}
+func (d *compiledDoc) subRules(actor string) []int {
+	if idx, ok := d.bySub[actor]; ok {
+		return idx
+	}
+	return d.wild
+}
+func (s snapshot) eachRule(actor string, fn func(*compiledDoc, *compiledRule) bool) {
+	for _, d := range pick(s.one != nil, []*compiledDoc{s.one}, s.docs) {
+		for _, idx := range d.subRules(actor) {
+			if !fn(d, &d.rules[idx]) {
+				return
 			}
 		}
-		if fn(&d.rules[idx]) {
-			return true
-		}
 	}
-	return false
 }
-func (s *snapshot) eachRule(actor string, fn func(*compiledDoc, *compiledRule) bool) bool {
-	if s.one != nil {
-		return s.one.eachRule(actor, func(r *compiledRule) bool { return fn(s.one, r) })
-	}
-	for _, d := range s.docs {
-		if d.eachRule(actor, func(r *compiledRule) bool { return fn(d, r) }) {
-			return true
-		}
-	}
-	return false
-}
-func (s *snapshot) check(actor string, t v.Target, a *v.Action) (grant Grant, err error) {
-	if s.eachRule(actor, func(d *compiledDoc, r *compiledRule) bool {
-		if g, ok := d.checkRule(r, t, a); ok {
-			grant = g
-			return true
-		}
-		return false
-	}) {
-		return grant, nil
-	}
-	return Grant{}, cmp.Or(s.err, error(v.Err(403, "FORBIDDEN", "no matching authorization for %s on %s", a.Type, t)))
-}
-func (d *compiledDoc) checkRule(r *compiledRule, t v.Target, a *v.Action) (Grant, bool) {
-	if !r.namespaces.has(t.Namespace) || !r.apps.has(t.App) || !r.actions.has(a.Type) || !r.allows(a) {
-		return Grant{}, false
-	}
-	g := Grant{Version: d.version}
-	if a.Type == "job" {
-		if g.Job = r.jobFor(t, a.Template); g.Job == nil {
-			return Grant{}, false
-		}
-		g.RequireEvidence = JobEffect(*g.Job).Verification == "externalReceipt"
-	}
-	if r.raw.TrafficLimits != nil {
-		g.TrafficGate = r.raw.TrafficLimits.Gate
-	}
-	return g, true
+func (s snapshot) targetRules(actor string, t v.Target, fn func(*compiledDoc, *compiledRule) bool) {
+	s.eachRule(actor, func(d *compiledDoc, r *compiledRule) bool {
+		return !r.ns.has(t.Namespace) || !r.app.has(t.App) || fn(d, r)
+	})
 }
 func (r *compiledRule) jobFor(t v.Target, name string) *v.JobTemplate {
 	if j := r.jobs[name]; j != nil && (j.BoundTarget == nil || *j.BoundTarget == t) {
@@ -284,49 +229,93 @@ func (r *compiledRule) jobFor(t v.Target, name string) *v.JobTemplate {
 	}
 	return nil
 }
-func (r *compiledRule) allows(a *v.Action) bool {
-	if obj := a.Resource(); obj.Kind != "" && (obj.Kind == "Deployment" && !r.deploy.has(obj.Name) || obj.Kind != "Deployment" && !r.resources[obj.Kind].has(obj.Name)) {
+func (r *compiledRule) allows(t v.Target, a *v.Action) bool {
+	if !r.act.has(a.Type) || a.Type == "job" && r.jobFor(t, a.Template) == nil {
+		return false
+	}
+	if obj := a.Resource(); obj.Kind != "" && !(obj.Kind == "Deployment" && r.dep.has(obj.Name) || obj.Kind == "Service" && r.svc.has(obj.Name) || obj.Kind == "HTTPRoute" && r.rt.has(obj.Name) || obj.Kind != "Deployment" && obj.Kind != "Service" && obj.Kind != "HTTPRoute" && r.res[obj.Kind].has(obj.Name)) {
 		return false
 	}
 	if tr := a.Traffic; tr != nil {
 		if l := r.raw.TrafficLimits; l != nil && (l.MaxPercent < 0 || l.MaxPercent > 100 || l.StableService == "" || l.CandidateService == "" || l.StableService == l.CandidateService ||
 			l.Gate != nil && (l.Gate.AfterPercent < 0 || l.Gate.AfterPercent > l.MaxPercent) ||
 			tr.Percent == nil && (tr.StableService != tr.CandidateService || tr.StableService != l.StableService && tr.StableService != l.CandidateService) ||
-			tr.Percent != nil && (*tr.Percent < 0 || *tr.Percent > l.MaxPercent || tr.StableService != l.StableService || tr.CandidateService != l.CandidateService || tr.Header != nil && (l.Header == nil || *tr.Header != *l.Header))) {
-			return false
-		}
-		if !r.resources["Gateway"].has(tr.Gateway) || !r.resources["Service"].has(tr.StableService) || !r.resources["Service"].has(tr.CandidateService) {
+			tr.Percent != nil && (*tr.Percent < 0 || *tr.Percent > l.MaxPercent || tr.StableService != l.StableService || tr.CandidateService != l.CandidateService || tr.Header != nil && (l.Header == nil || *tr.Header != *l.Header))) ||
+			!r.gw.has(tr.Gateway) || !r.svc.has(tr.StableService) || !r.svc.has(tr.CandidateService) {
 			return false
 		}
 	}
-	if a.Image != "" && !r.images.has(a.Image) {
+	if a.Image != "" && !r.img.has(a.Image) {
 		if repo, _, _ := strings.Cut(a.Image, "@"); !PinnedImage(a.Image) || !r.repo.has(repo) {
 			return false
 		}
 	}
 	return (a.Replicas == nil || *a.Replicas >= 0 && r.raw.MaxReplicas > 0 && *a.Replicas <= r.raw.MaxReplicas) &&
-		(a.Host == "" || r.hosts.has(a.Host)) && (a.ConfigMap == "" || r.resources["ConfigMap"].has(a.ConfigMap)) &&
-		(a.Secret == "" || r.resources["Secret"].has(a.Secret)) && (a.Service == "" || r.resources["Service"].has(a.Service))
+		(a.Host == "" || r.host.has(a.Host)) && (a.ConfigMap == "" || r.res["ConfigMap"].has(a.ConfigMap)) &&
+		(a.Secret == "" || r.res["Secret"].has(a.Secret)) && (a.Service == "" || r.svc.has(a.Service))
+}
+func (s snapshot) check(actor string, t v.Target, a *v.Action) (g Grant, err error) {
+	found := false
+	s.targetRules(actor, t, func(d *compiledDoc, r *compiledRule) bool {
+		if !r.allows(t, a) {
+			return true
+		}
+		g, found = Grant{Version: d.version}, true
+		if a.Type == "job" {
+			g.Job = r.jobFor(t, a.Template)
+			g.RequireEvidence = JobEffect(*g.Job).Verification == "externalReceipt"
+		}
+		if r.raw.TrafficLimits != nil {
+			g.TrafficGate = r.raw.TrafficLimits.Gate
+		}
+		return false
+	})
+	if found {
+		return g, nil
+	}
+	return Grant{}, cmp.Or(s.err, forbid(a.Type, t))
 }
 func CheckPlan(ctx context.Context, p Access, actor string, t v.Target, plan v.Plan) error {
 	snap, useSnap, err := loadSnap(ctx, p)
 	if err != nil {
 		return err
 	}
-	var fast *compiledDoc
-	var idx []int
-	if useSnap && snap.one != nil && snap.err == nil && len(snap.one.wild) == 0 {
-		fast, idx = snap.one, snap.one.bySub[actor]
-	}
-	allow := func(a *v.Action) error {
-		if fast != nil {
-			for _, i := range idx {
-				if _, ok := fast.checkRule(&fast.rules[i], t, a); ok {
-					return nil
+	if useSnap && snap.one != nil && snap.err == nil {
+		var r0 *compiledRule
+		for _, i := range snap.one.subRules(actor) {
+			if r := &snap.one.rules[i]; r.ns.has(t.Namespace) && r.app.has(t.App) {
+				if r0 != nil {
+					r0 = nil
+					break
+				}
+				r0 = r
+			}
+		}
+		if r0 != nil {
+			if plan.Protect != nil && !r0.allows(t, &v.Action{Type: "endpoints", Name: plan.Protect.Service}) {
+				return forbid("endpoints", t)
+			}
+			dOK, rOK := false, false
+			for i := range plan.Steps {
+				if s := &plan.Steps[i]; !r0.allows(t, &s.Action) {
+					return forbid(s.Action.Type, t)
+				} else if s.Action.DrainSeconds > 0 && !dOK {
+					if !r0.allows(t, &drainAct) {
+						return forbid("drain", t)
+					}
+					dOK = true
+				}
+				if plan.Steps[i].OnFailure == "rollback" && !rOK {
+					if !r0.allows(t, &rbAct) {
+						return forbid("rollback", t)
+					}
+					rOK = true
 				}
 			}
-			return v.Err(403, "FORBIDDEN", "no matching authorization for %s on %s", a.Type, t)
+			return nil
 		}
+	}
+	allow := func(a *v.Action) error {
 		if useSnap {
 			_, err := snap.check(actor, t, a)
 			return err
@@ -335,46 +324,37 @@ func CheckPlan(ctx context.Context, p Access, actor string, t v.Target, plan v.P
 		return err
 	}
 	if plan.Protect != nil {
-		if err = allow(&v.Action{Type: "endpoints", Name: plan.Protect.Service}); err != nil {
-			return err
-		}
+		err = allow(&v.Action{Type: "endpoints", Name: plan.Protect.Service})
 	}
-	drain, rb := v.Action{Type: "drain"}, v.Action{Type: "rollback"}
-	for i := range plan.Steps {
+	dOK, rOK := false, false
+	for i := 0; err == nil && i < len(plan.Steps); i++ {
 		s := &plan.Steps[i]
-		if err = allow(&s.Action); err == nil && s.Action.DrainSeconds > 0 {
-			err = allow(&drain)
+		if err = allow(&s.Action); err == nil && s.Action.DrainSeconds > 0 && !dOK {
+			err, dOK = allow(&drainAct), useSnap
 		}
-		if err == nil && s.OnFailure == "rollback" {
-			err = allow(&rb)
-		}
-		if err != nil {
-			return err
+		if err == nil && s.OnFailure == "rollback" && !rOK {
+			err, rOK = allow(&rbAct), useSnap
 		}
 	}
-	return nil
+	return err
 }
-func Describe(p Access, actor string, t v.Target) ([]map[string]any, error) {
-	out := []map[string]any{}
-	if s, _ := p.(snapshot); s.err != nil {
+func Describe(p Access, actor string, t v.Target) ([]M, error) {
+	out := []M{}
+	s, _ := p.(snapshot)
+	if s.err != nil {
 		return nil, s.err
-	} else {
-		s.eachRule(actor, func(_ *compiledDoc, cr *compiledRule) bool {
-			if cr.namespaces.has(t.Namespace) && cr.apps.has(t.App) {
-				r, jobs := cr.raw, []map[string]any{}
-				if cr.actions.has("job") {
-					for _, j := range r.Jobs {
-						if cr.jobFor(t, j.Name) != nil {
-							e := JobEffect(j)
-							jobs = append(jobs, map[string]any{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e})
-						}
-					}
-				}
-				out = append(out, map[string]any{"jobTemplates": jobs, "actions": r.Actions, "resources": r.Resources, "images": r.Images, "hosts": r.Hosts, "maxReplicas": r.MaxReplicas, "trafficLimits": r.TrafficLimits})
-			}
-			return false
-		})
 	}
+	s.targetRules(actor, t, func(_ *compiledDoc, cr *compiledRule) bool {
+		r, jobs := cr.raw, []M{}
+		for _, j := range pick(cr.act.has("job"), r.Jobs, nil) {
+			if cr.jobFor(t, j.Name) != nil {
+				e := JobEffect(j)
+				jobs = append(jobs, M{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e})
+			}
+		}
+		out = append(out, M{"jobTemplates": jobs, "actions": r.Actions, "resources": r.Resources, "images": r.Images, "hosts": r.Hosts, "maxReplicas": r.MaxReplicas, "trafficLimits": r.TrafficLimits})
+		return true
+	})
 	return out, nil
 }
 func DiscoveryGrants(ctx context.Context, p Access, who string) (map[string]bool, error) {
@@ -386,18 +366,16 @@ func DiscoveryGrants(ctx context.Context, p Access, who string) (map[string]bool
 	s.eachRule(who, func(_ *compiledDoc, cr *compiledRule) bool {
 		if len(cr.raw.Apps) > 0 && len(cr.raw.Namespaces) > 0 {
 			rules = append(rules, cr)
-			if cr.actions.has("read") {
+			if cr.act.has("read") {
 				reads = append(reads, cr)
 			}
 		}
-		return false
+		return true
 	})
 	shared := func(a []string, b strSet) bool { return slices.Contains(a, "*") || slices.ContainsFunc(a, b.has) }
 	out := map[string]bool{}
 	for _, r := range rules {
-		if slices.ContainsFunc(reads, func(rd *compiledRule) bool {
-			return shared(r.raw.Namespaces, rd.namespaces) && shared(r.raw.Apps, rd.apps)
-		}) {
+		if slices.ContainsFunc(reads, func(rd *compiledRule) bool { return shared(r.raw.Namespaces, rd.ns) && shared(r.raw.Apps, rd.app) }) {
 			for _, a := range r.raw.Actions {
 				out[a] = true
 			}
@@ -416,40 +394,28 @@ func JobEffect(j v.JobTemplate) (x v.JobEffect) {
 }
 func validEffect(j v.JobTemplate) bool {
 	x := JobEffect(j)
-	if len(x.Instructions) > 256 || strings.ContainsAny(x.Instructions, "\x00\r\n") ||
-		x.Verification != "externalReceipt" && (x.Verification != "jobExit" || j.RequireEvidence || j.Direct || j.Purpose == "migration" || x.Type != "none") {
-		return false
-	}
-	if x.Type == "none" {
-		return !j.Direct && j.Purpose != "migration" && x.Reversibility == "notApplicable"
-	}
-	return slices.Contains([]string{"cluster", "database", "external"}, x.Type) && (x.Reversibility == "compensatable" || x.Reversibility == "irreversible")
+	return len(x.Instructions) <= 256 && !strings.ContainsAny(x.Instructions, "\x00\r\n") &&
+		(x.Verification == "externalReceipt" || x.Verification == "jobExit" && !j.RequireEvidence && !j.Direct && j.Purpose != "migration" && x.Type == "none") &&
+		(x.Type == "none" && !j.Direct && j.Purpose != "migration" && x.Reversibility == "notApplicable" ||
+			slices.Contains([]string{"cluster", "database", "external"}, x.Type) && (x.Reversibility == "compensatable" || x.Reversibility == "irreversible"))
 }
 func TemplateRisks(ctx context.Context, p Access, who string, t v.Target) (risks []v.TemplateRisk, err error) {
 	s, ok := p.(snapshot)
 	if !ok || s.err != nil {
 		return nil, s.err
 	}
-	names := map[string]bool{}
-	s.eachRule(who, func(_ *compiledDoc, cr *compiledRule) bool {
-		if cr.namespaces.has(t.Namespace) && cr.apps.has(t.App) && cr.actions.has("job") {
-			for _, j := range cr.raw.Jobs {
-				if cr.jobFor(t, j.Name) != nil {
-					names[j.Name] = true
-				}
+	seen := map[string]v.JobEffect{}
+	s.targetRules(who, t, func(_ *compiledDoc, cr *compiledRule) bool {
+		for _, j := range pick(cr.act.has("job"), cr.raw.Jobs, nil) {
+			if _, done := seen[j.Name]; !done && cr.jobFor(t, j.Name) != nil {
+				seen[j.Name] = JobEffect(j)
 			}
 		}
-		return false
+		return true
 	})
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		g, gerr := s.check(who, t, &v.Action{Type: "job", Template: name})
-		if gerr != nil {
-			return nil, gerr
-		}
-		if g.Job != nil {
-			if x := JobEffect(*g.Job); x.Type != "none" {
-				risks = append(risks, v.TemplateRisk{Template: name, Effect: x})
-			}
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
+		if x := seen[name]; x.Type != "none" {
+			risks = append(risks, v.TemplateRisk{Template: name, Effect: x})
 		}
 	}
 	return risks, nil
@@ -463,11 +429,9 @@ func exactInt(x any) (int, bool) {
 		return int(i), err == nil && i >= 0 && i <= math.MaxInt32
 	}
 	if rv := reflect.ValueOf(x); rv.CanInt() {
-		i := rv.Int()
-		return int(i), i >= 0 && i <= math.MaxInt32
+		return int(rv.Int()), rv.Int() >= 0 && rv.Int() <= math.MaxInt32
 	} else if rv.CanUint() {
-		u := rv.Uint()
-		return int(u), u <= math.MaxInt32
+		return int(rv.Uint()), rv.Uint() <= math.MaxInt32
 	}
 	return 0, false
 }
@@ -484,78 +448,73 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, c *v.
 	if p, err = Snapshot(ctx, p); err != nil {
 		return err
 	}
-	check := func(a v.Action) {
+	chk := func(a v.Action) {
 		if _, e := p.Check(ctx, actor, t, a); e != nil {
 			panic(denyErr{e})
 		}
 	}
-	require := func(ok bool, msg string) {
+	req := func(ok bool, msg string) {
 		if !ok {
 			panic(denyErr{v.Err(403, "FORBIDDEN", "%s", msg)})
 		}
 	}
 	res, fields := c.Resource, pick(c.Created, c.After, c.Before)
 	if c.Created && res.Kind != "ConfigMap" {
-		check(v.Action{Type: "rollbackCreated"})
+		chk(v.Action{Type: "rollbackCreated"})
 	}
 	action := v.Action{Name: res.Name}
 	switch res.Kind {
 	case "Deployment":
 		action.Type = "observe"
 		if c.Created {
-			check(v.Action{Type: "deploy", Name: res.Name})
-			_, realPolicy := p.(snapshot)
-			require(len(fields) == 0 && !realPolicy || as[string](fields["image"]) != "" && fields["replicas"] != nil && (fields["track"] != nil || fields["application"] != nil || fields["containerPort"] != nil), "incomplete created deployment fields")
+			chk(v.Action{Type: "deploy", Name: res.Name})
+			_, real := p.(snapshot)
+			req(len(fields) == 0 && !real || as[string](fields["image"]) != "" && fields["replicas"] != nil && (fields["track"] != nil || fields["application"] != nil || fields["containerPort"] != nil), "incomplete created deployment fields")
 		}
 		for _, g := range [][2]string{{"deploy", "track application containerPort"}, {"configure", "envFrom"}, {"restart", "restart"}} {
 			if slices.ContainsFunc(strings.Fields(g[1]), func(k string) bool { _, ok := fields[k]; return ok }) {
-				check(v.Action{Type: g[0], Name: res.Name})
+				chk(v.Action{Type: g[0], Name: res.Name})
 			}
 		}
 		if raw, ok := fields["image"]; ok {
-			img := as[string](raw)
-			require(img != "", "invalid deployment image reference")
-			check(v.Action{Type: "image", Name: res.Name, Image: img})
+			req(as[string](raw) != "", "invalid deployment image reference")
+			chk(v.Action{Type: "image", Name: res.Name, Image: as[string](raw)})
 		}
 		if rep, ok := fields["replicas"]; ok {
-			count, ok := exactInt(pick[any](rep == nil, 1, rep))
-			require(ok, "invalid deployment replica count")
-			check(v.Action{Type: "scale", Name: res.Name, Replicas: &count})
+			n, ok := exactInt(pick[any](rep == nil, 1, rep))
+			req(ok, "invalid deployment replica count")
+			chk(v.Action{Type: "scale", Name: res.Name, Replicas: &n})
 		}
 		if raw, ok := fields["envFrom"]; ok && raw != nil {
 			refs, ok := raw.([]any)
-			require(ok, "invalid deployment envFrom")
-			for _, entry := range refs {
-				m := as[map[string]any](entry)
-				check(v.Action{Type: "configure", Name: res.Name, Secret: as[string](as[map[string]any](m["secretRef"])["name"]), ConfigMap: as[string](as[map[string]any](m["configMapRef"])["name"])})
+			req(ok, "invalid deployment envFrom")
+			for _, e := range refs {
+				chk(v.Action{Type: "configure", Name: res.Name, Secret: mStr(as[M](e)["secretRef"], "name"), ConfigMap: mStr(as[M](e)["configMapRef"], "name")})
 			}
 		}
 	case "Service", "ConfigMap":
 		action.Type = pick(res.Kind == "Service", "service", "config")
 	case "HTTPRoute":
-		action.Type = "traffic"
 		host, parents, rules := as[[]any](fields["hostnames"]), as[[]any](fields["parentRefs"]), as[[]any](fields["rules"])
-		require(len(host) == 1 && len(parents) == 1 && len(rules) > 0, "missing route parent, host or rules")
-		gw, h := as[string](as[map[string]any](parents[0])["name"]), as[string](host[0])
-		require(h != "" && gw != "", "invalid route restore references")
-		action.Host = h
+		req(len(host) == 1 && len(parents) == 1 && len(rules) > 0, "missing route parent, host or rules")
+		gw, h := mStr(parents[0], "name"), as[string](host[0])
+		req(h != "" && gw != "", "invalid route restore references")
 		for _, raw := range rules {
-			refs := as[[]any](as[map[string]any](raw)["backendRefs"])
-			require(len(refs) > 0, "missing route backend")
-			for _, entry := range refs {
-				svc := as[string](as[map[string]any](entry)["name"])
-				require(svc != "", "invalid route backend")
-				action.Traffic = &v.Traffic{Gateway: gw, StableService: svc, CandidateService: svc}
-				check(action)
+			refs := as[[]any](as[M](raw)["backendRefs"])
+			req(len(refs) > 0, "missing route backend")
+			for _, e := range refs {
+				svc := mStr(e, "name")
+				req(svc != "", "invalid route backend")
+				chk(v.Action{Type: "traffic", Name: res.Name, Host: h, Traffic: &v.Traffic{Gateway: gw, StableService: svc, CandidateService: svc}})
 			}
 		}
 		return nil
 	case "Ingress":
 		action.Type, action.Host, action.Service = "ingress", as[string](fields["host"]), as[string](fields["service"])
-		require(action.Host != "" && action.Service != "", "missing ingress host or service")
+		req(action.Host != "" && action.Service != "", "missing ingress host or service")
 	default:
-		require(false, "unknown restore resource")
+		req(false, "unknown restore resource")
 	}
-	check(action)
+	chk(action)
 	return nil
 }

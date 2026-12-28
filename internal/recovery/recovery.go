@@ -99,21 +99,21 @@ func (s Snapshot) digest() (string, error) {
 	err := json.NewEncoder(h).Encode(s)
 	return hex.EncodeToString(h.Sum(nil)), err
 }
-func object(raw json.RawMessage) bool {
-	b := bytes.TrimSpace(raw)
-	return len(b) > 1 && b[0] == '{' && json.Valid(b)
-}
 func (s *Snapshot) verify() (err error) {
 	defer catch(&err)
 	d, derr := s.digest()
 	ensure(s.Format == format && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(order) && len(order) == len(store.Kinds), "incomplete or unsupported management snapshot")
 	ensure(derr == nil && d == s.SHA256, "snapshot SHA-256 mismatch")
+	isObj := func(raw json.RawMessage) bool {
+		b := bytes.TrimSpace(raw)
+		return len(b) > 1 && b[0] == '{' && json.Valid(b)
+	}
 	watermark := false
 	for _, kind := range order {
 		rows := s.Records[kind]
 		ensure(rows != nil, "missing collection %s", kind)
 		for i, row := range rows {
-			ensure(len(validation.IsDNS1123Subdomain(row.Name)) == 0 && (i == 0 || rows[i-1].Name < row.Name) && object(row.Spec) && (len(row.Status) == 0 || object(row.Status)), "invalid or duplicate record in %s at index %d", kind, i)
+			ensure(len(validation.IsDNS1123Subdomain(row.Name)) == 0 && (i == 0 || rows[i-1].Name < row.Name) && isObj(row.Spec) && (len(row.Status) == 0 || isObj(row.Status)), "invalid or duplicate record in %s at index %d", kind, i)
 			if kind == store.Targets && row.Name == "retention-cutoff" {
 				var t v.TargetState
 				ensure(json.Unmarshal(row.Status, &t) == nil && t.Cutoff != nil, "incomplete request cutoff")
@@ -136,49 +136,40 @@ func (s *Snapshot) save(path string) (err error) {
 	must(0, s.verify())
 	dir := filepath.Dir(path)
 	tmp := must(os.CreateTemp(dir, ".agentcd-snapshot-*"))
-	defer os.Remove(tmp.Name())
-	e1 := json.NewEncoder(tmp).Encode(s)
-	if e1 == nil {
-		e1 = tmp.Sync()
-	}
-	if e2 := tmp.Close(); e1 == nil {
-		e1 = e2
-	}
-	must(0, e1)
+	defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
+	must(0, json.NewEncoder(tmp).Encode(s))
+	must(0, tmp.Sync())
+	must(0, tmp.Close())
 	must(0, os.Link(tmp.Name(), path))
 	parent := must(os.Open(dir))
 	defer parent.Close()
 	return parent.Sync()
 }
-func walkOrder(ctx context.Context, db store.Store, fn func(string, store.Record) error) error {
-	for _, kind := range order {
-		if err := store.Walk(ctx, db, kind, func(r store.Record) error { return fn(kind, r) }); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 func capture(ctx context.Context, db store.Store, cluster, uid, namespace string) (s *Snapshot, err error) {
 	defer catch(&err)
 	s = &Snapshot{Format: format, Cluster: cluster, ClusterUID: uid, Namespace: namespace, At: time.Now().UTC(), Records: map[string][]record{}}
+	versions := map[string]string{}
+	walk := func(fn func(string, store.Record) error) {
+		for _, k := range order {
+			must(0, store.Walk(ctx, db, k, func(r store.Record) error { return fn(k, r) }))
+		}
+	}
 	for _, k := range order {
 		s.Records[k] = []record{}
 	}
-	versions := map[string]string{}
-	must(0, walkOrder(ctx, db, func(kind string, r store.Record) error {
-		versions[kind+"/"+r.Name] = r.UID + "/" + r.Version
-		s.Records[kind] = append(s.Records[kind], record{r.Name, r.Spec, r.Status})
+	walk(func(kind string, r store.Record) error {
+		versions[kind+"/"+r.Name], s.Records[kind] = r.UID+"/"+r.Version, append(s.Records[kind], record{r.Name, r.Spec, r.Status})
 		return nil
-	}))
+	})
 	for _, rows := range s.Records {
 		slices.SortFunc(rows, func(a, b record) int { return strings.Compare(a.Name, b.Name) })
 	}
-	must(0, walkOrder(ctx, db, func(kind string, r store.Record) error {
+	walk(func(kind string, r store.Record) error {
 		key := kind + "/" + r.Name
 		ensure(versions[key] == r.UID+"/"+r.Version, "record changed during backup: %s", key)
 		delete(versions, key)
 		return nil
-	}))
+	})
 	ensure(len(versions) == 0, "record disappeared during backup")
 	s.SHA256 = must(s.digest())
 	must(0, s.verify())
@@ -188,15 +179,11 @@ func same(a, b json.RawMessage) bool {
 	if bytes.Equal(a, b) {
 		return true
 	}
-	dec := func(raw json.RawMessage) (any, error) {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		var x any
-		return x, d.Decode(&x)
-	}
-	x, e1 := dec(a)
-	y, e2 := dec(b)
-	return e1 == nil && e2 == nil && v.Digest(x) == v.Digest(y)
+	var x, y any
+	da, db := json.NewDecoder(bytes.NewReader(a)), json.NewDecoder(bytes.NewReader(b))
+	da.UseNumber()
+	db.UseNumber()
+	return da.Decode(&x) == nil && db.Decode(&y) == nil && v.Digest(x) == v.Digest(y)
 }
 func (s *Snapshot) compare(ctx context.Context, db store.Store, resume bool) (plan []repair, err error) {
 	defer catch(&err)
@@ -249,11 +236,11 @@ func (m *management) offline(ctx context.Context) (uid string, lease *coordinati
 	core := m.client.CoreV1()
 	sys := must(core.Namespaces().Get(ctx, "kube-system", metav1.GetOptions{}))
 	dep := must(m.client.AppsV1().Deployments(m.namespace).Get(ctx, "agentcd", metav1.GetOptions{}))
-	ensure(dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 && dep.Status.Replicas == 0, "scale deployment/agentcd to zero and wait for shutdown")
-	ensure(slices.ContainsFunc(dep.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
-		return c.Name == "agentcd" && slices.Contains(c.Args, "-cluster-id="+m.cluster)
-	}), "cluster ID does not match deployment/agentcd")
-	ensure(len(must(core.Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=agentcd", Limit: 1})).Items) == 0, "controller Pods still exist")
+	ensure(dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0 && dep.Status.Replicas == 0 &&
+		slices.ContainsFunc(dep.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
+			return c.Name == "agentcd" && slices.Contains(c.Args, "-cluster-id="+m.cluster)
+		}) &&
+		len(must(core.Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=agentcd", Limit: 1})).Items) == 0, "controller must be scaled to zero with matching cluster ID and no Pods")
 	lease = must(m.client.CoordinationV1().Leases(m.namespace).Get(ctx, leadership.Name, metav1.GetOptions{}))
 	if id := lease.Spec.HolderIdentity; id != nil && *id != "" && !strings.HasPrefix(*id, leadership.Maintenance) {
 		r, s := lease.Spec.RenewTime, lease.Spec.LeaseDurationSeconds
