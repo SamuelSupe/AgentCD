@@ -63,11 +63,19 @@ func TestReleaseRejectsAmbiguousTransitions(t *testing.T) {
 		"duplicate":          func(r *v.Application) { r.Percentages = []int{5, 5, 100} },
 		"decrease":           func(r *v.Application) { r.Percentages = []int{10, 5, 100} },
 		"overflow":           func(r *v.Application) { r.Percentages = []int{101, 100} },
+		"too many stages":    func(r *v.Application) { r.Percentages = []int{5, 10, 20, 35, 50, 70, 85, 100} },
 	} {
 		app := rollout()
 		change(&app)
 		if _, err := ApplicationPlan(app, v.Artifact{Image: "orders:v2", Replicas: 2}, v.Slot{Deployment: "green", Track: "candidate"}, false, false); err == nil {
 			t.Errorf("accepted %s", name)
 		}
+	}
+	// BUG-08: 7 canary stages generate 31 <= MaxSteps (32) steps and must succeed.
+	app := rollout()
+	app.Percentages = []int{5, 10, 20, 35, 50, 75, 100}
+	p, err := ApplicationPlan(app, v.Artifact{Image: "orders:v2", Replicas: 2, ConfigMap: "v2", Config: map[string]string{"a": "b"}}, v.Slot{Deployment: "green", Track: "candidate"}, false, false)
+	if err != nil || len(p.Steps) > v.MaxSteps {
+		t.Fatalf("BUG-08: 7 canary stages failed: len=%d err=%v", len(p.Steps), err)
 	}
 }

@@ -168,3 +168,36 @@ func TestWarningMustMatchCommittedIncident(t *testing.T) {
 		t.Fatalf("mistook previous run for a receipt: %s", e)
 	}
 }
+
+func TestSyncSingleClockSnapshotNeverDropsWarning(t *testing.T) {
+	ctx := t.Context()
+	base := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	target := v.Target{Namespace: "shop", App: "orders"}
+	id := "run-clock-boundary"
+	fired := v.Run{ID: id, Target: target, Release: &v.ReleaseRecord{Candidate: v.VersionRef{RunID: id},
+		Incident: &v.Incident{At: base, Code: "DECISION_TIMEOUT", StepID: "review25", Action: "rollback"}}}
+	rawRun, _ := json.Marshal(fired)
+	want := Notice{ID: v.Hash("test/" + id + "/circuit"), Cluster: "test", RunID: id, Target: target, StepID: "review25", Code: "DECISION_TIMEOUT", Action: "rollback", At: base}
+	rawSpec, _ := json.Marshal(want)
+	nextAt := base.Add(time.Millisecond)
+	rawStatus, _ := json.Marshal(Status{Phase: "Pending", Event: Receipt{Attempts: 1, Next: &nextAt, Error: "Unavailable"}})
+	db := &journal{
+		run:    store.Record{Name: id, Status: rawRun, UID: "uid"},
+		notice: store.Record{Name: id, Spec: rawSpec, Status: rawStatus, UID: "nuid"},
+	}
+	d := New(db, "test", "agentcd", fake.NewClientset().CoreV1().Events("agentcd"), func(context.Context) error { return nil })
+	t.Cleanup(d.queue.ShutDown)
+	// First d.now() is just before r.Next; a second call would cross past r.Next.
+	calls := 0
+	d.now = func() time.Time {
+		calls++
+		if calls == 1 {
+			return nextAt.Add(-time.Nanosecond)
+		}
+		return nextAt.Add(time.Second)
+	}
+	delay, err := d.sync(ctx, id)
+	if err != nil || delay <= 0 {
+		t.Fatalf("BUG-03 regression: undelivered warning returned delay=%v err=%v", delay, err)
+	}
+}
