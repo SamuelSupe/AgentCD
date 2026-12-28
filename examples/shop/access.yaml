@@ -1,0 +1,111 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders-agent
+  namespace: shop
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders-backup
+  namespace: shop
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders-script
+  namespace: shop
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentcd-application
+  namespace: shop
+subjects:
+- kind: ServiceAccount
+  name: agentcd
+  namespace: agentcd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentcd-application
+---
+apiVersion: agentcd.io/v1alpha1
+kind: ReleasePolicy
+metadata:
+  name: shop-orders
+  namespace: agentcd
+spec:
+  rules:
+  - subjects:
+    - system:serviceaccount:shop:orders-agent
+    - system:serviceaccount:shop:orders-backup
+    namespaces: [shop]
+    apps: [orders]
+    actions:
+    - read
+    - subscribe
+    - operation
+    - decide
+    - control
+    - pause
+    - resume
+    - takeover
+    - replace
+    - handback
+    - renew
+    - cancel
+    - cancelActive
+    - resolve
+    - rollback
+    - rollbackCreated
+    - deploy
+    - image
+    - scale
+    - restart
+    - ready
+    - observe
+    - endpoints
+    - traffic
+    - routeReady
+    - drain
+    - configure
+    - config
+    - service
+    - ingress
+    - wait
+    - decision
+    - job
+    resources:
+      Deployment: [orders, orders-canary]
+      ConfigMap: [orders-v1, orders-v2]
+      Secret: [orders-credentials]
+      Service: [orders, orders-preview]
+      Ingress: [orders]
+      HTTPRoute: [orders-canary]
+      Gateway: [shop-http]
+    hosts: [orders.test, canary.orders.test]
+    images: [agentcd-orders:v1, agentcd-orders:v2]
+    maxReplicas: 10
+    trafficLimits:
+      stableService: orders
+      candidateService: orders-preview
+      maxPercent: 100
+      header: {name: X-Release-Cohort, value: pilot}
+      gate:
+        afterPercent: 5
+    jobs:
+    - name: smoke-v1
+      purpose: check
+      image: docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+      serviceAccount: orders-script
+      interpreter: /bin/sh
+      script: echo fixed-ok

@@ -1,0 +1,15 @@
+.git
+.agentcd
+dist
+bin
+*.key
+*.pem
+**/*.key
+**/*.pem
+**/*.kubeconfig
+.env
+**/.env
+website
+**/node_modules
+**/.DS_Store
+**/__pycache__

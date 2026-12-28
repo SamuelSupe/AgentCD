@@ -1,0 +1,82 @@
+---
+name: agentcd-cli
+description: Use agentctl to plan and deliver Kubernetes releases, correlate external tasks, judge stages using independent telemetry, resume across sessions and recover failures.
+---
+
+# Deliver an application from a shell
+
+Stay within the authorized cluster, target, version and objective. Stop after preview when asked to plan. Keep secrets and raw telemetry outside AgentCD. Use `AGENTCD_SERVER` (HTTPS), `AGENTCD_TOKEN_FILE`, optional `AGENTCD_CA` and a private `AGENTCD_STATE_DIR`. Inspect `agentctl help`, `agentctl schema` for 15 core tools, `agentctl schema --all` for the full catalog, or `agentctl schema run_decide`. The MCP guide is available offline via `agentctl skill get mcp`.
+
+## Discover and resume
+
+```bash
+agentctl identity get
+agentctl agent inbox --view actionable --limit 10
+agentctl app list
+app=shop/catalog
+version=v2
+agentctl app inspect "$app"
+agentctl artifact list "$app"
+```
+
+Read the active run, stable and previous versions, recovery obligations, permissions and risk policy. Use `--view summary`, `permissions`, `live` or `diagnosis` for narrower inspection. Use `--view pending` on the inbox to see obligations across owners. Neither work view advances event consumption.
+
+Look up lost replies by `agentctl request get "$id"`. With no ID, search your own `--view unresolved` and then `--view recent`. Use the external scheduler ID if known. Check `agentctl request local` for a local journal. Reuse the original subject, request ID and exact body after an ambiguous write. Never submit a replacement while its effect is unknown.
+
+```bash
+agentctl request get --view unresolved --namespace shop --app catalog
+agentctl request get --view recent --external-task-id "$task" --limit 10
+```
+
+## Plan and submit
+
+```bash
+umask 077
+work=$(mktemp -d)
+agentctl release plan "$app" --release-version "$version" > "$work/plan.json"
+jq '{target,allowed,findings,impacts,release,previewDigest}' "$work/plan.json"
+```
+
+Check the exact diff, risk limits, rollback readiness and external effects. For protected releases obtain the required `approval request`, `approval get` and `approval review` results. Include the approved fields and digest. The following example assumes an approved scope with no separate review requirement. Set `task` to the scheduler's ID, or omit the optional flag. It correlates commands and events. Idempotency uses `requestId`.
+
+```bash
+jq -e 'select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}' \
+  "$work/plan.json" > "$work/release.json" &&
+  agentctl release submit -f "$work/release.json" --external-task-id "$task" > "$work/receipt.json" &&
+  run=$(jq -er .runId "$work/receipt.json")
+```
+
+Keep the request ID, run ID and cursor. `Pending` can still take effect. `Applied` confirms admission. Plan again after `PREVIEW_STALE`.
+
+## Judge and decide
+
+```bash
+agentctl run context "$run" --until action --wait-seconds 20 > "$work/context.json"
+jq '{cluster,target,stage,configuredTrafficPercent,routeAcceptedAt,stageReadyAt,decisionDeadline,
+     release,runState,control,actions,reviews,issues,cursor,finished,outcome}' "$work/context.json"
+```
+
+Use `--cursor "$cursor" --until change` to await another actor. A current condition can match with `changed=false`. All modes wake on completion. Keep the new cursor on a timeout. On `CURSOR_EXPIRED` reload without it. Use `--view full` for the execution record and `assessmentHistory`.
+
+At each decision, including bootstrap and 100%, query an independent observability platform with your own tools. AgentCD checks Kubernetes resources. It never queries business telemetry or follows your references. Match cluster, target, candidate and stable versions, artifact, slot and cohort. Require sufficient fresh samples after `stageReadyAt`. A configured traffic weight cannot prove actual traffic. Check errors, latency and business objectives. Refresh context and confirm unchanged stage, control, revision, deadline and required votes before acting.
+
+Only after a verified pass, supply your factual `reason` and durable external `ref`. Build the decision from the current offered arguments. Keep credentials, raw data and signed links out of the audit record.
+
+```bash
+agentctl run context "$run" > "$work/current.json"
+jq -e --arg reason "$reason" --arg ref "$ref" '
+  .actions[] | select(.tool=="run_decide" and (.choices | index("continue"))) |
+  .arguments + {decision:"continue",businessVerdict:"Passed",reason:$reason,evidenceRefs:[$ref]}' \
+  "$work/current.json" > "$work/decision.json" &&
+  agentctl run decide "$run" -f "$work/decision.json"
+```
+
+Declare `businessVerdict="Passed"` only after verifying the business objective. An authorized continuation still requires reason and references. Omitting the final verdict leaves the business result `NotEvaluated`. Never infer success from readiness or missing data. When a check fails, use the offered `release_rollback` arguments with step and iteration in `agentctl release rollback -f recovery.json`. Record `Failed` or `Inconclusive` with reason and references when declaring an assessment. Wait for more external information or escalate when appropriate. Waiting and takeover preserve the original deadline. Timeout follows policy.
+
+Repeat for every gate. Confirm `finished`, delivery outcome, stable version, resource verification, external verdict and recovery separately. Check `agentctl release history "$app"` and live state. Ongoing business monitoring stays external. To reverse a current promotion use `agentctl release rollback "$app" --source-run-id "$source"` and verify again.
+
+## Control, events and administration
+
+- `agentctl run control "$run" -f command.json` handles pause, takeover, renew, handback, resume and resolution. Use the latest epoch, revision and offered position. Wait for delegated control before submitting a run-scoped operation. Managed changes stay within the approved plan. Use pre-registered Job templates. Verify ambiguous effects against independent receipts before resolving. Rollback covers managed Kubernetes resources only.
+- `agentctl agent inbox "$app" --wait-seconds 20` reads events. Deduplicate by cluster, target and event ID. For a single target, omit `--after` for a checkpoint page. Use `--after start` or an event ID for historical replay only. Never advance a checkpoint from a replay. Follow fleet `next` as `--after`. Reconcile any gap. Only acknowledge complete, durably processed pages via `agentctl inbox ack "$app" --cursor "$cursor"` with the same subscription and reconciliation digest where required.
+- Reviewers use `run review` with their own reason and references. Collaborators use `run coordinate`. Check a new review digest after a transfer. Use `app adopt` or `app repair` with `--mode preview` before `--mode apply`, confirming digest, reason, version when adopting, and any required approval. Register immutable digests with `artifact register`. Change lifecycle with `app control` only under explicit authority.

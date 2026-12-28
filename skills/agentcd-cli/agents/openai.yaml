@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentCD CLI"
+  short_description: "Plan, assess and recover AgentCD releases with agentctl"
+  default_prompt: "Use $agentcd-cli to inspect my applications and preview the requested release."

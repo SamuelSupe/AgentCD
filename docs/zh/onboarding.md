@@ -1,0 +1,127 @@
+# 制品自动接入与已有应用接管
+
+制品登记只让一个版本可供选择。接管只记录当前线上基线。真正部署仍须经过 `release plan`、`release submit`、外部决策和资源核验。接管正在执行的任务使用 `run control`，与本页的应用归属登记分开。
+
+若应用设置了 `artifactPolicy.mode=enforce`，还需校验固定摘要和仓库可用性。若配置 `approval`，接管前按[变更审批流程](autonomy.md#从预览到执行)核实所需的理由、证据、独立投票及窗口。接管提案选择 `mode=adopt` 并附带线上 `releaseVersion` 与本次预览摘要。
+
+## 先选入口
+
+| 当前情况 | 下一步 |
+|---|---|
+| 管理员已在 `versions` 声明版本 | `agentctl artifact list NAMESPACE/APP` 核对版本即可 |
+| 仓库持续推送版本标签 | 配置 `artifactSource` 与控制器的仓库来源，主副本按间隔拉取并固定摘要 |
+| CI 能提供构建产出的精确摘要 | 配置 `artifactSource`，由 CI 身份调用 `artifact register`。可单独使用，无需启用轮询 |
+| 已有线上 Deployment 和 Service，尚无稳定版本记录 | 先发现资源和当前镜像，再执行 `app adopt --mode preview` 和 `app adopt --mode apply` |
+| 已有稳定版本、执行中的发布或恢复锁 | 先查当前应用与运行记录，不重复认领 |
+
+## 管理员配置
+
+为目标命名空间准备[工作负载访问权限](operations.md#为一个应用授权)、调用方身份。在 `agentcd` 命名空间声明 `DeliveryApplication` 与 `ReleasePolicy`。参考[接管示例](../../examples/onboarding/shipping.yaml)。它把现有 `shop/shipping` Deployment 作为第一个槽，第二个槽预留 `shipping-green`。名称和原标签无需重命名为蓝绿格式。`port=8080` 对应容器，`servicePort=80` 对应 Service。省略 `servicePort` 时与容器端口相同。
+
+示例需替换仓库、身份、拓扑、当前镜像和变更上限。它与演示应用同名，请单独使用。外部 Agent 应在独立观测平台确认现有版本和候选版本的流量归属。控制器只需应用资源权限，无需接入该平台。
+
+```yaml
+artifactSource:
+  repository: registry.example.org/shop/shipping
+  tagPattern: "v[0-9]+"
+  replicas: 2
+```
+
+`repository` 包含明确的 Registry 主机和仓库路径，可在主机后写端口。`tagPattern` 是 Go 正则表达式，对完整标签匹配。版本名首位是字母或数字，只能含字母、数字、点、下划线和短横线，最多 63 个字符。静态版本与动态版本可以并用。有来源时可以省略 `versions`。如果原 Deployment 使用标签，建议把当前镜像引用精确声明为静态基线，并用过滤规则排除该旧标签。后台不会把已有 Deployment 的标签改成摘要。
+
+按版本生成配置时，可在来源中同时加入以下字段。所有版本须使用相同的配置管理方式。每个展开后的 ConfigMap 名称必须唯一、符合 DNS 标签规则，并获准写入。`config` 仅放非敏感数据，凭证使用应用已有的 Secret 引用。
+
+```yaml
+configMap: shipping-{version}
+config:
+  APP_CONFIG: shipping-{version}
+expectedConfig: shipping-{version}
+```
+
+`{version}` 会在配置名、配置值和预期配置标识中替换。静态声明最多 1024 个。动态登记单独按[保留策略](maintenance.md#保留策略)轮换，默认保留 256 个活跃版本。过滤规则或模板改变后，原登记可能短暂计入 `inactivePins`，清理时未被保护的条目进入归档。已归档的版本不会被轮询再次激活。需要重用时，先核对 `archive list --category pins`，再由 CI 显式登记原摘要，展开后的制品指纹也必须一致。
+
+### 让主副本自动读取镜像仓库
+
+把目标和仓库写入[来源文件](../../examples/onboarding/sources.json)。轮询仓库必须与应用声明完全一致。单文件支持 1 至 1024 条来源，同一目标及仓库组合只能出现一次。一个目标最多一条轮询来源，其余不同仓库可配置 `verifyOnly: true` 供[制品可用性检查](autonomy.md#验证可回退性)。轮询间隔为 5 至 86400 秒。同一目标的扫描不会重叠。主副本最多同时扫描 4 个目标，所有目标合计最多 4 个在途仓库请求。单轮预算 45 秒，前 40 秒用于读取来源、标签和清单，给登记操作预留 5 秒。单次仓库请求最多 8 秒。
+
+控制器对原始清单字节计算 SHA-256，支持 OCI 镜像及索引、Docker v2 镜像及清单列表。首次核验成功且仓库返回的强 `ETag` 与该摘要完全一致时，后续访问同一标签会带上 [`If-None-Match`](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)。轮到该批次时仍会向仓库确认标签。只有收到相符的 `304` 才复用已核验摘要，`200` 响应始终重新校验正文。没有合适的 `ETag` 就继续完整下载。校验信息只保存在主进程内存中，重启后重新核验。仓库接口见 [OCI Distribution 规范](https://github.com/opencontainers/distribution-spec/blob/main/spec.md)。
+
+默认使用 HTTPS。私有仓库可在对应来源中填写 `username` 和 `password`，或单独填写 `bearerToken`。私有 CA 可将 `caFile` 设为 `/registry/ca.crt`，并将 CA 文件与 `sources.json` 放进同一个 Secret。来源由管理员预先绑定，客户端不能传入任意仓库 URL。仅隔离测试可用 `plainHTTP: true`，此时不能配置凭证或 CA。控制器不跟随重定向，不自动协商登录令牌。需要动态凭证时可让有权限的 CI 直接登记摘要。
+
+```bash
+# 在首次安装时创建命名空间，已有命名空间可直接使用。
+kubectl create namespace agentcd --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n agentcd create secret generic agentcd-registry \
+  --from-file=sources.json=examples/onboarding/sources.json \
+  --dry-run=client -o yaml | kubectl apply --server-side -f -
+# 保留当前集群的镜像、集群 ID、TLS 和其他已启用的开关。
+AGENTCD_REGISTRY=1 bash deploy/install.sh
+kubectl apply -f examples/onboarding/shipping.yaml
+```
+
+安装参数和 TLS 见[安装手册](operations.md)。Secret 内容变更需要滚动重启。每次安装保留 `AGENTCD_REGISTRY=1`。直接运行服务时可指定 `-registry-config=/registry/sources.json`。Registry 的只读凭据不授予节点拉取权限，私有镜像仍由业务命名空间的 ServiceAccount、imagePullSecrets 或节点凭据提供。
+
+### 从 CI 登记
+
+CI 需要 `read`、`register` 和镜像范围授权。`registry.example.org/shop/shipping@sha256:*` 仅匹配该精确仓库中的 SHA-256 摘要。应用发布人单独获得 `release`、工作负载和回退权限。登记权限不会授予发布或接管权限。后台轮询由管理员声明授权，后续发布仍检查调用方的 ReleasePolicy。
+
+```bash
+# IMAGE_DIGEST 来自已验证的构建结果，含 sha256: 前缀。
+work=$(mktemp -d)
+jq -n --arg version "$VERSION" --arg image "registry.example.org/shop/shipping@$IMAGE_DIGEST" \
+  '{target:{namespace:"shop",app:"shipping"},releaseVersion:$version,image:$image}' \
+  > "$work/artifact.json"
+agentctl artifact register -f "$work/artifact.json"
+agentctl artifact list shop/shipping
+```
+
+也可直接使用 `agentctl artifact register shop/shipping --release-version "$VERSION" --image "registry.example.org/shop/shipping@$IMAGE_DIGEST"`，两种方式选一种。这里的 `VERSION` 是应用制品版本。
+
+CI 登记信任有登记权限的构建方提供的摘要，不下载该镜像，也不验证签名或产地。写入有独立的请求回执和已完成的审计任务。可在其他版本等待审批时登记，原任务的版本、控制代次和截止时间保持不变。收到相同版本且内容一致时可幂等成功。不同内容返回 `ARTIFACT_CONFLICT`。响应丢失先用 `request local` 和 `request get` 查原 ID，重试保留原请求体和 ID。
+
+`artifact list` 按版本字符串排序，`next` 传给 `--after`。`origin` 为 `declaration`、`registry` 或 `ci`。`sync` 是当前主进程最近一次轮询的状态，切主后首轮完成前可能为空。检查 `matched`、`scanned`、`more`、`added`、`rejected`、`checkedAt` 和 `error`。`SOURCE_UNAVAILABLE` 先核对目标与仓库，`LIST_FAILED` 核对端点、认证和过滤范围，`MANIFEST_REJECTED` 检查清单与摘要，`REGISTRATION_REJECTED` 检查标签重指、模板冲突、应用模式及容量。单个标签失败不会覆盖原有登记或阻止同批其他合法版本入库。网络恢复后按下一轮重试。
+
+仓库每轮最多列 50 页。累计至少 4096 个匹配标签且仍有下一页时分段，每轮最多核验 256 份清单。`matched` 是当前分段的匹配数，`scanned` 是这一轮已核验或已判定失败的数量。`more=true` 表示仍有标签或分页待处理。扫描位置保存在主进程内存，切主后可从头核验，已有相同指纹和归档记录不会产生重复登记事件。
+
+`SYNC_TIMEOUT` 表示扫描未完成。此时 `matched` 是已列出的匹配标签数，`added` 可能大于零，未检查的标签不计为 `rejected`。同一主进程下一轮优先检查本轮中断的位置。失去主角色会取消本轮工作，持久化结果以重新查询的目录为准。反复超时时，先检查仓库延迟，再考虑收窄 `tagPattern`。
+
+目录分页可复用已验证的摘要和排序结果。每次查询仍重新鉴权并读取应用和目标。应用声明、目标 UID 或资源版本变化都会使旧结果失效。重复同步只有在相同输入已通过校验、持久化状态未变且没有活动任务时才能直接返回。
+
+## 接管步骤
+
+1. 管理员声明现有资源名称、两个槽位、正式 Service、容器名、端口和版本来源。停止其他交付系统对这些资源的并行写入。应用需要处于 `active`，没有发布历史、活动任务或恢复锁。
+2. 执行方需要 `read`、`adopt` 和对应资源、镜像、配置、网关及副本数的授权。`app inspect --view permissions` 的 `canAdoptPlan` 是初筛，`app adopt --mode preview` 会再次核对现场和资源授权。
+3. 先查现场。`adoptionCandidates` 只列出有权查看的已声明槽位，包含容器镜像、UID、副本数、就绪状态和镜像与副本匹配的候选版本。`matchingVersions` 为空时先补登记，不能凭相近标签猜测。
+
+```bash
+agentctl app inspect shop/shipping
+agentctl artifact list shop/shipping
+work=$(mktemp -d)
+agentctl app adopt shop/shipping --mode preview --release-version v1 > "$work/preview.json"
+jq '{allowed,stable,previewDigest}' "$work/preview.json"
+```
+
+4. 核对槽位、镜像、配置、资源 UID 和指纹。若当前版本唯一，可以省略 `--release-version`。预览不会创建绑定。多个等价版本需指定准确的线上版本。已有独立的部署审批时，请另行确认接管范围。
+5. 确认接管后使用该次预览摘要提交。成功记录 `release.result=Adopted`，不重建 Pod，不改写原 Deployment、Service 或 HTTPRoute，也不切流。
+
+```bash
+jq -e 'select(.allowed) | {target,mode:"apply",releaseVersion:.stable.version,previewDigest,reason:"Verified current shipping baseline"}' \
+  "$work/preview.json" > "$work/adopt.json" &&
+  agentctl app adopt -f "$work/adopt.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+若已经从同一次预览核实了版本与摘要，也可用 `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"` 提交。文件和命令行参数中的目标必须一致。
+
+6. 确认 `stableVerified=true`，再为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境等设置，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。后续回退可恢复接管前的原 Service 选择器和命名端口。接管本身没有可逆的前一个发布。
+
+### 支持范围与拒绝条件
+
+- 目标为无状态 Kubernetes Deployment，恰好一个已声明槽在运行，另一个槽与预览 Service 均不存在。要求完整就绪、未暂停、没有冲突归属。Deployment 选择器须使用 `matchLabels`。拒绝直接挂载 PVC 或 hostPath 的双槽复制。
+- 正式入口是带选择器、非 Headless、单 TCP 端口的 ClusterIP Service。容器有一个对应 TCP 端口，支持数字或命名 `targetPort`。按 UID 核验每个被选中的 Pod 到 ReplicaSet、Deployment 的归属，包括尚未就绪的 Pod，同时核验就绪 EndpointSlice 后端和端口。单个 ReplicaSet 时按名称过滤查询，滚动更新涉及多个 ReplicaSet 时统一核对。若有其他控制器或手工维护的 EndpointSlice 提供后端，返回 `FOREIGN_BACKEND`。多端口、共享后端、其他控制器拥有的对象需先调整。
+- 版本化 ConfigMap 需已存在、不可变且内容匹配。灰度策略需要已被网关接受、仅指向正式 Service 的独占 HTTPRoute。共享路由、额外路径和过滤器不自动接管。
+- `PREVIEW_STALE` 要重新核对现场和摘要。`ADOPTION_CONFLICT`、`OWNERSHIP_CONFLICT`、`FOREIGN_BACKEND` 或 `RESOURCE_DRIFT` 先排查原所有者、控制器和拓扑，不要删除旧对象来强行首发。
+- 接管提交前中断会清理未确认的占用并重新校验。提交后中断会从管理记录补齐原 UID 的绑定。新建同名对象不会继承原资源身份。接管现场没有跨 Kubernetes 对象的事务锁，接管后仍需校验稳定状态。
+
+[API 契约](api.md)包含 HTTP、CLI 与 MCP 的等价调用。[平台可观测性](observability.md)列出同步、任务、熔断和回退相关指标。

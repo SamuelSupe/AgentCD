@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "target": {"namespace": "shop", "app": "shipping"},
+      "repository": "registry.example.org/shop/shipping",
+      "intervalSeconds": 60
+    }
+  ]
+}

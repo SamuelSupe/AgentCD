@@ -1,0 +1,19 @@
+{
+  "target": {
+    "namespace": "shop",
+    "app": "orders"
+  },
+  "action": {
+    "type": "traffic",
+    "name": "orders-canary",
+    "host": "canary.orders.test",
+    "path": "/orders",
+    "port": 8080,
+    "traffic": {
+      "gateway": "shop-http",
+      "stableService": "orders",
+      "candidateService": "orders-preview",
+      "percent": 0
+    }
+  }
+}

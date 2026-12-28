@@ -1,0 +1,120 @@
+# Disposable Kind cluster only. This controller watches the simulated shop.
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: traefik
+spec:
+  controller: traefik.io/ingress-controller
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: test-ingress
+  namespace: shop
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: test-ingress
+  namespace: shop
+rules:
+- apiGroups: [""]
+  resources: [services, endpoints, secrets]
+  verbs: [get, list, watch]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list, watch]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses]
+  verbs: [get, list, watch]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses/status]
+  verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: test-ingress
+  namespace: shop
+subjects:
+- kind: ServiceAccount
+  name: test-ingress
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: test-ingress
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-test-ingress
+rules:
+- apiGroups: [networking.k8s.io]
+  resources: [ingressclasses]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentcd-test-ingress
+subjects:
+- kind: ServiceAccount
+  name: test-ingress
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentcd-test-ingress
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-ingress
+  namespace: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {component: test-ingress}
+  template:
+    metadata:
+      labels: {component: test-ingress}
+    spec:
+      serviceAccountName: test-ingress
+      containers:
+      - name: controller
+        image: traefik:v3.5.4
+        imagePullPolicy: IfNotPresent
+        args:
+        - --entrypoints.web.address=:8000
+        - --providers.kubernetesingress=true
+        - --providers.kubernetesingress.namespaces=shop
+        - --providers.kubernetesingress.ingressclass=traefik
+        - --global.checknewversion=false
+        - --global.sendanonymoususage=false
+        - --log.level=WARN
+        securityContext:
+          runAsUser: 65532
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+        ports:
+        - {name: web, containerPort: 8000}
+        readinessProbe:
+          tcpSocket: {port: web}
+          periodSeconds: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-ingress
+  namespace: shop
+spec:
+  type: NodePort
+  selector: {component: test-ingress}
+  ports:
+  - {name: web, port: 80, targetPort: web, nodePort: 30080}

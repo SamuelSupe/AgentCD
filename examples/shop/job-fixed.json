@@ -1,0 +1,4 @@
+{
+  "target": {"namespace": "shop", "app": "orders"},
+  "action": {"type": "job", "template": "smoke-v1"}
+}

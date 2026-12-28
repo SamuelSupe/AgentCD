@@ -1,0 +1,39 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+
+	v "agentcd/api/v1alpha1"
+)
+
+func TestCanaryRecoveryBeforeAndAfterRouteNormalization(t *testing.T) {
+	// The old Service must select stable before the controller waits for
+	// stable traffic. Reversing the preview or its deployment is always last.
+	for _, last := range []string{"traffic100", "promote", "officialRoute"} {
+		r := &v.Run{Release: &v.ReleaseRecord{Strategy: "canary"}, Plan: v.Plan{Protect: &v.Availability{Service: "public"}}}
+		for _, step := range []struct{ id, kind, name, action string }{
+			{"candidate", "Deployment", "blue", "deploy"}, {"preview", "Service", "preview", "service"}, {"traffic25", "HTTPRoute", "entry", "traffic"}, {"traffic100", "HTTPRoute", "entry", "traffic"}, {"promote", "Service", "public", "service"}, {"officialRoute", "HTTPRoute", "entry", "traffic"},
+		} {
+			c := &v.Change{UID: step.name, Resource: v.Resource{Kind: step.kind, Name: step.name}}
+			if step.action == "traffic" {
+				c.Drain = &v.Drain{Seconds: 5}
+			}
+			r.Steps = append(r.Steps, v.Attempt{StepID: step.id, Operation: v.Operation{ID: step.id, Type: step.action, State: v.Succeeded, Change: c}})
+			if step.id == last {
+				break
+			}
+		}
+		route := "traffic100"
+		if last == "officialRoute" {
+			route = last
+		}
+		want := []string{route, "drain:" + route, "preview", "candidate", "ready:candidate"}
+		if last != "traffic100" {
+			want = append([]string{"promote", "endpoints:promote"}, want...)
+		}
+		if got := RestoreOrder(r); !slices.Equal(got, want) {
+			t.Fatalf("%s rollback=%v want=%v", last, got, want)
+		}
+	}
+}

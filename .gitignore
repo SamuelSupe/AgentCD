@@ -1,0 +1,14 @@
+/bin/
+/dist/
+/.coverage*
+*.test
+*.out
+/.agentcd/
+.env
+*.key
+*.pem
+*.kubeconfig
+.DS_Store
+__pycache__/
+*.pyc
+*.crt

@@ -1,0 +1,136 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentcd
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentcd
+  namespace: agentcd
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: agentcd-leader
+  namespace: agentcd
+spec: {}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-state
+  namespace: agentcd
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  resourceNames: [agentcd-leader]
+  verbs: [get, update]
+- apiGroups: [agentcd.io]
+  resources: [releasetargets, resourcebindings, workflowruns, workflowrevisions, changerequests, incidentnotifications, deliveryarchives]
+  verbs: [get, list, create]
+- apiGroups: [agentcd.io]
+  resources: [releasetargets/status, resourcebindings/status, workflowruns/status, changerequests/status, incidentnotifications/status]
+  verbs: [update]
+- apiGroups: [agentcd.io]
+  resources: [changerequests, resourcebindings, workflowruns, workflowrevisions, incidentnotifications, deliveryarchives]
+  verbs: [delete]
+- apiGroups: [agentcd.io]
+  resources: [releasepolicies, deliveryapplications]
+  verbs: [get, list]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentcd-state
+  namespace: agentcd
+subjects:
+- kind: ServiceAccount
+  name: agentcd
+  namespace: agentcd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentcd-state
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-token-review
+rules:
+- apiGroups: [authentication.k8s.io]
+  resources: [tokenreviews]
+  verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentcd-token-review
+subjects:
+- kind: ServiceAccount
+  name: agentcd
+  namespace: agentcd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentcd-token-review
+---
+# Bind this role with a RoleBinding in each permitted application namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-application
+rules:
+- apiGroups: [apps]
+  resources: [deployments]
+  verbs: [get, create, update, delete]
+- apiGroups: [apps]
+  resources: [replicasets]
+  verbs: [list]
+- apiGroups: [""]
+  resources: [services]
+  verbs: [get, create, update, delete]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, create]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, list]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [list]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses]
+  verbs: [get, create, update, delete]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [gateways]
+  verbs: [get]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [httproutes]
+  verbs: [get, create, update, delete]
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [get, create, update]
+---
+# Optional. Bind only in workload namespaces where versioned configurations
+# are exclusively managed by AgentCD and retention.cleanConfigs is enabled.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-config-retention
+rules:
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [delete]
+- apiGroups: [""]
+  resources: [replicationcontrollers, podtemplates]
+  verbs: [list]
+- apiGroups: [apps]
+  resources: [deployments, daemonsets, statefulsets]
+  verbs: [list]
+- apiGroups: [batch]
+  resources: [jobs, cronjobs]
+  verbs: [list]

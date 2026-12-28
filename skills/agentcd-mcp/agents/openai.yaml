@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentCD MCP"
+  short_description: "Operate AgentCD releases through MCP tools and evidence"
+  default_prompt: "Use $agentcd-mcp to inspect the active release and assess its next decision."
