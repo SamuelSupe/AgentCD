@@ -6,8 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 
 	v "agentcd/api/v1alpha1"
@@ -19,16 +22,7 @@ import (
 
 var version = "dev"
 
-func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, string(client.ErrorBody(err)))
-		os.Exit(1)
-	}
-}
-func usage() {
-	fmt.Print(`agentctl - continuous delivery for external AI agents
+const helpText = `agentctl - continuous delivery for external AI agents
 
   agentctl identity get [--view permissions]
   agentctl app list
@@ -65,29 +59,79 @@ func usage() {
 Use schema --all for approval, coordination, diagnostics and operations commands.
 Use -f FILE (or - for stdin) for JSON. Use --request-id ID to safely replay writes.
 Set AGENTCD_SERVER, AGENTCD_TOKEN_FILE, AGENTCD_CA and optionally AGENTCD_STATE_DIR.
-`)
+`
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, string(client.ErrorBody(err)))
+		os.Exit(1)
+	}
 }
 
 func run(ctx context.Context, argv []string) error {
-	if len(argv) == 0 {
-		usage()
+	if len(argv) == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" {
+		fmt.Print(helpText)
 		return nil
 	}
+	enc := json.NewEncoder(os.Stdout)
 	switch argv[0] {
-	case "help", "--help", "-h":
-		usage()
-		return nil
 	case "version", "--version":
 		fmt.Println(version)
 		return nil
 	case "openapi":
-		return json.NewEncoder(os.Stdout).Encode(contract.OpenAPI(version))
+		return enc.Encode(contract.OpenAPI(version))
 	case "schema":
-		return showSchema(argv[1:])
+		tools := []any{}
+		for _, op := range contract.Operations {
+			if len(argv) == 1 && !contract.Core(op.Name) || len(argv) > 1 && argv[1] != "--all" && argv[1] != op.Name {
+				continue
+			}
+			tools = append(tools, map[string]any{"name": op.Name, "role": contract.ToolRole(op.Name), "method": op.Method, "path": op.Path, "description": op.Description, "inputSchema": op.Schema(), "outputSchema": op.OutputSchema()})
+		}
+		if len(tools) == 0 {
+			return v.Err(400, "UNKNOWN_OPERATION", "unknown tool")
+		}
+		return enc.Encode(tools)
 	case "skill":
-		return skill(argv[1:])
+		a := argv[1:]
+		if len(a) == 1 && a[0] == "list" {
+			return enc.Encode(skills.List())
+		}
+		if len(a) == 0 || a[0] != "get" || len(a) > 2 {
+			return v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]")
+		}
+		name := "cli"
+		if len(a) == 2 {
+			name = a[1]
+		}
+		doc, err := skills.Get(name)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprint(os.Stdout, doc.Markdown)
+		return err
 	case "mcp":
-		return serveMCP(ctx, argv[1:])
+		cfg, c, err := client.Env(), new(client.Client), error(nil)
+		if cfg.Server != "" || cfg.TokenFile != "" {
+			if c, err = client.New(cfg); err != nil {
+				return err
+			}
+		}
+		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+		roles := fs.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "")
+		if err = fs.Parse(argv[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]")
+		}
+		srv, err := c.MCP(version, *roles)
+		if err != nil {
+			return err
+		}
+		return srv.Run(ctx, &mcp.StdioTransport{})
 	}
 	if len(argv) < 2 {
 		return v.Err(400, "UNKNOWN_OPERATION", "expected a resource and command")
@@ -96,11 +140,10 @@ func run(ctx context.Context, argv []string) error {
 	if !ok {
 		return v.Err(400, "UNKNOWN_OPERATION", "see agentctl help")
 	}
-
 	cfg := client.Env()
 	args, err := parseArgs(op, argv[2:], &cfg)
 	if errors.Is(err, flag.ErrHelp) {
-		usage()
+		fmt.Print(helpText)
 		return nil
 	}
 	if err != nil {
@@ -118,61 +161,133 @@ func run(ctx context.Context, argv []string) error {
 	return err
 }
 
-func showSchema(args []string) error {
-	tools := []any{}
-	for _, op := range contract.Operations {
-		if len(args) == 0 && !contract.Core(op.Name) || len(args) > 0 && args[0] != "--all" && args[0] != op.Name {
-			continue
+func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args contract.Args, err error) {
+	pos := ""
+	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
+		pos, argv = argv[0], argv[1:]
+	}
+	fs := flag.NewFlagSet(op.Name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	file := fs.String("f", "", "")
+	fields := map[string]*string{
+		"request-id": &args.RequestID, "external-task-id": &args.ExternalTaskID, "operation-id": &args.OperationID,
+		"until": &args.Until, "view": &args.View, "lane": &args.Lane, "mode": &args.Mode, "source-run-id": &args.SourceRunID,
+		"namespace": &args.Namespace, "app": &args.App, "reconcile-digest": &args.ReconcileDigest, "approval-digest": &args.ApprovalDigest,
+		"release-version": &args.ReleaseVersion, "category": &args.Category, "subscription": &args.Subscription, "cursor": &args.Cursor, "after": &args.After,
+	}
+	if op.Name == "artifact_register" {
+		fields["image"] = &args.Image
+	}
+	if op.Name == "app_repair" || op.Name == "app_adopt" {
+		fields["preview-digest"], fields["reason"] = &args.PreviewDigest, &args.Reason
+	}
+	for name := range fields {
+		fs.String(name, "", "")
+	}
+	for _, k := range []string{"event-types", "wait-seconds", "limit", "revision"} {
+		fs.String(k, "", "")
+	}
+	fs.StringVar(&cfg.Server, "server", cfg.Server, "")
+	fs.StringVar(&cfg.CAFile, "ca", cfg.CAFile, "")
+	fs.StringVar(&cfg.TokenFile, "token-file", cfg.TokenFile, "")
+	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "")
+	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "")
+	if err = fs.Parse(argv); err != nil {
+		return args, err
+	}
+	if fs.NArg() != 0 {
+		return args, v.Err(400, "INVALID_ARGUMENT", "unexpected positional argument")
+	}
+	if *file != "" {
+		var in io.Reader = os.Stdin
+		if *file != "-" {
+			f, openErr := os.Open(*file)
+			if openErr != nil {
+				return args, openErr
+			}
+			defer f.Close()
+			in = f
 		}
-		tools = append(tools, map[string]any{"name": op.Name, "role": contract.ToolRole(op.Name), "method": op.Method, "path": op.Path, "description": op.Description, "inputSchema": op.Schema(), "outputSchema": op.OutputSchema()})
+		data, readErr := io.ReadAll(io.LimitReader(in, v.MaxCommand+1025))
+		if readErr != nil {
+			return args, readErr
+		}
+		if len(data) > v.MaxCommand+1024 {
+			return args, v.Err(413, "COMMAND_TOO_LARGE", "input exceeds size limit")
+		}
+		if err = op.Decode(data, &args); err != nil {
+			return args, err
+		}
 	}
-	if len(tools) == 0 {
-		return v.Err(400, "UNKNOWN_OPERATION", "unknown tool")
+	assign := func(dst *string, s string) error {
+		if s == "" {
+			return nil
+		}
+		if *dst != "" && *dst != s {
+			return v.Err(400, "INVALID_ARGUMENT", "conflicting argument values")
+		}
+		*dst = s
+		return nil
 	}
-	return json.NewEncoder(os.Stdout).Encode(tools)
-}
-
-func skill(args []string) error {
-	if len(args) == 1 && args[0] == "list" {
-		return json.NewEncoder(os.Stdout).Encode(skills.List())
-	}
-	if len(args) == 0 || args[0] != "get" || len(args) > 2 {
-		return v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]")
-	}
-	name := "cli"
-	if len(args) == 2 {
-		name = args[1]
-	}
-	doc, err := skills.Get(name)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprint(os.Stdout, doc.Markdown)
-	return err
-}
-
-func serveMCP(ctx context.Context, args []string) error {
-	cfg := client.Env()
-	// Without connection settings a new caller can still read the two skills.
-	c := new(client.Client)
-	if cfg.Server != "" || cfg.TokenFile != "" {
-		var err error
-		c, err = client.New(cfg)
+	if pos != "" {
+		if op.Name == "request_get" {
+			err = assign(&args.RequestID, pos)
+		} else if op.Name == "agent_inbox" || strings.Contains(op.Path, "{namespace}") || contract.NestedTarget(op) {
+			ns, app, ok := strings.Cut(pos, "/")
+			if !ok || ns == "" || app == "" || strings.Contains(app, "/") {
+				return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
+			}
+			if err = assign(&args.Namespace, ns); err == nil {
+				err = assign(&args.App, app)
+			}
+		} else {
+			err = assign(&args.RunID, pos)
+		}
 		if err != nil {
-			return err
+			return args, err
 		}
 	}
-	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
-	roles := flags.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "comma-separated role selection")
-	if err := flags.Parse(args); err != nil {
-		return err
+	given := map[string]string{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = f.Value.String() })
+	for name, dst := range fields {
+		if err = assign(dst, given[name]); err != nil {
+			return args, err
+		}
 	}
-	if flags.NArg() != 0 {
-		return v.Err(400, "INVALID_ARGUMENT", "use mcp [--roles LIST]")
+	if ev := given["event-types"]; ev != "" {
+		list := strings.Split(ev, ",")
+		if len(args.EventTypes) != 0 && !slices.Equal(list, args.EventTypes) {
+			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting event types")
+		}
+		args.EventTypes = list
 	}
-	server, err := c.MCP(version, *roles)
-	if err != nil {
-		return err
+	if contract.NestedTarget(op) && (args.Namespace != "" || args.App != "") {
+		if args.Namespace == "" || args.App == "" {
+			return args, v.Err(400, "INVALID_ARGUMENT", "use namespace/app")
+		}
+		t := v.Target{Namespace: args.Namespace, App: args.App}
+		if args.Target != nil && *args.Target != t {
+			return args, v.Err(400, "INVALID_ARGUMENT", "conflicting target values")
+		}
+		args.Target, args.Namespace, args.App = &t, "", ""
 	}
-	return server.Run(ctx, &mcp.StdioTransport{})
+	if id, set := given["request-id"]; set && id == "" {
+		return args, v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID")
+	}
+	for _, n := range []struct {
+		flag, key string
+		dst       *int
+	}{{"wait-seconds", "waitSeconds", &args.WaitSeconds}, {"limit", "limit", &args.Limit}, {"revision", "revision", &args.Revision}} {
+		if raw, ok := given[n.flag]; ok {
+			val, numErr := contract.Number(n.key, raw)
+			if numErr != nil {
+				return args, numErr
+			}
+			if *n.dst != 0 && val != *n.dst {
+				return args, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", n.key)
+			}
+			*n.dst = val
+		}
+	}
+	return args, nil
 }

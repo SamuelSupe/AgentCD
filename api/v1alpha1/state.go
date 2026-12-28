@@ -3,18 +3,16 @@ package v1alpha1
 import "time"
 
 const (
-	Managed   = "Managed"
-	Delegated = "Delegated"
-	Draining  = "Draining"
-	Suspended = "Suspended"
-
-	Ready     = "Ready"
-	Started   = "Started"
-	Waiting   = "Waiting"
-	Succeeded = "Succeeded"
-	Failed    = "Failed"
-	Unknown   = "Unknown"
-
+	Managed         = "Managed"
+	Delegated       = "Delegated"
+	Draining        = "Draining"
+	Suspended       = "Suspended"
+	Ready           = "Ready"
+	Started         = "Started"
+	Waiting         = "Waiting"
+	Succeeded       = "Succeeded"
+	Failed          = "Failed"
+	Unknown         = "Unknown"
 	Cancelled       = "Cancelled"
 	Completed       = "Completed"
 	Paused          = "Paused"
@@ -29,9 +27,8 @@ type Handoff struct {
 	LeaseSeconds int       `json:"leaseSeconds,omitempty"`
 	Revision     int       `json:"revision"`
 	ResumeAt     *Position `json:"resumeAt,omitempty"`
-
-	CancelActive bool   `json:"cancelActive,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	CancelActive bool      `json:"cancelActive,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
 }
 type Assignment struct {
 	Owner     string    `json:"owner"`
@@ -40,7 +37,6 @@ type Assignment struct {
 	Status    string    `json:"status"`
 	Reason    string    `json:"reason"`
 }
-
 type Control struct {
 	Assignment    *Assignment `json:"assignment,omitempty"`
 	Mode          string      `json:"mode"`
@@ -67,6 +63,7 @@ type Record struct {
 
 // Patch contains only managed field values. Missing Kubernetes fields have a nil value.
 type Patch map[string]any
+
 type Change struct {
 	Drain           *Drain   `json:"drain,omitempty"`
 	Resource        Resource `json:"resource"`
@@ -78,8 +75,7 @@ type Change struct {
 	Container       string   `json:"container,omitempty"`
 	Remove          bool     `json:"remove,omitempty"`
 	CreatedDigest   string   `json:"createdDigest,omitempty"`
-	// Marker identifies an observed write, including a write whose response was lost.
-	Marker string `json:"marker"`
+	Marker          string   `json:"marker"`
 }
 type Operation struct {
 	TemplateDigest string         `json:"templateDigest,omitempty"`
@@ -142,7 +138,6 @@ type Attempt struct {
 	OnFailure      string     `json:"onFailure,omitempty"`
 	Decision       string     `json:"decision,omitempty"`
 }
-
 type Revision struct {
 	RunID  string `json:"runId"`
 	Number int    `json:"revision"`
@@ -193,11 +188,8 @@ func (r *Run) Find(id string) *Attempt {
 	return nil
 }
 func (r *Run) Operation(id string) *Operation {
-	for i := range r.Steps {
-		a := &r.Steps[i]
-		if a.ID == id {
-			return &a.Operation
-		}
+	if a := r.Find(id); a != nil {
+		return &a.Operation
 	}
 	return nil
 }
@@ -275,4 +267,201 @@ type Response struct {
 	Blockers       []string         `json:"blockingOperations,omitempty"`
 	Next           []string         `json:"nextActions,omitempty"`
 	Run            *Run             `json:"run,omitempty"`
+}
+type DeadLetter struct {
+	Event    DeliveryEvent `json:"event"`
+	Attempts int           `json:"attempts"`
+	Error    string        `json:"error"`
+	FailedAt time.Time     `json:"failedAt"`
+}
+type DeadPage struct {
+	Name string `json:"name"`
+	End  int64  `json:"end"`
+}
+type RouteTransfer struct {
+	From       string `json:"fromRoute"`
+	To         string `json:"toRoute"`
+	Through    int64  `json:"through"`
+	AuditRunID string `json:"auditRunId"`
+}
+type Redrive struct {
+	RouteTransfer
+	EventID   string `json:"eventId,omitempty"`
+	After     int64  `json:"after,omitempty"`
+	Delivered int    `json:"delivered"`
+	Failed    int    `json:"failed"`
+	LastError string `json:"lastError,omitempty"`
+	Done      bool   `json:"done"`
+}
+type WebhookState struct {
+	Delivery   EventDelivery  `json:"delivery,omitzero"`
+	Pending    int64          `json:"pending,omitempty"`
+	Oldest     time.Time      `json:"oldest,omitzero"`
+	DeadCount  int64          `json:"deadCount,omitempty"`
+	Pages      []DeadPage     `json:"pages,omitempty"`
+	Tail       []DeadLetter   `json:"tail,omitempty"`
+	Transfer   *RouteTransfer `json:"transfer,omitempty"`
+	Replay     *Redrive       `json:"replay,omitempty"`
+	PreferLive bool           `json:"preferLive,omitempty"`
+}
+type Retention struct {
+	KeepVersions int  `json:"keepVersions,omitempty"`
+	VersionDays  int  `json:"versionDays,omitempty"`
+	WarnPercent  int  `json:"warnPercent,omitempty"`
+	KeepRuns     int  `json:"keepRuns,omitempty"`
+	HistoryDays  int  `json:"historyDays,omitempty"`
+	ArchiveDays  int  `json:"archiveDays,omitempty"`
+	CleanConfigs bool `json:"cleanConfigs,omitempty"`
+}
+type PatrolPolicy struct {
+	Mode            string `json:"mode,omitempty"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+	GraceSeconds    int    `json:"graceSeconds,omitempty"`
+}
+type PinHistory struct {
+	Head  string         `json:"head,omitempty"`
+	Count int            `json:"count,omitempty"`
+	Tail  []Registration `json:"tail,omitempty"`
+}
+type RunSummary struct {
+	ExternalTaskID string         `json:"externalTaskId,omitempty"`
+	Subject        string         `json:"subject"`
+	Kind           string         `json:"kind"`
+	ID             string         `json:"runId"`
+	State          string         `json:"runState"`
+	Created        time.Time      `json:"createdAt"`
+	Ended          time.Time      `json:"endedAt"`
+	Digest         string         `json:"digest"`
+	Revision       int            `json:"appliedRevision"`
+	Revisions      []string       `json:"revisions,omitempty"`
+	Release        *ReleaseRecord `json:"release,omitempty"`
+	Restore        *Restore       `json:"rollback,omitempty"`
+	Configs        []string       `json:"configs,omitempty"`
+}
+type Archive struct {
+	Dead     []DeadLetter    `json:"dead,omitempty"`
+	Target   Target          `json:"target"`
+	Kind     string          `json:"kind"`
+	Previous string          `json:"previous,omitempty"`
+	Pins     []Registration  `json:"pins,omitempty"`
+	Events   []DeliveryEvent `json:"events,omitempty"`
+	Run      *RunSummary     `json:"run,omitempty"`
+}
+type PendingWork struct {
+	Available      *bool      `json:"available,omitempty"`
+	Tool           string     `json:"tool,omitempty"`
+	Action         string     `json:"action,omitempty"`
+	RequiresRole   string     `json:"requiresRole,omitempty"`
+	ExternalTaskID string     `json:"externalTaskId,omitempty"`
+	Type           string     `json:"type"`
+	Status         string     `json:"status"`
+	RunID          string     `json:"runId,omitempty"`
+	OperationID    string     `json:"operationId,omitempty"`
+	StepID         string     `json:"stepId,omitempty"`
+	Iteration      int        `json:"iteration,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	Code           string     `json:"code,omitempty"`
+	Digest         string     `json:"digest,omitempty"`
+}
+type DeliveryEvent struct {
+	ExternalTaskID string     `json:"externalTaskId,omitempty"`
+	OperationID    string     `json:"operationId,omitempty"`
+	ID             string     `json:"id"`
+	Sequence       int64      `json:"sequence"`
+	Type           string     `json:"type"`
+	At             time.Time  `json:"at"`
+	RunID          string     `json:"runId,omitempty"`
+	Version        string     `json:"version,omitempty"`
+	Digest         string     `json:"digest,omitempty"`
+	StepID         string     `json:"stepId,omitempty"`
+	Iteration      int        `json:"iteration,omitempty"`
+	Deadline       *time.Time `json:"deadline,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Code           string     `json:"code,omitempty"`
+	Hook           string     `json:"hook,omitempty"`
+}
+type Subscription struct {
+	Subject string   `json:"subject"`
+	Name    string   `json:"name"`
+	Types   []string `json:"types,omitempty"`
+	Ack     int64    `json:"ack"`
+}
+type EventDelivery struct {
+	Ack       int64     `json:"ack,omitempty"`
+	Attempts  int       `json:"attempts,omitempty"`
+	RetryAt   time.Time `json:"retryAt,omitzero"`
+	LastError string    `json:"lastError,omitempty"`
+}
+type EventPage struct {
+	Name string `json:"name"`
+	End  string `json:"end"`
+}
+type EventLog struct {
+	Webhook       WebhookState    `json:"webhook,omitzero"`
+	FloorID       string          `json:"floorId,omitempty"`
+	Sequence      int64           `json:"sequence,omitempty"`
+	Floor         int64           `json:"floor,omitempty"`
+	Pages         []EventPage     `json:"pages,omitempty"`
+	Tail          []DeliveryEvent `json:"tail,omitempty"`
+	Subscriptions []Subscription  `json:"subscriptions,omitempty"`
+	Incidents     WebhookState    `json:"incidents,omitzero"`
+}
+type Difference struct {
+	HealthOnly  bool     `json:"healthOnly,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Resource    Resource `json:"resource"`
+	UID         string   `json:"uid,omitempty"`
+	Field       string   `json:"field"`
+	Expected    string   `json:"expected"`
+	Actual      string   `json:"actual"`
+	Repairable  bool     `json:"repairable"`
+}
+type PodVersion struct {
+	Version   string `json:"version,omitempty"`
+	Image     string `json:"image"`
+	ConfigMap string `json:"configMap,omitempty"`
+	Replicas  int    `json:"replicas"`
+	Ready     int    `json:"ready"`
+}
+type RepairStep struct {
+	Resource  Resource `json:"resource"`
+	Operation string   `json:"operation"`
+	Fields    []string `json:"fields"`
+}
+type Inspection struct {
+	ObservedConfig   string       `json:"observedConfigMap,omitempty"`
+	ObservedReplicas *int         `json:"observedReplicas,omitempty"`
+	Running          []PodVersion `json:"running,omitempty"`
+	RepairSteps      []RepairStep `json:"repairSteps,omitempty"`
+	Health           string       `json:"health"`
+	StableImage      string       `json:"stableImage,omitempty"`
+	ObservedImage    string       `json:"observedImage,omitempty"`
+	ObservedVersion  string       `json:"observedVersion,omitempty"`
+	Generation       int64        `json:"generation,omitempty"`
+	Target           Target       `json:"target"`
+	Mode             string       `json:"mode"`
+	Status           string       `json:"status"`
+	StableVersion    string       `json:"stableVersion,omitempty"`
+	StableRunID      string       `json:"stableRunId,omitempty"`
+	CheckedAt        time.Time    `json:"checkedAt"`
+	Since            time.Time    `json:"since"`
+	Differences      []Difference `json:"differences"`
+	Allowed          bool         `json:"allowed"`
+	PreviewDigest    string       `json:"previewDigest,omitempty"`
+	Blocked          string       `json:"blocked,omitempty"`
+}
+type Repair struct {
+	PolicyVersion     string     `json:"policyVersion"`
+	Preview           Inspection `json:"preview"`
+	Actor             string     `json:"actor"`
+	ApplicationDigest string     `json:"appDigest"`
+	Deadline          time.Time  `json:"deadline"`
+	Error             string     `json:"error,omitempty"`
+}
+type ConfigProof struct {
+	RunID        string    `json:"runId"`
+	Marker       string    `json:"marker"`
+	Digest       string    `json:"digest"`
+	Created      time.Time `json:"createdAt"`
+	CleanupAfter time.Time `json:"cleanupAfter,omitzero"`
 }

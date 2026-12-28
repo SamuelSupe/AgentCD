@@ -37,7 +37,9 @@ func TestPromotionUnblocksRelayToFrozenPeer(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/v1/whoami", nil))
+		req := httptest.NewRequestWithContext(t.Context(), "GET", "/v1/whoami", nil)
+		req.Header.Set("Authorization", "Bearer sample")
+		handler.ServeHTTP(rec, req)
 	}()
 	select {
 	case <-peer.entered:
@@ -128,6 +130,7 @@ func TestStandbyRelaysOneHopAndPreservesCommand(t *testing.T) {
 		t.Fatal("relay loop did not return a retryable recovery response")
 	}
 	term.peer = ""
+	time.Sleep(peerCacheTTL + 20*time.Millisecond)
 	send("POST", "/v1/releases", false, 503)
 	term.leader = true
 	send("GET", "/leaderz", false, 503)
@@ -135,5 +138,124 @@ func TestStandbyRelaysOneHopAndPreservesCommand(t *testing.T) {
 	send("GET", "/leaderz", false, 200)
 	if calls.Load() != 1 {
 		t.Fatalf("unexpected forwarded commands: %d", calls.Load())
+	}
+}
+
+type countingTerm struct {
+	peer  string
+	calls atomic.Int32
+}
+
+func (c *countingTerm) Active() bool { return false }
+func (c *countingTerm) Peer(context.Context) string {
+	c.calls.Add(1)
+	return c.peer
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type trackingBody struct {
+	r      *strings.Reader
+	eof    bool
+	closed bool
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err == io.EOF {
+		b.eof = true
+	}
+	return n, err
+}
+func (b *trackingBody) Close() error { b.closed = true; return nil }
+
+func TestStandbySec04AuthCacheAndReadyzDrain(t *testing.T) {
+	s := Server{Engine: &controller.Engine{}}
+	term := &countingTerm{peer: "127.0.0.1"}
+	var relays atomic.Int32
+	var failNext atomic.Bool
+	var lastBody *trackingBody
+	peers := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		relays.Add(1)
+		if r.URL.Path == "/leaderz" {
+			lastBody = &trackingBody{r: strings.NewReader(`{"leader":true}`)}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: lastBody}, nil
+		}
+		if failNext.Load() {
+			return nil, io.EOF
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})
+	h := s.HA(t.Context(), term, peers, "8443")
+
+	// 1. Unauthenticated requests must get 401 with 0 term.Peer calls and 0 relays.
+	badHeaders := []string{"", "Basic dXNlcjpwYXNz", "Bearer", "Bearer ", "Bearer " + strings.Repeat("x", 16385)}
+	for _, hdr := range badHeaders {
+		for _, path := range []string{"/v1/whoami", "/v1/apps", "/v1/releases", "/unknown"} {
+			req := httptest.NewRequest("GET", path, nil)
+			if hdr != "" {
+				req.Header.Set("Authorization", hdr)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != 401 || rec.Header().Get("WWW-Authenticate") == "" || !strings.Contains(rec.Body.String(), "UNAUTHENTICATED") {
+				t.Fatalf("path=%s hdr=%q: got %d %s", path, hdr[:min(len(hdr), 20)], rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if term.calls.Load() != 0 || relays.Load() != 0 {
+		t.Fatalf("SEC-04 violation: unauthenticated traffic triggered peer=%d relays=%d", term.calls.Load(), relays.Load())
+	}
+
+	// 2. Burst of 20 authenticated requests reuses cached Peer (1 call).
+	for range 20 {
+		req := httptest.NewRequest("GET", "/v1/whoami", nil)
+		req.Header.Set("Authorization", "Bearer valid-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("got %d", rec.Code)
+		}
+	}
+	if got := term.calls.Load(); got != 1 {
+		t.Fatalf("expected 1 cached Peer lookup, got %d", got)
+	}
+
+	// 3. Proxy error immediately invalidates cache so next request re-queries Peer.
+	failNext.Store(true)
+	req := httptest.NewRequest("GET", "/v1/whoami", nil)
+	req.Header.Set("Authorization", "Bearer valid-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 503 {
+		t.Fatalf("expected 503 on proxy error, got %d", rec.Code)
+	}
+	failNext.Store(false)
+	req = httptest.NewRequest("GET", "/v1/whoami", nil)
+	req.Header.Set("Authorization", "Bearer valid-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || term.calls.Load() != 2 {
+		t.Fatalf("expected cache invalidation + 2nd Peer lookup, code=%d calls=%d", rec.Code, term.calls.Load())
+	}
+
+	// 4. Standby /readyz drains response body before Close().
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	if rec.Code != 200 || lastBody == nil || !lastBody.eof || !lastBody.closed {
+		t.Fatalf("/readyz did not drain+close body: code=%d body=%+v", rec.Code, lastBody)
+	}
+}
+
+func BenchmarkParseReadQueryEmpty(b *testing.B) {
+	req := httptest.NewRequest("GET", "/v1/apps/shop/orders", nil)
+	allowed := []string{"view"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, _, err := parseReadQuery(req, allowed); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -1,0 +1,190 @@
+package contract
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	v "agentcd/api/v1alpha1"
+)
+
+func TestCE4PercentagesMaxItems(t *testing.T) {
+	app := infer(reflect.TypeFor[v.Application]())
+	props := app["properties"].(schema)
+	pct := props["percentages"].(schema)
+	if got := pct["maxItems"]; got != 7 {
+		t.Fatalf("percentages maxItems = %v, want 7 (CE-4: 10+3*7=31 <= MaxSteps=32)", got)
+	}
+	in := infer(reflect.TypeFor[v.Input]())["properties"].(schema)
+	if got := in["evidenceRefs"].(schema)["maxItems"]; got != 8 {
+		t.Fatalf("evidenceRefs maxItems = %v, want 8", got)
+	}
+}
+
+func TestValidateCommandParity(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	hex64b := strings.Repeat("b", 64)
+	tgt := &v.Target{Namespace: "shop", App: "orders"}
+	img := "ghcr.io/acme/orders@sha256:" + hex64
+	validCases := []v.Command{
+		{Kind: "release", Input: v.Input{Target: tgt, ReleaseVersion: "v1.2.3", PreviewDigest: hex64, ExternalTaskID: "ticket/42"}},
+		{Kind: "register", Input: v.Input{Target: tgt, ReleaseVersion: "v1", Image: img}},
+		{Kind: "adopt", Input: v.Input{Target: tgt, ReleaseVersion: "v1", PreviewDigest: hex64, Reason: "adopt live"}},
+		{Kind: "repair", Input: v.Input{Target: tgt, PreviewDigest: hex64, Reason: "fix drift"}},
+		{Kind: "manage", Input: v.Input{Target: tgt, Mode: "suspended", AppDigest: hex64, Reason: "maintenance"}},
+		{Kind: "propose", Input: v.Input{Target: tgt, Mode: "release", ReleaseVersion: "v1", PreviewDigest: hex64, Reason: "ship", EvidenceRefs: []string{"ci/1"}}},
+		{Kind: "propose", Input: v.Input{Target: tgt, Mode: "repair", PreviewDigest: hex64, Reason: "fix", EvidenceRefs: []string{"ci/1"}}},
+		{Kind: "review", Input: v.Input{Target: tgt, Mode: "withdraw", ApprovalDigest: hex64, Reason: "cancel"}},
+		{Kind: "vote", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, StepID: "gate", Iteration: 1, ApprovalDigest: hex64, Mode: "approve", Reason: "lgtm", EvidenceRefs: []string{"dash/1"}}},
+		{Kind: "coordinate", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, Mode: "claim", Reason: "owning", LeaseSeconds: 60}},
+		{Kind: "coordinate", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, Mode: "offer", Assignee: "bob", Reason: "handoff"}},
+		{Kind: "delivery", Input: v.Input{Target: tgt, Mode: "isolate", EventID: "ev-1", Reason: "poison", Lane: "incident"}},
+		{Kind: "delivery", Input: v.Input{Target: tgt, Mode: "replay", FromRoute: hex64, ToRoute: hex64, Reason: "retry"}},
+		{Kind: "delivery", Input: v.Input{Target: tgt, Mode: "migrate", FromRoute: hex64, ToRoute: hex64b, Reason: "new hook"}},
+		{Kind: "inboxAck", Input: v.Input{Target: tgt, Cursor: "c-1", Subscription: "ops", ReconcileDigest: hex64}},
+		{Kind: "subscribe", Input: v.Input{Target: tgt, Subscription: "ops", EventTypes: []string{"release.completed"}, Cursor: "latest"}},
+		{Kind: "unsubscribe", Input: v.Input{Target: tgt, Subscription: "_inbox"}},
+		{Kind: "operation", Input: v.Input{Target: tgt, Action: &v.Action{Type: "rollback", SourceRunID: "run-old"}, Timeout: 60}},
+		{Kind: "control", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, Control: "takeover", LeaseSeconds: 120, CancelActive: true}},
+		{Kind: "control", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, Control: "resolve", OperationID: "op-1", Resolution: "Succeeded", Evidence: "confirmed"}},
+		{Kind: "decide", Input: v.Input{RunID: "run-1", BaseRevision: 1, Epoch: 1, StepID: "gate", Iteration: 1, Decision: "continue", BusinessVerdict: "Passed", Reason: "green", EvidenceRefs: []string{"m/1"}}},
+	}
+	for _, cmd := range validCases {
+		if err := ValidateCommand(cmd); err != nil {
+			t.Errorf("valid %s rejected: %v", cmd.Kind, err)
+		}
+	}
+	invalidCases := []struct {
+		name string
+		cmd  v.Command
+	}{
+		{"unknown-kind", v.Command{Kind: "bogus"}},
+		{"unexpected-field", v.Command{Kind: "repair", Input: v.Input{Target: tgt, PreviewDigest: hex64, Reason: "x", Image: img}}},
+		{"bad-ext-task-kind", v.Command{Kind: "repair", Input: v.Input{Target: tgt, PreviewDigest: hex64, Reason: "x", ExternalTaskID: "t1"}}},
+		{"propose-repair-version", v.Command{Kind: "propose", Input: v.Input{Target: tgt, Mode: "repair", ReleaseVersion: "v1", PreviewDigest: hex64, Reason: "x", EvidenceRefs: []string{"a"}}}},
+		{"vote-withdraw", v.Command{Kind: "vote", Input: v.Input{RunID: "r", BaseRevision: 1, Epoch: 1, StepID: "s", Iteration: 1, ApprovalDigest: hex64, Mode: "withdraw", Reason: "x", EvidenceRefs: []string{"a"}}}},
+		{"coord-bad-lease", v.Command{Kind: "coordinate", Input: v.Input{RunID: "r", BaseRevision: 1, Epoch: 1, Mode: "release", Reason: "x", LeaseSeconds: 60}}},
+		{"coord-offer-space", v.Command{Kind: "coordinate", Input: v.Input{RunID: "r", BaseRevision: 1, Epoch: 1, Mode: "offer", Assignee: "a b", Reason: "x"}}},
+		{"delivery-migrate-event", v.Command{Kind: "delivery", Input: v.Input{Target: tgt, Mode: "migrate", FromRoute: hex64, ToRoute: hex64b, EventID: "e1", Reason: "x"}}},
+		{"subscribe-inbox", v.Command{Kind: "subscribe", Input: v.Input{Target: tgt, Subscription: "_inbox"}}},
+		{"subscribe-dup-event", v.Command{Kind: "subscribe", Input: v.Input{Target: tgt, Subscription: "s1", EventTypes: []string{"release.completed", "release.completed"}}}},
+		{"register-unpinned", v.Command{Kind: "register", Input: v.Input{Target: tgt, ReleaseVersion: "v1", Image: "nginx:latest"}}},
+		{"op-delegated-wait", v.Command{Kind: "operation", Input: v.Input{RunID: "r1", BaseRevision: 1, Epoch: 1, Action: &v.Action{Type: "wait"}}}},
+		{"control-bad-cancel", v.Command{Kind: "control", Input: v.Input{RunID: "r1", BaseRevision: 1, Epoch: 1, Control: "resume", CancelActive: true}}},
+		{"verdict-mismatch", v.Command{Kind: "decide", Input: v.Input{RunID: "r1", BaseRevision: 1, Epoch: 1, StepID: "s", Iteration: 1, Decision: "continue", BusinessVerdict: "Failed", Reason: "bad", EvidenceRefs: []string{"e"}}}},
+		{"lease-on-continue", v.Command{Kind: "decide", Input: v.Input{RunID: "r1", BaseRevision: 1, Epoch: 1, StepID: "s", Iteration: 1, Decision: "continue", LeaseSeconds: 10}}},
+	}
+	for _, tc := range invalidCases {
+		err := ValidateCommand(tc.cmd)
+		var fault *v.Error
+		if !errors.As(err, &fault) || fault.Status != 422 || fault.Code != "INVALID_PLAN" {
+			t.Errorf("%s: expected 422 INVALID_PLAN, got %v", tc.name, err)
+		}
+	}
+}
+
+func TestDecodeAndValidateZeroAlloc(t *testing.T) {
+	op, _ := Lookup("operation_submit")
+	var args Args
+	if err := op.Decode([]byte(`{"target":{"namespace":"shop","app":"orders"},"action":{"type":"job","template":"smoke"}}`), &args); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Decode([]byte(`null`), &args); err == nil {
+		t.Fatal("accepted null")
+	}
+	if err := op.Decode([]byte(`{"action":{"type":"job","template":"smoke","name":"extra"}}`), &args); err == nil {
+		t.Fatal("accepted extra job field")
+	}
+	var fault *v.Error
+	err := op.Decode([]byte(`{"action":{"type":"job","template":"smoke","name":"extra"}}`), &args)
+	if !errors.As(err, &fault) || fault.Code != "INVALID_PLAN" {
+		t.Fatalf("expected INVALID_PLAN for extra job field, got %v", err)
+	}
+	relOp, _ := Lookup("release_submit")
+	hex64 := strings.Repeat("a", 64)
+	relArgs := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "orders"}, ReleaseVersion: "v1.0.0", PreviewDigest: hex64}}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if err := relOp.Validate(relArgs); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("Operation.Validate allocated %v times, want 0", allocs)
+	}
+	cmd := relOp.Command(relArgs)
+	if allocs := testing.AllocsPerRun(100, func() {
+		if err := ValidateCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("ValidateCommand allocated %v times, want 0", allocs)
+	}
+}
+
+func TestOpenAPIAndSchemaConcurrency(t *testing.T) {
+	var wg sync.WaitGroup
+	for _, ver := range []string{"v1", "v2", "v3", "v4"} {
+		wg.Go(func() {
+			doc := OpenAPI(ver)
+			if doc["info"].(schema)["version"] != ver {
+				t.Errorf("version mismatch: %v", doc["info"])
+			}
+			for _, op := range Operations {
+				if op.Schema()["type"] != "object" || op.OutputSchema()["type"] != "object" {
+					t.Errorf("invalid schema for %s", op.Name)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func BenchmarkContractHotPaths(b *testing.B) {
+	op, _ := Lookup("release_submit")
+	hex64 := strings.Repeat("a", 64)
+	args := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "orders"}, ReleaseVersion: "v1.0.0", PreviewDigest: hex64}}
+	cmd := op.Command(args)
+	raw := []byte(`{"target":{"namespace":"shop","app":"orders"},"releaseVersion":"v1.0.0","previewDigest":"` + hex64 + `"}`)
+	b.Run("Schema", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if op.Schema() == nil {
+				b.Fatal("nil")
+			}
+		}
+	})
+	b.Run("OpenAPI", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if OpenAPI("v1") == nil {
+				b.Fatal("nil")
+			}
+		}
+	})
+	b.Run("Validate", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := op.Validate(args); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("ValidateCommand", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := ValidateCommand(cmd); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Decode", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var dst Args
+			if err := op.Decode(raw, &dst); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
