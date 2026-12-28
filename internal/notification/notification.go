@@ -95,25 +95,25 @@ func ensure(ok bool, msg string) {
 	}
 }
 func New(db store.Store, cluster, namespace string, events coretyped.EventInterface, check func(context.Context) error) *Dispatcher {
-	return &Dispatcher{
-		pending: map[string]bool{}, db: db, cluster: cluster, now: time.Now, check: check, event: warningEvents(events, namespace),
-		queue: workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute)),
-	}
+	return &Dispatcher{pending: map[string]bool{}, db: db, cluster: cluster, now: time.Now, check: check, event: warningEvents(events, namespace), queue: workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, time.Minute))}
 }
 func (d *Dispatcher) track(id string, active bool) {
-	if !d.Telemetry.HasMetrics() {
-		return
+	if d.Telemetry.HasMetrics() {
+		d.pendingMu.Lock()
+		if active {
+			d.pending[id] = true
+		} else {
+			delete(d.pending, id)
+		}
+		n := len(d.pending)
+		d.pendingMu.Unlock()
+		d.Telemetry.PendingNotices(context.Background(), n)
 	}
-	d.pendingMu.Lock()
-	defer d.pendingMu.Unlock()
-	if active {
-		d.pending[id] = true
-	} else {
-		delete(d.pending, id)
-	}
-	d.Telemetry.PendingNotices(context.Background(), len(d.pending))
 }
-func (d *Dispatcher) Enqueue(id string) { d.track(id, true); d.queue.Add(id) }
+func (d *Dispatcher) Enqueue(id string) {
+	d.track(id, true)
+	d.queue.Add(id)
+}
 func (d *Dispatcher) backfill(ctx context.Context) error {
 	return store.Walk(ctx, d.db, store.Runs, func(row store.Record) error {
 		var r v.Run
@@ -162,8 +162,8 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 	if errors.Is(rerr, store.NotFound) {
 		return 0, nil
 	}
-	must(0, rerr)
 	var run v.Run
+	must(0, rerr)
 	must(0, source.Decode(nil, &run))
 	ensure(run.ID == id && run.Release != nil && run.Release.Candidate.RunID == id && run.Release.Incident != nil, "missing committed incident")
 	i := run.Release.Incident
@@ -179,33 +179,31 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 	} else {
 		must(0, rerr)
 	}
-	var n Notice
-	var s Status
+	var n, s = Notice{}, Status{}
 	must(0, row.Decode(&n, &s))
 	ensure(n == want && s.Event.Attempts >= 0, "invalid Warning receipt")
-	r := &s.Event
-	if r.Delivered != nil {
+	if r := &s.Event; r.Delivered != nil {
 		return 0, nil
-	}
-	if now := d.now(); r.Next != nil && now.Before(*r.Next) {
+	} else if now := d.now(); r.Next != nil && now.Before(*r.Next) {
 		return max(time.Nanosecond, r.Next.Sub(now)), nil
-	}
-	send, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	must(0, d.check(send))
-	send, end := d.Telemetry.Delivery(send, "event", n.RunID)
-	r.Error = d.event(send, n, source.UID)
-	end(r.Error == "")
-	must(0, ctx.Err())
-	r.Attempts++
-	at := d.now().UTC()
-	if r.Error == "" {
-		r.Delivered, r.Next, s.Phase = &at, nil, "Delivered"
 	} else {
-		delay = min(time.Second<<min(r.Attempts, 9), 5*time.Minute)
-		due := at.Add(delay)
-		r.Next, s.Phase = &due, "Pending"
-		slog.Warn("Kubernetes Warning pending", "run", id, "reason", r.Error, "retryIn", delay)
+		send, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		must(0, d.check(send))
+		send, end := d.Telemetry.Delivery(send, "event", n.RunID)
+		r.Error = d.event(send, n, source.UID)
+		end(r.Error == "")
+		must(0, ctx.Err())
+		r.Attempts++
+		at := d.now().UTC()
+		if r.Error == "" {
+			r.Delivered, r.Next, s.Phase = &at, nil, "Delivered"
+		} else {
+			delay = min(time.Second<<min(r.Attempts, 9), 5*time.Minute)
+			due := at.Add(delay)
+			r.Next, s.Phase = &due, "Pending"
+			slog.Warn("Kubernetes Warning pending", "run", id, "reason", r.Error, "retryIn", delay)
+		}
 	}
 	must(d.db.Update(ctx, store.Notices, row, s))
 	return delay, nil
@@ -213,24 +211,14 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 func warningEvents(events coretyped.EventInterface, namespace string) func(context.Context, Notice, string) string {
 	return func(ctx context.Context, n Notice, uid string) string {
 		at := metav1.NewTime(n.At)
-		ev := &core.Event{
-			ObjectMeta:     metav1.ObjectMeta{Name: n.RunID + ".circuit", Namespace: namespace},
-			InvolvedObject: core.ObjectReference{APIVersion: v.Group + "/" + v.Version, Kind: "WorkflowRun", Namespace: namespace, Name: n.RunID, UID: types.UID(uid)},
-			Source:         core.EventSource{Component: "agentcd"}, Type: core.EventTypeWarning, Reason: "ReleaseCircuitOpened",
-			Message:        fmt.Sprintf("%s %s at %s. Policy action %s. Inspect run %s.", n.Target.String(), n.Code, n.StepID, n.Action, n.RunID),
-			FirstTimestamp: at, LastTimestamp: at, Count: 1,
-		}
-		_, err := events.Create(ctx, ev, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
+		ev := &core.Event{ObjectMeta: metav1.ObjectMeta{Name: n.RunID + ".circuit", Namespace: namespace}, Source: core.EventSource{Component: "agentcd"}, InvolvedObject: core.ObjectReference{APIVersion: v.Group + "/" + v.Version, Kind: "WorkflowRun", Namespace: namespace, Name: n.RunID, UID: types.UID(uid)}, Type: core.EventTypeWarning, Reason: "ReleaseCircuitOpened", FirstTimestamp: at, LastTimestamp: at, Count: 1, Message: fmt.Sprintf("%s %s at %s. Policy action %s. Inspect run %s.", n.Target.String(), n.Code, n.StepID, n.Action, n.RunID)}
+		if _, err := events.Create(ctx, ev, metav1.CreateOptions{}); apierrors.IsAlreadyExists(err) {
 			if cur, gerr := events.Get(ctx, ev.Name, metav1.GetOptions{}); gerr != nil {
-				err = gerr
+				return string(apierrors.ReasonForError(gerr))
 			} else if cur.InvolvedObject != ev.InvolvedObject || cur.Reason != ev.Reason || cur.Message != ev.Message || cur.Type != ev.Type {
 				return "EventConflict"
-			} else {
-				return ""
 			}
-		}
-		if err != nil {
+		} else if err != nil {
 			return string(apierrors.ReasonForError(err))
 		}
 		return ""
@@ -252,24 +240,15 @@ func LoadEventWebhook(path string) (w *Webhook, err error) {
 	}
 	ensure(contract.Strict(must(os.ReadFile(path)), &c) == nil, "invalid webhook JSON")
 	u, uerr := url.Parse(c.URL)
-	roots := x509.NewCertPool()
-	optInt := func(p *int, lo, hi int) int {
-		if p == nil {
-			return 0
-		}
-		ensure(*p >= lo && *p <= hi, "event webhook limit out of range")
-		return *p
+	roots, attempts, maxPending := x509.NewCertPool(), 0, 0
+	if c.Attempts != nil {
+		attempts = *c.Attempts
 	}
-	attempts, maxPending := optInt(c.Attempts, 1, 32), optInt(c.MaxPending, 5, 86400)
-	ensure(len(c.Targets) > 0 && len(c.Targets) <= 1024 && !slices.ContainsFunc(c.Targets, func(t v.Target) bool { return workflow.Target(t) != nil }) &&
-		!slices.ContainsFunc(c.Types, func(k string) bool { return !slices.Contains(v.EventTypes, k) }) &&
-		uerr == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.ContainsAny(c.Token, "\r\n") &&
-		roots.AppendCertsFromPEM([]byte(c.CA)), "invalid HTTPS webhook configuration")
-	client := &http.Client{
-		Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, IdleConnTimeout: time.Minute},
+	if c.MaxPending != nil {
+		maxPending = *c.MaxPending
 	}
-	return &Webhook{attempts, maxPending, c.Targets, c.Types, c.URL, c.Token, v.Hash(c.URL), client}, nil
+	ensure((c.Attempts == nil || attempts >= 1 && attempts <= 32) && (c.MaxPending == nil || maxPending >= 5 && maxPending <= 86400) && len(c.Targets) > 0 && len(c.Targets) <= 1024 && !slices.ContainsFunc(c.Targets, func(t v.Target) bool { return workflow.Target(t) != nil }) && !slices.ContainsFunc(c.Types, func(k string) bool { return !slices.Contains(v.EventTypes, k) }) && uerr == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && !strings.ContainsAny(c.Token, "\r\n") && roots.AppendCertsFromPEM([]byte(c.CA)), "invalid HTTPS webhook configuration")
+	return &Webhook{attempts, maxPending, c.Targets, c.Types, c.URL, c.Token, v.Hash(c.URL), &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, IdleConnTimeout: time.Minute}}}, nil
 }
 func wVal[T any](w *Webhook, fn func(*Webhook) T) (z T) {
 	if w != nil {
@@ -290,28 +269,24 @@ func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, 
 		return "RouteUnavailable"
 	}
 	event.Hook = ""
-	data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event})
-	if err != nil {
+	if data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event}); err != nil {
 		return "EncodeFailed"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data))
-	if err != nil {
+	} else if req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data)); err != nil {
 		return "RequestFailed"
+	} else {
+		req.Header, req.GetBody = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {event.ID}}, nil
+		if w.token != "" {
+			req.Header.Set("Authorization", "Bearer "+w.token)
+		}
+		if resp, err := w.client.Do(req); err != nil {
+			return "TransportError"
+		} else {
+			defer resp.Body.Close()
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			if resp.StatusCode/100 != 2 {
+				return fmt.Sprintf("HTTP_%d", resp.StatusCode)
+			}
+			return ""
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", event.ID)
-	req.GetBody = nil
-	if w.token != "" {
-		req.Header.Set("Authorization", "Bearer "+w.token)
-	}
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return "TransportError"
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode/100 != 2 {
-		return fmt.Sprintf("HTTP_%d", resp.StatusCode)
-	}
-	return ""
 }

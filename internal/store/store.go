@@ -19,16 +19,10 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-const (
-	Targets, Bindings, Runs, Revisions, Requests = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests"
-	Policies, Applications, Notices, Archives    = "releasepolicies", "deliveryapplications", "incidentnotifications", "deliveryarchives"
-)
+const Targets, Bindings, Runs, Revisions, Requests, Policies, Applications, Notices, Archives = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests", "releasepolicies", "deliveryapplications", "incidentnotifications", "deliveryarchives"
 
 var (
-	Kinds = map[string]string{
-		Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision",
-		Requests: "ChangeRequest", Policies: "ReleasePolicy", Applications: "DeliveryApplication", Notices: "IncidentNotification", Archives: "DeliveryArchive",
-	}
+	Kinds              = map[string]string{Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision", Requests: "ChangeRequest", Policies: "ReleasePolicy", Applications: "DeliveryApplication", Notices: "IncidentNotification", Archives: "DeliveryArchive"}
 	NotFound, Conflict = errors.New("record not found"), errors.New("resource version conflict")
 )
 
@@ -49,6 +43,7 @@ type (
 		Complete bool
 	}
 	pollKey     struct{}
+	failErr     struct{ err error }
 	fairLimiter struct {
 		flowcontrol.RateLimiter
 		polls flowcontrol.RateLimiter
@@ -70,8 +65,8 @@ type (
 		Metadata metadata `json:"metadata"`
 		Spec     rawRef   `json:"spec"`
 		Status   rawRef   `json:"status"`
+		Items    []object `json:"items"`
 	}
-	failErr struct{ err error }
 )
 
 func catch(err *error) {
@@ -100,7 +95,10 @@ func pick[T any](c bool, a, b T) T {
 	}
 	return b
 }
-func (r *rawRef) UnmarshalJSON(b []byte) error { *r = b[:len(b):len(b)]; return nil }
+func (r *rawRef) UnmarshalJSON(b []byte) error {
+	*r = b[:len(b):len(b)]
+	return nil
+}
 func (r Record) Decode(spec, status any) error {
 	if spec != nil {
 		if err := json.Unmarshal(r.Spec, spec); err != nil {
@@ -114,15 +112,13 @@ func (r Record) Decode(spec, status any) error {
 	}
 	return nil
 }
-func IndexTargets(ctx context.Context, db Store, names []string) TargetIndex {
+func IndexTargets(ctx context.Context, db Store, names []string) (idx TargetIndex) {
 	if b, ok := db.(interface {
 		TargetVersions(context.Context, []string) (TargetIndex, error)
 	}); ok && len(names) >= 16 {
-		if index, err := b.TargetVersions(ctx, names); err == nil {
-			return index
-		}
+		idx, _ = b.TargetVersions(ctx, names)
 	}
-	return TargetIndex{}
+	return idx
 }
 func Walk(ctx context.Context, s Store, kind string, visit func(Record) error) error {
 	if p, ok := s.(interface {
@@ -141,11 +137,11 @@ func Ensure(ctx context.Context, s Store, kind, name string, spec any) (r Record
 		return r, err
 	}
 	defer catch(&err)
-	r = must(s.Get(ctx, kind, name))
-	var existing, expected any
-	must(0, kjson.UnmarshalCaseSensitivePreserveInts(r.Spec, &existing))
-	must(0, kjson.UnmarshalCaseSensitivePreserveInts(must(json.Marshal(spec)), &expected))
-	ensure(v.JSONEqual(existing, expected), v.Err(409, "OWNERSHIP_CONFLICT", "%s %s already has a different owner or definition", strings.TrimSuffix(kind, "s"), name))
+	raw, r := must(json.Marshal(spec)), must(s.Get(ctx, kind, name))
+	var a, b any
+	must(0, kjson.UnmarshalCaseSensitivePreserveInts(r.Spec, &a))
+	must(0, kjson.UnmarshalCaseSensitivePreserveInts(raw, &b))
+	ensure(v.JSONEqual(a, b), v.Err(409, "OWNERSHIP_CONFLICT", "%s %s already has a different owner or definition", strings.TrimSuffix(kind, "s"), name))
 	return r, nil
 }
 func Polling(ctx context.Context) context.Context { return context.WithValue(ctx, pollKey{}, true) }
@@ -153,8 +149,7 @@ func (l fairLimiter) Wait(ctx context.Context) error {
 	if ctx.Value(pollKey{}) == true {
 		if l.TryAccept() {
 			return nil
-		}
-		if err := l.polls.Wait(ctx); err != nil {
+		} else if err := l.polls.Wait(ctx); err != nil {
 			return err
 		}
 	}
@@ -169,70 +164,70 @@ func NewKube(cfg *rest.Config, namespace string) (Kube, error) {
 	client, err := rest.UnversionedRESTClientFor(c)
 	return Kube{dynamic.New(client), client, namespace}, err
 }
-func (s Kube) res(req *rest.Request, kind string) *rest.Request {
-	return req.AbsPath("apis", v.Group, v.Version).Namespace(s.namespace).Resource(kind)
+func (s Kube) req(verb, kind, name string) *rest.Request {
+	r := s.api.Verb(verb).AbsPath("apis", v.Group, v.Version).Namespace(s.namespace).Resource(kind)
+	if name != "" {
+		r.Name(name)
+	}
+	return r
 }
 func translate(err error) error {
 	return pick(apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err), Conflict, pick(apierrors.IsNotFound(err), NotFound, err))
 }
-func (o object) record() (Record, error) {
-	if m := o.Metadata; m.Name != "" && m.UID != "" && m.Version != "" && len(o.Spec) > 0 {
-		return Record{m.Name, m.Version, m.UID, json.RawMessage(o.Spec), json.RawMessage(o.Status)}, nil
-	}
-	return Record{}, errors.New("incomplete Kubernetes record")
+func (o object) record() Record {
+	m := o.Metadata
+	ensure(m.Name != "" && m.UID != "" && m.Version != "" && len(o.Spec) > 0, errors.New("incomplete Kubernetes record"))
+	return Record{m.Name, m.Version, m.UID, json.RawMessage(o.Spec), json.RawMessage(o.Status)}
 }
-func readJSON(ctx context.Context, req *rest.Request, hint int, into any) (err error) {
-	defer catch(&err)
-	rc, rerr := req.Stream(ctx)
-	must(0, translate(rerr))
+func readJSON(ctx context.Context, req *rest.Request, hint int, into any) {
+	rc, err := req.Stream(ctx)
+	ensure(err == nil, translate(err))
 	defer rc.Close()
 	buf := bytes.NewBuffer(make([]byte, 0, hint))
 	must(buf.ReadFrom(rc))
-	return json.Unmarshal(buf.Bytes(), into)
+	must(0, json.Unmarshal(buf.Bytes(), into))
 }
-func (s Kube) readRecord(ctx context.Context, req *rest.Request, name string) (r Record, err error) {
+func (s Kube) one(ctx context.Context, req *rest.Request, name string) (r Record, err error) {
 	defer catch(&err)
 	var o object
-	must(0, readJSON(ctx, req, 40<<10, &o))
+	readJSON(ctx, req, 40<<10, &o)
 	ensure(o.Metadata.Name == name, fmt.Errorf("expected record %q, received %q", name, o.Metadata.Name))
-	return o.record()
+	return o.record(), nil
 }
-func (s Kube) Get(ctx context.Context, kind, name string) (Record, error) {
-	return s.readRecord(ctx, s.res(s.api.Get(), kind).Name(name), name)
+func (s Kube) Get(c context.Context, k, n string) (Record, error) {
+	return s.one(c, s.req("GET", k, n), n)
 }
 func (s Kube) List(ctx context.Context, kind string) (out []Record, err error) {
-	return out, s.Walk(ctx, kind, func(r Record) error { out = append(out, r); return nil })
+	return out, s.Walk(ctx, kind, func(r Record) error {
+		out = append(out, r)
+		return nil
+	})
 }
-func (s Kube) paginate(ctx context.Context, kind, limit, accept string, maxPages, hint int, onPage func([]object, string) (bool, error)) (err error) {
+func (s Kube) paginate(ctx context.Context, kind, limit, accept string, maxPages, hint int, onPage func([]object, string) bool) (err error) {
 	defer catch(&err)
 	for token, left := "", maxPages; left != 0; left-- {
-		req := s.res(s.api.Get(), kind).Param("limit", limit)
-		if accept != "" {
-			req.SetHeader("Accept", accept)
-		}
+		req := s.req("GET", kind, "").Param("limit", limit).SetHeader("Accept", accept)
 		if token != "" {
 			req.Param("continue", token)
 		}
-		var page struct {
-			Metadata metadata
-			Items    []object
-		}
-		must(0, readJSON(ctx, req, hint, &page))
-		ensure(page.Items != nil, errors.New("incomplete Kubernetes list"))
-		if must(onPage(page.Items, page.Metadata.Continue)) || page.Metadata.Continue == "" {
+		var page object
+		readJSON(ctx, req, hint, &page)
+		next := page.Metadata.Continue
+		ensure(page.Items != nil && (next == "" || next != token), errors.New("incomplete or stalled Kubernetes list"))
+		if onPage(page.Items, next) || next == "" {
 			return nil
 		}
-		ensure(page.Metadata.Continue != token, errors.New("Kubernetes list did not advance"))
-		token = page.Metadata.Continue
+		token = next
 	}
 	return nil
 }
-func (s Kube) TargetVersions(ctx context.Context, names []string) (TargetIndex, error) {
-	want, out, valid := make(map[string]bool, len(names)), TargetIndex{Versions: make(map[string]Record, len(names))}, true
+func (s Kube) TargetVersions(ctx context.Context, names []string) (out TargetIndex, err error) {
+	want, valid := make(map[string]bool, len(names)), true
 	for _, n := range names {
 		want[n] = true
 	}
-	return out, s.paginate(ctx, Targets, "256", "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1", max(2, (len(names)+7)/8), 32<<10, func(items []object, next string) (bool, error) {
+	out.Versions = make(map[string]Record, len(want))
+	err = s.paginate(ctx, Targets, "256", "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1", max(2, (len(names)+7)/8), 32<<10, func(items []object, next string) bool {
 		for _, it := range items {
 			if m := it.Metadata; m.Name == "" || m.UID == "" || m.Version == "" {
 				valid = false
@@ -241,56 +236,47 @@ func (s Kube) TargetVersions(ctx context.Context, names []string) (TargetIndex, 
 			}
 		}
 		out.Complete = next == "" && valid
-		return len(out.Versions) == len(want), nil
+		return len(out.Versions) == len(want)
 	})
+	return pick(err == nil, out, TargetIndex{}), err
 }
 func (s Kube) Walk(ctx context.Context, kind string, visit func(Record) error) error {
-	return s.paginate(ctx, kind, pick(kind == Targets || kind == Runs, "16", "100"), "", -1, 300<<10, func(items []object, _ string) (bool, error) {
+	return s.paginate(ctx, kind, pick(kind == Targets || kind == Runs, "16", "100"), "application/json", -1, 300<<10, func(items []object, _ string) bool {
 		for _, o := range items {
-			r, err := o.record()
-			if err == nil {
-				err = visit(r)
-			}
-			if err != nil {
-				return true, err
-			}
+			must(0, visit(o.record()))
 		}
-		return false, nil
+		return false
 	})
 }
-func (s Kube) write(ctx context.Context, req *rest.Request, kind string, m metadata, spec, status any) (r Record, err error) {
+func (s Kube) write(ctx context.Context, verb, kind string, m metadata, key string, val any) (r Record, err error) {
 	defer catch(&err)
+	ensure(verb != "PUT" || m.Version != "" && m.UID != "", errors.New("missing precondition"))
 	m.Namespace = s.namespace
-	var data []byte
-	if raw, ok := status.(json.RawMessage); ok && spec == nil && len(raw) > 0 {
-		mb := must(json.Marshal(m))
-		data = append(append(append(append(append(make([]byte, 0, len(mb)+len(raw)+96),
-			`{"apiVersion":"`+v.Group+"/"+v.Version+`","kind":"`+Kinds[kind]+`","metadata":`...), mb...), `,"status":`...), raw...), '}')
-	} else {
-		body := map[string]any{"apiVersion": v.Group + "/" + v.Version, "kind": Kinds[kind], "metadata": m}
-		if spec != nil {
-			body["spec"] = spec
-		}
-		if status != nil {
-			body["status"] = status
-		}
-		data = must(json.Marshal(body))
+	req := s.req(verb, kind, pick(key == "status", m.Name, ""))
+	if key == "status" {
+		req.SubResource("status")
 	}
-	return s.readRecord(ctx, req.Body(data), m.Name)
-}
-func (s Kube) Create(ctx context.Context, kind, name string, spec any) (Record, error) {
-	return s.write(ctx, s.res(s.api.Post(), kind), kind, metadata{Name: name}, spec, nil)
-}
-func (s Kube) Update(ctx context.Context, kind string, old Record, status any) (Record, error) {
-	if old.Version == "" || old.UID == "" {
-		return Record{}, errors.New("missing precondition")
+	mb := must(json.Marshal(m))
+	raw, ok := val.(json.RawMessage)
+	if !ok && val != nil {
+		raw = must(json.Marshal(val))
 	}
-	return s.write(ctx, s.res(s.api.Put(), kind).Name(old.Name).SubResource("status"), kind, metadata{Name: old.Name, Version: old.Version, UID: old.UID}, nil, status)
+	data := append(append(make([]byte, 0, len(mb)+len(raw)+96), `{"apiVersion":"`+v.Group+"/"+v.Version+`","kind":"`+Kinds[kind]+`","metadata":`...), mb...)
+	if len(raw) > 0 {
+		data = append(append(data, `,"`+key+`":`...), raw...)
+	}
+	return s.one(ctx, req.Body(append(data, '}')), m.Name)
+}
+func (s Kube) Create(c context.Context, k, n string, x any) (Record, error) {
+	return s.write(c, "POST", k, metadata{Name: n}, "spec", x)
+}
+func (s Kube) Update(c context.Context, k string, o Record, x any) (Record, error) {
+	return s.write(c, "PUT", k, metadata{Name: o.Name, Version: o.Version, UID: o.UID}, "status", x)
 }
 func (s Kube) Delete(ctx context.Context, kind string, old Record) error {
 	if old.Version == "" || old.UID == "" {
 		return errors.New("missing precondition")
 	}
 	uid := types.UID(old.UID)
-	return translate(s.res(s.api.Delete(), kind).Name(old.Name).Body(&metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &old.Version}}).Do(ctx).Error())
+	return translate(s.req("DELETE", kind, old.Name).Body(&metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &old.Version}}).Do(ctx).Error())
 }
