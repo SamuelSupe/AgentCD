@@ -281,11 +281,10 @@ func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, 
 	return nil, v.Err(404, "NOT_FOUND", "unknown endpoint")
 }
 func failure(w http.ResponseWriter, r *http.Request, err error) {
-	var fault *v.Error
+	fault, ok := errors.AsType[*v.Error](err)
 	switch {
-	case errors.As(err, &fault):
-		cp := *fault
-		fault = &cp
+	case ok:
+		fault = new(*fault)
 	case errors.Is(err, store.NotFound):
 		fault = v.Err(404, "NOT_FOUND", "record does not exist")
 	case errors.Is(err, store.Conflict):

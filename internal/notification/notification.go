@@ -135,10 +135,8 @@ func (d *Dispatcher) Run(ctx context.Context) {
 func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, err error) {
 	defer contract.Catch(&err)
 	source, rerr := d.db.Get(ctx, store.Runs, id)
-	if errors.Is(rerr, store.NotFound) {
-		return 0, nil
-	}
-	var run v.Run
+	contract.Ensure(!errors.Is(rerr, store.NotFound), nil)
+	run := v.Run{}
 	contract.Check(rerr)
 	contract.Check(source.Decode(nil, &run))
 	contract.Ensuref(run.ID == id && run.Release != nil && run.Release.Candidate.RunID == id && run.Release.Incident != nil, "missing committed incident")
@@ -146,11 +144,9 @@ func (d *Dispatcher) sync(ctx context.Context, id string) (delay time.Duration, 
 	want := Notice{v.Hash(d.cluster + "/" + id + "/circuit"), d.cluster, id, run.Target, i.StepID, i.Code, i.Action, i.At}
 	row, rerr := d.db.Get(ctx, store.Notices, id)
 	if errors.Is(rerr, store.NotFound) {
-		if cur, gerr := d.db.Get(ctx, store.Runs, id); errors.Is(gerr, store.NotFound) {
-			return 0, nil
-		} else {
-			contract.Ensuref(contract.Must(cur, gerr).UID == source.UID, "notification source changed")
-		}
+		cur, gerr := d.db.Get(ctx, store.Runs, id)
+		contract.Ensure(!errors.Is(gerr, store.NotFound), nil)
+		contract.Ensuref(contract.Must(cur, gerr).UID == source.UID, "notification source changed")
 		row = contract.Must(store.Ensure(ctx, d.db, store.Notices, id, want))
 	} else {
 		contract.Check(rerr)
@@ -225,26 +221,24 @@ func (w *Webhook) MaxPendingSeconds() int { return contract.Deref(w).maxPending 
 func (w *Webhook) Matches(t v.Target, kind string) bool {
 	return w != nil && slices.Contains(w.targets, t) && (len(w.types) == 0 || slices.Contains(w.types, kind))
 }
-func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, event v.DeliveryEvent) string {
+func (w *Webhook) DeliverEvent(ctx context.Context, cluster string, t v.Target, event v.DeliveryEvent) (reason string) {
 	if !w.Matches(t, event.Type) || w.route != event.Hook {
 		return "RouteUnavailable"
 	}
 	event.Hook = ""
-	data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event})
-	if err != nil {
+	if data, err := json.Marshal(map[string]any{"cluster": cluster, "target": t, "event": event}); err != nil {
 		return "EncodeFailed"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data))
-	if err != nil {
+	} else if req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(data)); err != nil {
 		return "RequestFailed"
+	} else {
+		req.Header, req.GetBody = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {event.ID}}, nil
+		contract.PutIf(req.Header, w.token != "", "Authorization", []string{"Bearer " + w.token})
+		resp, err := w.client.Do(req)
+		if err != nil {
+			return "TransportError"
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return contract.Pick(resp.StatusCode/100 != 2, fmt.Sprintf("HTTP_%d", resp.StatusCode), "")
 	}
-	req.Header, req.GetBody = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {event.ID}}, nil
-	contract.PutIf(req.Header, w.token != "", "Authorization", []string{"Bearer " + w.token})
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return "TransportError"
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return contract.Pick(resp.StatusCode/100 != 2, fmt.Sprintf("HTTP_%d", resp.StatusCode), "")
 }

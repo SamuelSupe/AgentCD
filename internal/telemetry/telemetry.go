@@ -100,14 +100,10 @@ func signalProtocol(sig string) (string, error) {
 	return proto, nil
 }
 func dial[A, B, GO, HO any](x ctx, p, name string, err *error, g func(ctx, ...GO) (A, error), h func(ctx, ...HO) (B, error)) (e any) {
-	c.DoIf(*err == nil && p != "", func() {
-		if p == "grpc" {
-			e, *err = g(x)
-		} else {
-			e, *err = h(x)
-		}
+	if *err == nil && p != "" {
+		e, *err = c.Pick(p == "grpc", func() (any, error) { return g(x) }, func() (any, error) { return h(x) })()
 		c.DoIf(*err != nil, func() { e, *err = nil, errors.New("could not initialize OTLP "+name+" exporter") })
-	})
+	}
 	return
 }
 func New(x ctx, version, cluster, namespace, pod string) (*Signals, error) {
@@ -148,9 +144,9 @@ func (t *Signals) Close() {
 		x, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		var wg sync.WaitGroup
-		for _, stop := range t.stops {
+		c.Each(t.stops, func(stop func(ctx) error) {
 			wg.Go(func() { c.DoIf(stop(x) != nil, func() { slog.Warn("OpenTelemetry shutdown incomplete") }) })
-		}
+		})
 		wg.Wait()
 	})
 }
@@ -196,10 +192,8 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 	}, obs...)
 	return i, err
 }
-func (t *Signals) HasMetrics() bool { return t != nil && t.metrics != nil }
-func (t *Signals) set(i int, v int64) {
-	c.DoIf(t.HasMetrics(), func() { t.metrics.vals[i].Store(v) })
-}
+func (t *Signals) HasMetrics() bool   { return t != nil && t.metrics != nil }
+func (t *Signals) set(i int, v int64) { c.DoIf(t.HasMetrics(), func() { t.metrics.vals[i].Store(v) }) }
 func (t *Signals) inc(x ctx, k string, n int64, a ...kv) {
 	c.DoIf(t.HasMetrics() && k != "" && n > 0, func() { t.metrics.c[k].Add(x, n, metric.WithAttributes(a...)) })
 }
@@ -376,8 +370,9 @@ func (t *Signals) Command(x ctx, kind string) (ctx, func(v.Response, error)) {
 	cmd := ks("command", kind)
 	x, end := t.traceOp(x, "agentcd.command", "agentcd.command", "commands", "command", trace.SpanKindInternal, cmd)
 	return x, func(reply v.Response, err error) {
-		ex, p := kvs{ks("agentcd.run.id", reply.RunID)}, (*v.Error)(nil)
-		c.AddIf(&ex, errors.As(err, &p), ks("error.type", c.Deref(p).Code))
+		ex := kvs{ks("agentcd.run.id", reply.RunID)}
+		p, ok := errors.AsType[*v.Error](err)
+		c.AddIf(&ex, ok, ks("error.type", c.Deref(p).Code))
 		end(err != nil, true, kvs{cmd, ks("outcome", c.Pick(err != nil, "rejected", c.Pick(reply.Replayed, "replayed", "accepted")))}, ex...)
 	}
 }

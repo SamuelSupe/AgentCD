@@ -219,8 +219,7 @@ func parseManifest(data []byte, h http.Header) (digest string, m manifest, err e
 	contract.Ensuref(json.Unmarshal(data, &m) == nil && m.Schema == 2 && m.Type == "", "expected an OCI image manifest")
 	ct, _, _ := strings.Cut(h.Get("Content-Type"), ";")
 	m.Media = cmp.Or(m.Media, ct)
-	contract.Ensuref(isImg(m.Media) && m.Layers != nil && workflow.SHA256Digest(m.Config.Digest) && (m.Config.Media == "application/vnd.oci.image.config.v1+json" || m.Config.Media == "application/vnd.docker.container.image.v1+json") && !slices.ContainsFunc(m.Layers, func(d descriptor) bool { return !workflow.SHA256Digest(d.Digest) }) ||
-		isIdx(m.Media) && !slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return !workflow.SHA256Digest(e.Digest) }) && slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return e.Type == "" && isImg(e.Media) }), "invalid image manifest or index")
+	contract.Ensuref(isImg(m.Media) && m.Layers != nil && workflow.SHA256Digest(m.Config.Digest) && (m.Config.Media == "application/vnd.oci.image.config.v1+json" || m.Config.Media == "application/vnd.docker.container.image.v1+json") && !slices.ContainsFunc(m.Layers, func(d descriptor) bool { return !workflow.SHA256Digest(d.Digest) }) || isIdx(m.Media) && !slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return !workflow.SHA256Digest(e.Digest) }) && slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return e.Type == "" && isImg(e.Media) }), "invalid image manifest or index")
 	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 	contract.Ensuref(headerOK(h, "Docker-Content-Digest", digest), "registry digest mismatch")
 	return digest, m, nil
@@ -296,9 +295,9 @@ func (c *client) tags(ctx context.Context, filter *regexp.Regexp) (tags []string
 			Tags []string
 		}
 		contract.Ensuref(json.Unmarshal(data, &page) == nil && page.Name == c.name, "invalid tag page")
-		for _, tag := range page.Tags {
+		contract.Each(page.Tags, func(tag string) {
 			contract.DoIf(workflow.Version(tag) && filter.MatchString(tag) && !seen[tag], func() { seen[tag], tags = true, append(tags, tag) })
-		}
+		})
 		link := h.Get("Link")
 		if link == "" {
 			return tags, nil
@@ -323,67 +322,67 @@ func (c *client) poll(ctx context.Context, catalog Catalog) Status {
 	src, err := catalog.Source(reads, t)
 	if err != nil || src == nil || src.Repository != c.source.Repository {
 		return Status{Error: "SOURCE_UNAVAILABLE"}
-	} else if re, err := workflow.TagFilter(src.TagPattern); err != nil {
+	}
+	re, err := workflow.TagFilter(src.TagPattern)
+	if err != nil {
 		return Status{Error: "INVALID_FILTER"}
-	} else if tags, err := c.tags(reads, re); err != nil {
+	}
+	tags, err := c.tags(reads, re)
+	if err != nil {
 		c.startPage, c.nextTag = "", ""
 		return Status{Error: "LIST_FAILED"}
-	} else {
-		slices.Sort(tags)
-		status, validators := Status{Matched: len(tags)}, map[string]string{}
-		start, _ := slices.BinarySearch(tags, c.nextTag)
-		c.nextTag = ""
-		if len(tags) > maxManifestBatch || c.follow != "" {
-			start = contract.Pick(start == len(tags), 0, start)
-			end := min(start+maxManifestBatch, len(tags))
-			for i, tag := range tags {
-				contract.PutIf(validators, (i < start || i >= end) && c.validators[tag] != "", tag, c.validators[tag])
-			}
-			if end < len(tags) {
-				c.nextTag = tags[end]
-			}
-			tags = tags[start:end]
-		} else if start > 0 && start < len(tags) {
-			tags = slices.Concat(tags[start:], tags[:start])
-		}
-		digests, flags := make([]string, len(tags)), make([]uint8, len(tags))
-		runParallel(reads, len(tags), func(i int) {
-			tag, known := tags[i], c.validators[tags[i]]
-			if data, h, rerr := c.request(reads, http.MethodGet, "/manifests/"+tag, accept, known); rerr == nil {
-				if data == nil && known != "" {
-					digests[i], flags[i] = known, 3
-				} else if d, _, perr := parseManifest(data, h); perr == nil {
-					digests[i], flags[i] = d, 1|contract.Pick[uint8](len(h.Values("ETag")) == 1 && h.Get("ETag") == `"`+d+`"`, 2, 0)
-				}
-			}
-			flags[i] |= contract.Pick[uint8](digests[i] != "" || reads.Err() == nil, 1, 0)
-		})
-		pins := make(map[string]string, len(tags))
-		for i, tag := range tags {
-			if flags[i]&1 == 0 {
-				status.Error, c.nextTag = "SYNC_TIMEOUT", contract.Pick(status.Error == "SYNC_TIMEOUT", c.nextTag, tag)
-				contract.PutIf(validators, c.validators[tag] != "", tag, c.validators[tag])
-			} else if status.Scanned++; digests[i] == "" {
-				status.Rejected++
-				status.Error = contract.Pick(status.Error == "SYNC_TIMEOUT", status.Error, "MANIFEST_REJECTED")
-			} else {
-				pins[tag] = digests[i]
-				contract.PutIf(validators, flags[i]&2 != 0, tag, digests[i])
-			}
-		}
-		c.validators = validators
-		if ctx.Err() != nil {
-			c.nextTag = previous
-			return Status{Matched: status.Matched, Error: "SYNC_TIMEOUT"}
-		}
-		added, rejected, err := catalog.SyncArtifacts(ctx, t, *src, pins)
-		status.Added, status.Rejected = added, status.Rejected+rejected
-		if err != nil {
-			status.Error, c.nextTag = "SYNC_FAILED", previous
-		} else {
-			status.Error, c.startPage = contract.Pick(rejected > 0 && status.Error != "SYNC_TIMEOUT", "REGISTRATION_REJECTED", status.Error), contract.Pick(c.nextTag == "", c.follow, c.startPage)
-		}
-		status.More = c.nextTag != "" || c.follow != ""
-		return status
 	}
+	slices.Sort(tags)
+	status, validators := Status{Matched: len(tags)}, map[string]string{}
+	start, _ := slices.BinarySearch(tags, c.nextTag)
+	c.nextTag = ""
+	if len(tags) > maxManifestBatch || c.follow != "" {
+		start = contract.Pick(start == len(tags), 0, start)
+		end := min(start+maxManifestBatch, len(tags))
+		for i, tag := range tags {
+			contract.PutIf(validators, (i < start || i >= end) && c.validators[tag] != "", tag, c.validators[tag])
+		}
+		contract.DoIf(end < len(tags), func() { c.nextTag = tags[end] })
+		tags = tags[start:end]
+	} else if start > 0 && start < len(tags) {
+		tags = slices.Concat(tags[start:], tags[:start])
+	}
+	digests, flags := make([]string, len(tags)), make([]uint8, len(tags))
+	runParallel(reads, len(tags), func(i int) {
+		tag, known := tags[i], c.validators[tags[i]]
+		if data, h, rerr := c.request(reads, http.MethodGet, "/manifests/"+tag, accept, known); rerr == nil {
+			if data == nil && known != "" {
+				digests[i], flags[i] = known, 3
+			} else if d, _, perr := parseManifest(data, h); perr == nil {
+				digests[i], flags[i] = d, 1|contract.Pick[uint8](len(h.Values("ETag")) == 1 && h.Get("ETag") == `"`+d+`"`, 2, 0)
+			}
+		}
+		flags[i] |= contract.Pick[uint8](digests[i] != "" || reads.Err() == nil, 1, 0)
+	})
+	pins := make(map[string]string, len(tags))
+	for i, tag := range tags {
+		if flags[i]&1 == 0 {
+			status.Error, c.nextTag = "SYNC_TIMEOUT", contract.Pick(status.Error == "SYNC_TIMEOUT", c.nextTag, tag)
+			contract.PutIf(validators, c.validators[tag] != "", tag, c.validators[tag])
+		} else if status.Scanned++; digests[i] == "" {
+			status.Rejected, status.Error = status.Rejected+1, contract.Pick(status.Error == "SYNC_TIMEOUT", status.Error, "MANIFEST_REJECTED")
+		} else {
+			pins[tag] = digests[i]
+			contract.PutIf(validators, flags[i]&2 != 0, tag, digests[i])
+		}
+	}
+	c.validators = validators
+	if ctx.Err() != nil {
+		c.nextTag = previous
+		return Status{Matched: status.Matched, Error: "SYNC_TIMEOUT"}
+	}
+	added, rejected, err := catalog.SyncArtifacts(ctx, t, *src, pins)
+	status.Added, status.Rejected = added, status.Rejected+rejected
+	if err != nil {
+		status.Error, c.nextTag = "SYNC_FAILED", previous
+	} else {
+		status.Error, c.startPage = contract.Pick(rejected > 0 && status.Error != "SYNC_TIMEOUT", "REGISTRATION_REJECTED", status.Error), contract.Pick(c.nextTag == "", c.follow, c.startPage)
+	}
+	status.More = c.nextTag != "" || c.follow != ""
+	return status
 }

@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +16,7 @@ import (
 	"agentcd/internal/workflow"
 )
 
-const kDep, kSvc, kRt, kCfg, kIng, kGw, kSec, maxI32 = 0, 1, 2, 3, 4, 5, 6, 1<<31 - 1
+const kDep, kSvc, kRt, kCfg, kIng, kGw, kSec = 0, 1, 2, 3, 4, 5, 6
 
 type (
 	M     = map[string]any
@@ -252,23 +250,23 @@ func CheckPlan(ctx context.Context, p Access, actor string, t v.Target, plan v.P
 	return err
 }
 func Describe(p Access, actor string, t v.Target) ([]M, error) {
-	if s, _ := p.(*snapshot); s != nil && s.err != nil {
+	s, _ := p.(*snapshot)
+	if s != nil && s.err != nil {
 		return nil, s.err
-	} else {
-		out := []M{}
-		s.eachRule(actor, &t, func(_ *compiledDoc, cr *compiledRule) bool {
-			jobs := []M{}
-			for _, j := range c.Pick(cr.act.has("job"), cr.Jobs, nil) {
-				if cr.jobFor(t, j.Name) != nil {
-					e := JobEffect(j)
-					jobs = append(jobs, M{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e})
-				}
-			}
-			out = append(out, M{"jobTemplates": jobs, "actions": cr.Actions, "resources": cr.Resources, "images": cr.Images, "hosts": cr.Hosts, "maxReplicas": cr.MaxReplicas, "trafficLimits": cr.TrafficLimits})
-			return true
-		})
-		return out, nil
 	}
+	out := []M{}
+	s.eachRule(actor, &t, func(_ *compiledDoc, cr *compiledRule) bool {
+		jobs := []M{}
+		c.Each(c.Pick(cr.act.has("job"), cr.Jobs, nil), func(j v.JobTemplate) {
+			c.DoIf(cr.jobFor(t, j.Name) != nil, func() {
+				e := JobEffect(j)
+				jobs = append(jobs, M{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e})
+			})
+		})
+		out = append(out, M{"jobTemplates": jobs, "actions": cr.Actions, "resources": cr.Resources, "images": cr.Images, "hosts": cr.Hosts, "maxReplicas": cr.MaxReplicas, "trafficLimits": cr.TrafficLimits})
+		return true
+	})
+	return out, nil
 }
 func DiscoveryGrants(ctx context.Context, p Access, who string) (map[string]bool, error) {
 	p, err := Snapshot(ctx, p)
@@ -276,7 +274,7 @@ func DiscoveryGrants(ctx context.Context, p Access, who string) (map[string]bool
 	if err != nil || s == nil || s.err != nil {
 		return nil, cmp.Or(err, c.Deref(s).err)
 	}
-	var rules []*compiledRule
+	rules, out := []*compiledRule(nil), map[string]bool{}
 	s.eachRule(who, nil, func(_ *compiledDoc, cr *compiledRule) bool {
 		rules = append(rules, cr)
 		return true
@@ -284,12 +282,9 @@ func DiscoveryGrants(ctx context.Context, p Access, who string) (map[string]bool
 	over := func(a, b strSet) bool {
 		return len(a) > 0 && len(b) > 0 && (a[0] == "*" || b[0] == "*" || slices.ContainsFunc(a, b.has))
 	}
-	out := map[string]bool{}
-	for _, r := range rules {
-		for _, a := range c.Pick(slices.ContainsFunc(rules, func(rd *compiledRule) bool { return rd.act.has("read") && over(r.ns, rd.ns) && over(r.app, rd.app) }), r.Actions, nil) {
-			out[a] = true
-		}
-	}
+	c.Each(rules, func(r *compiledRule) {
+		c.Each(c.Pick(slices.ContainsFunc(rules, func(rd *compiledRule) bool { return rd.act.has("read") && over(r.ns, rd.ns) && over(r.app, rd.app) }), r.Actions, nil), func(a string) { out[a] = true })
+	})
 	return out, nil
 }
 func JobEffect(j v.JobTemplate) v.JobEffect {
@@ -318,30 +313,14 @@ func TemplateRisks(_ context.Context, p Access, who string, t v.Target) (risks [
 	slices.SortFunc(risks, func(a, b v.TemplateRisk) int { return strings.Compare(a.Template, b.Template) })
 	return risks, nil
 }
-func exactInt(x any) (int, bool) {
-	switch n := x.(type) {
-	case float64:
-		return int(n), float64(int32(n)) == n && n >= 0
-	case json.Number:
-		i, err := n.Int64()
-		return int(i), err == nil && i >= 0 && i <= maxI32
-	}
-	if rv := reflect.ValueOf(x); rv.CanInt() {
-		return int(rv.Int()), rv.Int() >= 0 && rv.Int() <= maxI32
-	} else if rv.CanUint() {
-		return int(rv.Uint()), rv.Uint() <= maxI32
-	}
-	return 0, false
-}
+func exactInt(x any) (int, bool) { return c.ExactInt(x) }
 func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v.Change) (err error) {
 	defer c.Catch(&err)
 	p = c.Must(Snapshot(ctx, p))
 	res, f := ch.Resource, c.Pick(ch.Created, ch.After, ch.Before)
 	need := func(ok bool, a v.Action) {
 		c.Ensure(ok, v.Err(403, "FORBIDDEN", "invalid restore %s", res.Kind))
-		if a.Type != "" {
-			c.Must(p.Check(ctx, actor, t, a))
-		}
+		c.DoIf(a.Type != "", func() { c.Must(p.Check(ctx, actor, t, a)) })
 	}
 	need(true, c.Pick(ch.Created && res.Kind != "ConfigMap", v.Action{Type: "rollbackCreated"}, v.Action{}))
 	switch res.Kind {
@@ -354,30 +333,30 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 			})
 		}
 		need(!ch.Created || len(f) == 0 && !real || c.As[string](f["image"]) != "" && f["replicas"] != nil && (f["track"] != nil || f["application"] != nil || f["containerPort"] != nil), v.Action{Type: "observe", Name: res.Name})
-		for _, g := range [3][2]string{{"deploy", "track application containerPort"}, {"configure", "envFrom"}, {"restart", "restart"}} {
+		c.Each([][2]string{{"deploy", "track application containerPort"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
 			need(true, c.Pick(ch.Created && g[0] == "deploy" || has(strings.Fields(g[1])...), v.Action{Type: g[0], Name: res.Name}, v.Action{}))
-		}
+		})
 		need(!has("image") || c.As[string](f["image"]) != "", c.Pick(has("image"), v.Action{Type: "image", Name: res.Name, Image: c.As[string](f["image"])}, v.Action{}))
 		if rep, ok := f["replicas"]; ok {
 			n, valid := exactInt(c.Pick[any](rep == nil, 1, rep))
 			need(valid, v.Action{Type: "scale", Name: res.Name, Replicas: &n})
 		}
 		need(f["envFrom"] == nil || c.As[[]any](f["envFrom"]) != nil, v.Action{})
-		for _, e := range c.As[[]any](f["envFrom"]) {
+		c.Each(c.As[[]any](f["envFrom"]), func(e any) {
 			need(true, v.Action{Type: "configure", Name: res.Name, Secret: mStr(c.As[M](e)["secretRef"], "name"), ConfigMap: mStr(c.As[M](e)["configMapRef"], "name")})
-		}
+		})
 	case "Service", "ConfigMap":
 		need(true, v.Action{Type: c.Pick(res.Kind == "Service", "service", "config"), Name: res.Name})
 	case "HTTPRoute":
 		host, parents, rules := c.As[[]any](f["hostnames"]), c.As[[]any](f["parentRefs"]), c.As[[]any](f["rules"])
 		need(len(host) == 1 && len(parents) == 1 && len(rules) > 0 && c.As[string](host[0]) != "" && mStr(parents[0], "name") != "", v.Action{})
-		for _, raw := range rules {
+		c.Each(rules, func(raw any) {
 			refs := c.As[[]any](c.As[M](raw)["backendRefs"])
 			need(len(refs) > 0, v.Action{})
-			for _, e := range refs {
+			c.Each(refs, func(e any) {
 				need(mStr(e, "name") != "", v.Action{Type: "traffic", Name: res.Name, Host: c.As[string](host[0]), Traffic: &v.Traffic{Gateway: mStr(parents[0], "name"), StableService: mStr(e, "name"), CandidateService: mStr(e, "name")}})
-			}
-		}
+			})
+		})
 	case "Ingress":
 		need(c.As[string](f["host"]) != "" && c.As[string](f["service"]) != "", v.Action{Type: "ingress", Name: res.Name, Host: c.As[string](f["host"]), Service: c.As[string](f["service"])})
 	default:

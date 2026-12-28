@@ -52,9 +52,7 @@ func init() {
 	}
 	for kind, spec := range v.Actions {
 		actionAllowed[kind] = 0
-		for _, f := range strings.Fields(spec.Required + " " + spec.Optional) {
-			actionAllowed[kind] |= 1 << slices.Index(fieldNames, f)
-		}
+		c.Each(strings.Fields(spec.Required+" "+spec.Optional), func(f string) { actionAllowed[kind] |= 1 << slices.Index(fieldNames, f) })
 	}
 }
 func Invalid(format string, args ...any) *v.Error { return v.Err(422, "INVALID_PLAN", format, args...) }
@@ -160,9 +158,7 @@ func Plan(plan v.Plan) error {
 	seen, total := map[string]bool{}, 0
 	for i, s := range plan.Steps {
 		deps, okDeps, dup := map[string]bool{}, true, seen[s.ID]
-		for _, d := range Needs(plan, i) {
-			okDeps, deps[d] = okDeps && seen[d] && !deps[d], true
-		}
+		c.Each(Needs(plan, i), func(d string) { okDeps, deps[d] = okDeps && seen[d] && !deps[d], true })
 		seen[s.ID], total = true, total+1+s.Retries
 		if err := cmp.Or(check(
 			rule{dup || !matchBytes(s.ID, 48, cAlpha, cAlnum|cUnd|cDash) || !okDeps, "invalid step ID or dependencies"},
@@ -232,12 +228,9 @@ func (t ArtifactTemplate) Expand(version, digest string) (v.Artifact, error) {
 		return v.Artifact{}, v.Err(422, "ARTIFACT_REJECTED", "version must match tagPattern and have a SHA-256 digest")
 	}
 	art := v.Artifact{Version: version, Image: s.Repository + "@" + digest, Replicas: s.Replicas, ConfigMap: strings.ReplaceAll(s.ConfigMap, "{version}", version)}
-	if s.Config != nil {
-		art.Config = make(map[string]string, len(s.Config))
-		for k, val := range s.Config {
-			art.Config[k] = strings.ReplaceAll(val, "{version}", version)
-		}
-	}
+	c.DoIf(s.Config != nil, func() { art.Config = make(map[string]string, len(s.Config)) }, func() {
+		c.EachMap(s.Config, func(k, val string) { art.Config[k] = strings.ReplaceAll(val, "{version}", version) })
+	})
 	return art, c.Pick(art.ConfigMap != "", func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()
 }
 func validateStrategy(app v.Application) error {
@@ -270,7 +263,7 @@ func Application(app v.Application) error {
 		if err := cmp.Or(check(
 			rule{!Version(art.Version) || versions[art.Version] || art.Replicas < app.MinReady || p.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)) || (art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{hasCfg && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version"},
-		), Action(deployVersion(app, app.Slots[0], art)), c.Pick(hasCfg, Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}), nil)); err != nil {
+		), Action(deployVersion(app, app.Slots[0], art)), c.Pick(hasCfg, func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()); err != nil {
 			return err
 		}
 		versions[art.Version], configs[art.ConfigMap] = true, hasCfg
@@ -288,9 +281,7 @@ func officialRoute(app v.Application) v.Action {
 }
 func StableActions(app v.Application, ref v.VersionRef) []v.Action {
 	actions := []v.Action{deployVersion(app, ref.Slot, v.Artifact{Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap}), {Type: "service", Name: app.Service, Track: ref.Slot.Track, Port: app.PublicPort(), TargetPort: app.Port}}
-	if app.Route != nil {
-		actions = append(actions, officialRoute(app))
-	}
+	c.DoIf(app.Route != nil, func() { actions = append(actions, officialRoute(app)) })
 	return actions
 }
 func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, reuse bool) (p v.Plan, err error) {
@@ -328,9 +319,7 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 		addRoute("officialRoute", "officialAccepted", 0, true)
 	} else {
 		addSvc("switch", "routed", app.Service, !bootstrap)
-		if bootstrap && app.Route != nil {
-			addRoute("officialRoute", "accepted", 0, false)
-		}
+		c.DoIf(bootstrap && app.Route != nil, func() { addRoute("officialRoute", "accepted", 0, false) })
 		add(true, "review100", v.Action{Type: "decision"})
 	}
 	add(!bootstrap, "drain", v.Action{Type: "drain", Track: "stable", Seconds: app.DrainSeconds})
@@ -363,11 +352,9 @@ func Finish(a *v.Attempt, step v.Step, now time.Time) {
 }
 func End(r *v.Run, state string, now time.Time) {
 	r.State, r.EndedAt = state, &now
-	for i := range r.Steps {
-		if a := &r.Steps[i]; a.State == v.Waiting || a.State == v.Ready {
-			a.State, a.EndedAt = v.Cancelled, &now
-		}
-	}
+	c.EachPtr(r.Steps, func(a *v.Attempt) {
+		c.SetIf2(&a.State, &a.EndedAt, a.State == v.Waiting || a.State == v.Ready, v.Cancelled, &now)
+	})
 }
 func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 	if r.Finished() || r.Control.Mode != v.Managed || r.Restore != nil {
@@ -476,9 +463,7 @@ func Drain(r *v.Run, to, actor, reason string) {
 func RouteReadiness(r *v.Run, stepID string) (checks []v.Attempt) {
 	parents, seen := map[string]bool{stepID: true}, map[string]bool{}
 	for i := Index(r.Plan, stepID); i >= 0; i-- {
-		for _, dep := range c.Pick(parents[r.Plan.Steps[i].ID], Needs(r.Plan, i), nil) {
-			parents[dep] = true
-		}
+		c.Each(c.Pick(parents[r.Plan.Steps[i].ID], Needs(r.Plan, i), nil), func(dep string) { parents[dep] = true })
 	}
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; a.State == v.Succeeded {

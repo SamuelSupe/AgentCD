@@ -193,9 +193,7 @@ func (s Kube) paginate(ctx context.Context, kind, limit, accept string, maxPages
 }
 func (s Kube) TargetVersions(ctx context.Context, names []string) (out TargetIndex, err error) {
 	want, valid := make(map[string]bool, len(names)), true
-	for _, n := range names {
-		want[n] = true
-	}
+	contract.Each(names, func(n string) { want[n] = true })
 	out.Versions = make(map[string]Record, len(want))
 	err = s.paginate(ctx, Targets, "256", "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1", max(2, (len(names)+7)/8), 32<<10, func(items []object, next string) bool {
 		for _, it := range items {
@@ -212,9 +210,7 @@ func (s Kube) TargetVersions(ctx context.Context, names []string) (out TargetInd
 }
 func (s Kube) Walk(ctx context.Context, kind string, visit func(Record) error) error {
 	return s.paginate(ctx, kind, contract.Pick(kind == Targets || kind == Runs, "16", "100"), "application/json", -1, 300<<10, func(items []object, _ string) bool {
-		for _, o := range items {
-			contract.Check(visit(o.record()))
-		}
+		contract.Each(items, func(o object) { contract.Check(visit(o.record())) })
 		return false
 	})
 }

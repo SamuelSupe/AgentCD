@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -123,17 +122,11 @@ func (t *Task) Abandon(ctx context.Context) {
 	if t.discard != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if t.discard(cleanup) != nil {
-			slog.Warn("unused resource claim retained", "operation", t.Op.ID)
-		}
+		c.DoIf(t.discard(cleanup) != nil, func() { slog.Warn("unused resource claim retained", "operation", t.Op.ID) })
 		t.discard = nil
 	}
 }
-func ensureUnk(ok bool, m string) {
-	if !ok {
-		panic(unknownErr(m))
-	}
-}
+func ensureUnk(ok bool, m string)      { c.DoIf(!ok, func() { panic(unknownErr(m)) }) }
 func at[T any](m M, k string) T        { return c.As[T](m[k]) }
 func res(kind, name string) v.Resource { return v.Resource{Kind: kind, Name: name} }
 func uid(o *obj) string {
@@ -150,15 +143,16 @@ func unowned(o *obj, app string) bool {
 	return o != nil && !del(o) && metav1.GetControllerOf(o) == nil && (o.GetLabels()[appLabel] == "" || o.GetLabels()[appLabel] == app)
 }
 func isFault(err error, codes ...string) bool {
-	var f *v.Error
-	return errors.As(err, &f) && (len(codes) == 0 || slices.Contains(codes, f.Code))
+	f, ok := errors.AsType[*v.Error](err)
+	return ok && (len(codes) == 0 || slices.Contains(codes, f.Code))
 }
 func Fail(op *v.Operation, err error) {
-	var f *v.Error
 	op.State, op.Code, op.Message, op.Retryable = v.Failed, "EXECUTOR_UNAVAILABLE", "executor unavailable", true
-	switch {
-	case errors.As(err, &f):
+	if f, ok := errors.AsType[*v.Error](err); ok {
 		op.Code, op.Message, op.Retryable = f.Code, f.Message, f.Retryable
+		return
+	}
+	switch {
 	case errors.Is(err, context.Canceled):
 		op.State, op.Code, op.Message, op.Retryable = v.Cancelled, "CANCELLED", "operation cancelled", false
 	case errors.Is(err, context.DeadlineExceeded):
@@ -243,19 +237,8 @@ func setMarker(o *obj, id string) {
 	o.SetAnnotations(a)
 }
 func valueInt(x any) int {
-	switch n := x.(type) {
-	case float64:
-		return c.Pick(n >= 0 && n <= 1<<31-1 && float64(int32(n)) == n, int(n), 0)
-	case json.Number:
-		i, err := n.Int64()
-		return c.Pick(err == nil && i >= 0 && i <= 1<<31-1, int(i), 0)
-	}
-	if rv := reflect.ValueOf(x); rv.CanInt() {
-		return c.Pick(rv.Int() >= 0 && rv.Int() <= 1<<31-1, int(rv.Int()), 0)
-	} else if rv.CanUint() {
-		return c.Pick(rv.Uint() <= 1<<31-1, int(rv.Uint()), 0)
-	}
-	return 0
+	n, _ := c.ExactInt(x)
+	return n
 }
 func canonical(value any) any {
 	switch x := value.(type) {
@@ -270,9 +253,7 @@ func canonical(value any) any {
 			return nil
 		}
 		out := make(M, len(x))
-		for k, val := range x {
-			out[k] = canonical(val)
-		}
+		c.EachMap(x, func(k string, val any) { out[k] = canonical(val) })
 		return out
 	case []any:
 		if x == nil {
@@ -307,26 +288,26 @@ func binding(ctx context.Context, db store.Store, t v.Target, ch *v.Change, conf
 	c.DoIf(confirmed && id != "" && state.UID == "", func() { rec = c.Must(db.Update(ctx, store.Bindings, rec, v.BindingState{UID: id, Config: proof})) })
 	return rec, state
 }
-func (k *Kubernetes) Prepare(ctx context.Context, t *Task) error {
-	return c.Try(func() {
-		if a := t.Action; c.OneOf(a.Type, "ready", "routeReady") {
-			t.Op.ObservedUID = uid(k.mustGet(ctx, t.Target, a.Resource()))
-		} else if a.Type == "job" {
-			j := t.Grant.Job
-			c.Ensure(j != nil && j.Name == a.Template, v.Err(403, "FORBIDDEN", "missing Job template grant"))
-			t.Op.Job = &v.JobStatus{Effect: policy.JobEffect(*j), Name: "ac-" + t.Op.ID, Image: j.Image, ScriptDigest: v.Hash(j.Script), Identity: j.ServiceAccount, Template: j.Name, Interpreter: j.Interpreter, Direct: j.Direct, RequireEvidence: t.Grant.RequireEvidence}
-		} else if !a.ReadOnly() {
-			r := c.Pick(t.Undo != nil, c.Deref(t.Undo).Resource, a.Resource())
-			c.Ensure(r.Kind != "", v.Err(422, "INVALID_ACTION", "unknown resource"))
-			o := k.getOpt(ctx, t.Target, r)
-			missing := o == nil
-			c.DoIf(missing, func() { o = k.newObject(ctx, t) })
-			t.Op.Change = propose(t, r, o, missing)
-			k.checkRouting(ctx, t, t.Op.Change)
-			claim, state := binding(ctx, k.DB, t.Target, t.Op.Change, false, nil)
-			c.SetIf(&t.discard, state.UID == "" && state.RetiredUID == "", func(ctx context.Context) error { return k.DB.Delete(ctx, store.Bindings, claim) })
-		}
-	})
+func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
+	defer c.Catch(&err)
+	if a := t.Action; c.OneOf(a.Type, "ready", "routeReady") {
+		t.Op.ObservedUID = uid(k.mustGet(ctx, t.Target, a.Resource()))
+	} else if a.Type == "job" {
+		j := t.Grant.Job
+		c.Ensure(j != nil && j.Name == a.Template, v.Err(403, "FORBIDDEN", "missing Job template grant"))
+		t.Op.Job = &v.JobStatus{Effect: policy.JobEffect(*j), Name: "ac-" + t.Op.ID, Image: j.Image, ScriptDigest: v.Hash(j.Script), Identity: j.ServiceAccount, Template: j.Name, Interpreter: j.Interpreter, Direct: j.Direct, RequireEvidence: t.Grant.RequireEvidence}
+	} else if !a.ReadOnly() {
+		r := c.Pick(t.Undo != nil, c.Deref(t.Undo).Resource, a.Resource())
+		c.Ensure(r.Kind != "", v.Err(422, "INVALID_ACTION", "unknown resource"))
+		o := k.getOpt(ctx, t.Target, r)
+		missing := o == nil
+		c.DoIf(missing, func() { o = k.newObject(ctx, t) })
+		t.Op.Change = propose(t, r, o, missing)
+		k.checkRouting(ctx, t, t.Op.Change)
+		claim, state := binding(ctx, k.DB, t.Target, t.Op.Change, false, nil)
+		c.SetIf(&t.discard, state.UID == "" && state.RetiredUID == "", func(ctx context.Context) error { return k.DB.Delete(ctx, store.Bindings, claim) })
+	}
+	return nil
 }
 func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 	a := t.Action
@@ -420,11 +401,8 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 		err := c.Try(func() {
 			poll(ctx, 300*time.Millisecond, nil, nil, func() bool {
 				o, gerr := k.get(ctx, t.Target, ch.Resource)
-				if apierrors.IsNotFound(gerr) {
-					return true
-				}
-				ensureUnk(gerr == nil && uid(o) == ch.UID && del(o) && !t.ProbeOnly, "unable to confirm termination of the created resource")
-				return false
+				ensureUnk(apierrors.IsNotFound(gerr) || gerr == nil && uid(o) == ch.UID && del(o) && !t.ProbeOnly, "unable to confirm termination of the created resource")
+				return apierrors.IsNotFound(gerr)
 			})
 		})
 		ensureUnk(!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), "object deletion is still pending")
@@ -457,11 +435,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 				c.Pick(t.Expected.Restore != nil, func() { c.Check(k.Verify(ctx, t.Expected)) }, func() { k.verifyReadiness(ctx, t.Expected) })()
 			})
 			setMarker(o, t.Op.ID)
-			if ch.Created {
-				o, err = api.Create(ctx, o, metav1.CreateOptions{FieldManager: "agentcd"})
-			} else {
-				o, err = api.Update(ctx, o, metav1.UpdateOptions{FieldManager: "agentcd"})
-			}
+			o, err = c.Pick(ch.Created, func() (*obj, error) { return api.Create(ctx, o, metav1.CreateOptions{FieldManager: "agentcd"}) }, func() (*obj, error) { return api.Update(ctx, o, metav1.UpdateOptions{FieldManager: "agentcd"}) })()
 			if !retryDep || !apierrors.IsConflict(err) || tries >= 3 {
 				break
 			}
@@ -472,7 +446,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			o = latest
 		}
 		c.Ensure(err == nil || !definitive(err), err)
-		c.SetIf(&reconcile, err != nil, true)
+		reconcile = err != nil
 		c.DoIf(err == nil && ch.Created, func() { ch.CreatedDigest = objectDigest(o) })
 	}
 	t.discard = nil
@@ -541,8 +515,7 @@ func (k *Kubernetes) routeReadyNow(ctx context.Context, t *Task) bool {
 }
 func (k *Kubernetes) drain(ctx context.Context, t *Task) {
 	execTask(ctx, t, func() {
-		var since time.Time
-		wait := time.Duration(t.Action.Seconds) * time.Second
+		since, wait := time.Time{}, time.Duration(t.Action.Seconds)*time.Second
 		poll(ctx, 250*time.Millisecond, nil, nil, func() bool {
 			if ready, now := k.routeReadyNow(ctx, t), time.Now().UTC(); !ready {
 				since = time.Time{}
@@ -615,13 +588,10 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 		if !recovering {
 			gt, labels, dur, cctx, cancel := t.Grant.Job, M{appLabel: t.Target.App, "agentcd.io/script": t.Op.ID}, int64(300), ctx, context.CancelFunc(func() {})
 			if t.Op.Deadline != nil {
-				if rem := time.Until(*t.Op.Deadline); rem <= 0 {
-					t.Op.Sent, t.Op.Job = false, nil
-					c.Check(context.DeadlineExceeded)
-				} else {
-					dur = int64((rem + time.Second - 1) / time.Second)
-					cctx, cancel = context.WithDeadline(ctx, *t.Op.Deadline)
-				}
+				rem := time.Until(*t.Op.Deadline)
+				c.DoIf(rem <= 0, func() { t.Op.Sent, t.Op.Job = false, nil }, func() { c.Check(context.DeadlineExceeded) })
+				dur = int64((rem + time.Second - 1) / time.Second)
+				cctx, cancel = context.WithDeadline(ctx, *t.Op.Deadline)
 			}
 			spec := M{"backoffLimit": int64(0), "completions": int64(1), "parallelism": int64(1), "activeDeadlineSeconds": dur, "template": M{"metadata": M{"labels": labels}, "spec": M{"serviceAccountName": gt.ServiceAccount, "automountServiceAccountToken": gt.Direct, "restartPolicy": "Never", "terminationGracePeriodSeconds": int64(10), "enableServiceLinks": false, "securityContext": M{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": M{"type": "RuntimeDefault"}}, "volumes": []any{M{"name": "tmp", "emptyDir": M{"sizeLimit": "32Mi"}}}, "containers": []any{M{"name": "script", "image": gt.Image, "imagePullPolicy": "IfNotPresent", "command": []any{gt.Interpreter, "-c", gt.Script}, "env": []any{M{"name": "AGENTCD_OPERATION_ID", "value": t.Op.ID}, M{"name": "AGENTCD_APP", "value": t.Target.App}, M{"name": "AGENTCD_NAMESPACE", "value": t.Target.Namespace}, M{"name": "HOME", "value": "/tmp"}}, "securityContext": M{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": M{"drop": []any{"ALL"}}}, "resources": M{"limits": M{"cpu": "500m", "memory": "256Mi", "ephemeral-storage": "64Mi"}, "requests": M{"cpu": "10m", "memory": "16Mi"}}, "volumeMounts": []any{M{"name": "tmp", "mountPath": "/tmp"}}}}}}}
 			c.PutIf(spec, k.JobTTL > 0, "ttlSecondsAfterFinished", any(int64(k.JobTTL)))
@@ -655,18 +625,14 @@ func (k *Kubernetes) job(ctx context.Context, t *Task, recovering bool) {
 			podStatus(j, pods)
 			observed := time.Now().UTC()
 			now := observed.Truncate(time.Second)
-			if j.Stopped = stoppedJob(o, pods); j.Stopped {
-				j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods)
-			} else if j.LastObserved == nil || now.Sub(*j.LastObserved) >= 5*time.Second {
-				j.LastObserved = &now
-			}
+			j.Stopped = stoppedJob(o, pods)
+			c.DoIf(j.Stopped, func() { j.LastObserved, j.Terminal, j.PodsObserved = &now, jobTerminal(o), len(pods) })
+			c.SetIf(&j.LastObserved, !j.Stopped && (j.LastObserved == nil || now.Sub(*j.LastObserved) >= 5*time.Second), &now)
 			if t.ProbeOnly {
-				c.DoIf(j.Stopped, func() { finishJob(&t.Op) })
+				c.Call1(j.Stopped, finishJob, &t.Op)
 				return
-			} else if cancel, err := t.Checkpoint(t.Op); err != nil {
-				return
-			} else if j.Stopped {
-				finishJob(&t.Op)
+			} else if cancel, err := t.Checkpoint(t.Op); err != nil || j.Stopped {
+				c.Call1(err == nil, finishJob, &t.Op)
 				return
 			} else if cancel && !j.CancelRequested {
 				j.CancelRequested = true
@@ -691,9 +657,7 @@ func configProofDigest(o *obj) string {
 func collectConfigRefs(value any, names map[string]bool) {
 	switch x := value.(type) {
 	case []any:
-		for _, part := range x {
-			collectConfigRefs(part, names)
-		}
+		c.Each(x, func(part any) { collectConfigRefs(part, names) })
 	case M:
 		for k, part := range x {
 			c.PutIf(names, c.OneOf(k, "configMap", "configMapKeyRef", "configMapRef") && at[string](c.As[M](part), "name") != "", at[string](c.As[M](part), "name"), true)
@@ -967,25 +931,24 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 			c.Ensure(!(o == nil && b.UID != "" || o != nil && (del(o) || baseline(r, o) != b)), drift(r, "resource changed or disappeared since preview"))
 		}
 	}
-	c.DoIf(t.Protect != nil && ch.Resource.Kind == "Deployment", func() {
+	if t.Protect != nil && ch.Resource.Kind == "Deployment" {
 		svcRes := res("Service", t.Protect.Service)
 		svc := k.mustGet(ctx, t.Target, svcRes)
 		sel := mapAt(svc, "spec", "selector")
 		c.Ensure(t.Action.Type != "deploy" || sel[trackLabel] == nil || t.Action.Track != sel[trackLabel], v.Err(409, "TRACK_ALREADY_LIVE", "candidate track already receives requests from the protected Service"))
-		c.DoIf(!ch.Created, func() {
+		if !ch.Created {
 			o, adoptedUID := k.mustGet(ctx, t.Target, ch.Resource), ""
 			c.DoIf(sel[appLabel] != t.Target.App || sel[trackLabel] == nil, func() { _ = c.Try(func() { adoptedUID = k.originalOwner(ctx, t.Target, svcRes, uid(svc), sel) }) })
 			c.Ensure(!threatens(sel, o, c.Pick(ch.Remove, v.Patch{"replicas": 0}, ch.After), t.Protect.MinReady, adoptedUID), v.Err(409, "AVAILABILITY_RISK", "cannot remove the protected Service's serving track or scale below the required capacity"))
-		})
+		}
 		c.DoIf(ch.Remove || t.Undo == nil, func() { k.readyService(ctx, t.Target, svc, t.Protect.MinReady) })
-	})
+	}
 	if ch.Remove {
 		return
 	} else if ch.Resource.Kind == "HTTPRoute" {
-		parents := c.As[[]any](ch.After["parentRefs"])
+		parents, checked := c.As[[]any](ch.After["parentRefs"]), map[string]bool{}
 		c.Ensure(len(parents) == 1, drift(ch.Resource, "missing Gateway parent"))
 		c.Check(k.GatewayStatus(ctx, t.Target, at[string](c.As[M](parents[0]), "name")))
-		checked := map[string]bool{}
 		for _, entry := range c.As[[]any](ch.After["rules"]) {
 			for _, raw := range at[[]any](c.As[M](entry), "backendRefs") {
 				if ref, name := c.As[M](raw), at[string](c.As[M](raw), "name"); !checked[name] {
@@ -1014,13 +977,10 @@ func baseline(r v.Resource, o *obj) v.Baseline {
 func PendingBaselines(r *v.Run) (pending []v.Baseline) {
 	if r.Restore == nil && len(r.Baselines) > 0 {
 		written := map[v.Resource]bool{}
-		for i := range r.Steps {
-			op := &r.Steps[i].Operation
-			c.PutIf(written, op.State == v.Succeeded && op.Change != nil, c.Deref(op.Change).Resource, true)
-		}
-		for _, b := range r.Baselines {
-			c.AddIf(&pending, !written[b.Resource], b)
-		}
+		c.EachPtr(r.Steps, func(a *v.Attempt) {
+			c.PutIf(written, a.State == v.Succeeded && a.Change != nil, c.Deref(a.Change).Resource, true)
+		})
+		c.Each(r.Baselines, func(b v.Baseline) { c.AddIf(&pending, !written[b.Resource], b) })
 	}
 	return pending
 }
@@ -1034,9 +994,8 @@ func differentFields(expected, got v.Patch) (changed []string) {
 	return changed
 }
 func compare(o *obj, cont string, expected v.Patch) {
-	if changed := differentFields(expected, values(o, cont, expected)); len(changed) > 0 {
-		c.Ensure(false, drift(res(o.GetKind(), o.GetName()), "different managed fields: "+strings.Join(changed, ", ")))
-	}
+	changed := differentFields(expected, values(o, cont, expected))
+	c.Ensure(len(changed) == 0, drift(res(o.GetKind(), o.GetName()), "different managed fields: "+strings.Join(changed, ", ")))
 }
 func fieldKey(ch *v.Change, name string) managedKey {
 	return c.Pick(name == "image" || name == "envFrom" || name == "containerPort", managedKey{ch.Resource, ch.Container}, managedKey{resource: ch.Resource})
@@ -1072,30 +1031,28 @@ func CheckPreimage(r *v.Run, ch *v.Change) error {
 			if op.State != v.Succeeded || op.Change == nil || op.Change.Resource != ch.Resource {
 				continue
 			}
-			if oc := op.Change; oc.Remove {
+			oc := op.Change
+			if oc.Remove {
 				if !seen && wantKey.container == "" && oc.UID != ch.UID {
 					return drift(ch.Resource, "UID changed between steps")
 				}
 				break
-			} else if prev, found := oc.After[name]; found && fieldKey(oc, name) == wantKey {
+			}
+			if prev, found := oc.After[name]; found && fieldKey(oc, name) == wantKey {
 				if !seen && oc.UID != ch.UID {
 					return drift(ch.Resource, "UID changed between steps")
 				} else if !v.JSONEqual(prev, current) {
 					return drift(ch.Resource, "changed between steps: "+name)
 				}
 				break
-			} else if !seen {
-				for k := range oc.After {
-					if fieldKey(oc, k) == wantKey {
-						if oc.UID != ch.UID {
-							return drift(ch.Resource, "UID changed between steps")
-						}
-						seen = true
-						break
-					}
-				}
 			}
-			if op.Change.Created && wantKey.container == "" {
+			if !seen && slices.ContainsFunc(slices.Collect(maps.Keys(oc.After)), func(k string) bool { return fieldKey(oc, k) == wantKey }) {
+				if oc.UID != ch.UID {
+					return drift(ch.Resource, "UID changed between steps")
+				}
+				seen = true
+			}
+			if oc.Created && wantKey.container == "" {
 				break
 			}
 		}
@@ -1105,34 +1062,32 @@ func CheckPreimage(r *v.Run, ch *v.Change) error {
 func (k *Kubernetes) Verify(ctx context.Context, r *v.Run) error {
 	return (&workloadView{Kubernetes: k}).Verify(ctx, r)
 }
-func (k *workloadView) Verify(ctx context.Context, r *v.Run) error {
-	return c.Try(func() {
-		ready := map[string]bool{}
-		if r.Restore != nil && r.Restore.State == v.Running {
-			for _, a := range r.Steps {
-				c.PutIf(ready, a.State == v.Succeeded && strings.HasPrefix(a.UndoOf, "ready:") && at[string](a.Result, "uid") != "", at[string](a.Result, "uid"), true)
-			}
-		}
-		for idx, s := range managedFields(r) {
-			if o, gerr := k.get(ctx, r.Target, idx.resource); apierrors.IsNotFound(gerr) {
-				c.Ensure(s.removed, drift(idx.resource, "object missing"))
-			} else {
-				c.Check(gerr)
-				c.Ensure(!s.removed && !del(o) && uid(o) == s.uid, drift(idx.resource, "object removed, deleting or UID changed"))
-				compare(o, idx.container, s.values)
-				c.Ensure(!ready[s.uid] || deploymentFacts(o)["ready"] == true, drift(idx.resource, "restored workload is no longer ready"))
-			}
-		}
+func (k *workloadView) Verify(ctx context.Context, r *v.Run) (err error) {
+	defer c.Catch(&err)
+	ready := map[string]bool{}
+	c.DoIf(r.Restore != nil && r.Restore.State == v.Running, func() {
+		c.Each(r.Steps, func(a v.Attempt) {
+			c.PutIf(ready, a.State == v.Succeeded && strings.HasPrefix(a.UndoOf, "ready:") && at[string](a.Result, "uid") != "", at[string](a.Result, "uid"), true)
+		})
 	})
+	for idx, s := range managedFields(r) {
+		if o, gerr := k.get(ctx, r.Target, idx.resource); apierrors.IsNotFound(gerr) {
+			c.Ensure(s.removed, drift(idx.resource, "object missing"))
+		} else {
+			c.Check(gerr)
+			c.Ensure(!s.removed && !del(o) && uid(o) == s.uid, drift(idx.resource, "object removed, deleting or UID changed"))
+			compare(o, idx.container, s.values)
+			c.Ensure(!ready[s.uid] || deploymentFacts(o)["ready"] == true, drift(idx.resource, "restored workload is no longer ready"))
+		}
+	}
+	return nil
 }
 func isClusterIP(s *obj) bool {
 	return textAt(s, "spec", "type") == "ClusterIP" && textAt(s, "spec", "clusterIP") != "None" && field(s, "spec", "publishNotReadyAddresses") != true
 }
 func matchesSelector(sel, podLabels M) bool {
 	ok := len(sel) > 0
-	for k, val := range sel {
-		ok = ok && podLabels[k] == val
-	}
+	c.EachMap(sel, func(k string, val any) { ok = ok && podLabels[k] == val })
 	return ok
 }
 func threatens(sel M, dep *obj, after v.Patch, minimum int, adoptedUID string) bool {
@@ -1184,9 +1139,9 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 	}
 	if len(selected) > 0 {
 		owners := k.podOwners(ctx, t, map[string]bool{depUID: true}, c.Pick(len(selected) > 1, "", setName))
-		for id := range selected {
+		c.EachMap(selected, func(id string, _ bool) {
 			c.Ensure(owners[id], v.Err(409, "FOREIGN_BACKEND", "Service also selects Pods outside the adopted Deployment"))
-		}
+		})
 	}
 	return ready, items
 }
@@ -1250,9 +1205,7 @@ func ownerRef(o *obj, kind string) metav1.OwnerReference {
 func (k *Kubernetes) podOwners(ctx context.Context, t v.Target, allowed map[string]bool, name string) map[string]bool {
 	opts := metav1.ListOptions{FieldSelector: c.Pick(name != "", fields.OneTermEqualSelector("metadata.name", name).String(), "")}
 	sets, out := c.Must(k.client(t, "ReplicaSet").List(ctx, opts)), map[string]bool{}
-	for i := range sets.Items {
-		c.PutIf(out, sets.Items[i].GetUID() != "" && allowed[owner(&sets.Items[i], "Deployment")], uid(&sets.Items[i]), true)
-	}
+	c.EachPtr(sets.Items, func(s *obj) { c.PutIf(out, s.GetUID() != "" && allowed[owner(s, "Deployment")], uid(s), true) })
 	return out
 }
 func (view *workloadView) Live() any { return view.live }
@@ -1400,8 +1353,7 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 	return state
 }
 func cloneSlot(dep, svc *obj, t v.Target, a v.Action) *obj {
-	r := res("Deployment", dep.GetName())
-	var selector metav1.LabelSelector
+	r, selector := res("Deployment", dep.GetName()), metav1.LabelSelector{}
 	c.Ensure(runtime.DefaultUnstructuredConverter.FromUnstructured(mapAt(dep, "spec", "selector"), &selector) == nil && len(selector.MatchLabels) > 0 && len(selector.MatchExpressions) == 0, adoptErr(r, "only matchLabels Deployment selectors are supported"))
 	template, found, terr := unstructured.NestedMap(dep.Object, "spec", "template")
 	vols, _, _ := unstructured.NestedSlice(template, "spec", "volumes")
@@ -1452,20 +1404,19 @@ func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, 
 	ready, _ := k.selectedPods(ctx, t, sel, ownerUID)
 	return ready
 }
-func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) error {
-	return c.Try(func() {
-		ready := workflow.Latest(r, "ready")
-		c.Ensure(workflow.Done(ready), v.Err(409, "NOT_READY", "candidate readiness is missing"))
-		k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}})
-		for i := len(r.Steps) - 1; i >= 0; i-- {
-			if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch") {
-				j := workflow.Index(r.Plan, a.StepID)
-				c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoute: a.Change, Protect: r.Plan.Protect, Baselines: PendingBaselines(r)}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
-				return
-			}
+func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
+	defer c.Catch(&err)
+	ready := workflow.Latest(r, "ready")
+	c.Ensure(workflow.Done(ready), v.Err(409, "NOT_READY", "candidate readiness is missing"))
+	k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}})
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && (a.Type == "traffic" || a.StepID == "switch") {
+			j := workflow.Index(r.Plan, a.StepID)
+			c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Action: r.Plan.Steps[j].Action, DrainRoute: a.Change, Protect: r.Plan.Protect, Baselines: PendingBaselines(r)}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+			return nil
 		}
-		c.Ensure(false, v.Err(409, "NOT_READY", "no applied route for the waiting decision"))
-	})
+	}
+	return v.Err(409, "NOT_READY", "no applied route for the waiting decision")
 }
 func (k *Kubernetes) owned(ctx context.Context, t v.Target, r v.Resource, o *obj) {
 	_, s, ok := k.bindingOf(ctx, t, r)
@@ -1498,28 +1449,28 @@ func (k *Kubernetes) ReuseConfig(ctx context.Context, t v.Target, art v.Artifact
 func (k *Kubernetes) CheckStable(ctx context.Context, a v.Application, r v.VersionRef) error {
 	return (&workloadView{Kubernetes: k}).CheckStable(ctx, a, r)
 }
-func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v.VersionRef) error {
-	return c.Try(func() {
-		if ref.Adopted != nil {
-			k.Kubernetes.checkOriginal(ctx, app, ref, nil)
-			return
-		}
-		t := app.Target
-		load := func(r v.Resource) *obj {
-			o, gerr := k.get(ctx, t, r)
-			c.Ensure(!apierrors.IsNotFound(gerr), drift(r, "stable resource disappeared"))
-			c.Check(gerr)
-			k.owned(ctx, t, r, o)
-			return o
-		}
-		for _, a := range workflow.StableActions(app, ref)[:2] {
-			o := load(a.Resource())
-			compare(o, a.Container, desired(o, t, a, "", false))
-			c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady) })()
-		}
-		c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
-		c.DoIf(app.Route != nil, func() { stableRoute(app, load(res("HTTPRoute", app.Route.Name))) })
-	})
+func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v.VersionRef) (err error) {
+	defer c.Catch(&err)
+	if ref.Adopted != nil {
+		k.Kubernetes.checkOriginal(ctx, app, ref, nil)
+		return nil
+	}
+	t := app.Target
+	load := func(r v.Resource) *obj {
+		o, gerr := k.get(ctx, t, r)
+		c.Ensure(!apierrors.IsNotFound(gerr), drift(r, "stable resource disappeared"))
+		c.Check(gerr)
+		k.owned(ctx, t, r, o)
+		return o
+	}
+	for _, a := range workflow.StableActions(app, ref)[:2] {
+		o := load(a.Resource())
+		compare(o, a.Container, desired(o, t, a, "", false))
+		c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady) })()
+	}
+	c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
+	c.DoIf(app.Route != nil, func() { stableRoute(app, load(res("HTTPRoute", app.Route.Name))) })
+	return nil
 }
 func stableRoute(app v.Application, route *obj) {
 	rt := app.Route
@@ -1527,11 +1478,11 @@ func stableRoute(app v.Application, route *obj) {
 	c.Ensure(routeAccepted(route) && sameBaseline(values(route, "", want), want), drift(res("HTTPRoute", rt.Name), "expected an accepted route to the official Service"))
 }
 func (x *stableCheck) diff(bad bool, r v.Resource, o *obj, key string, want, got any, repairable, health bool) {
-	c.DoIf(bad, func() {
+	if bad {
 		x.Differences = append(x.Differences, v.Difference{Resource: r, UID: uid(o), Field: key, Expected: displayField(key, want), Actual: displayField(key, got), Fingerprint: v.Digest([]any{want, got}), Repairable: repairable, HealthOnly: health})
 		c.SetIf(&x.Health, health, "Unhealthy")
 		c.SetIf(&x.Status, !health, "Drifted")
-	})
+	}
 }
 func displayField(field string, value any) string {
 	if value == nil {
@@ -1601,9 +1552,7 @@ func (x *stableCheck) runningPods(ready map[string]bool, pods []obj) {
 	})
 	if len(x.Running) > 8 {
 		others := v.PodVersion{Image: "[other revisions]"}
-		for _, r := range x.Running[7:] {
-			others.Replicas, others.Ready = others.Replicas+r.Replicas, others.Ready+r.Ready
-		}
+		c.Each(x.Running[7:], func(r v.PodVersion) { others.Replicas, others.Ready = others.Replicas+r.Replicas, others.Ready+r.Ready })
 		x.Running = append(x.Running[:7], others)
 	}
 	c.DoIf(mismatched > 0, func() {
@@ -1617,16 +1566,15 @@ func (k *Kubernetes) ObserveStable(ctx context.Context, app v.Application, ref v
 }
 func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v.VersionRef) stableCheck {
 	x := stableCheck{k: k, app: app, ref: ref, Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}
-	c.DoIf(ref.ConfigMap != "", func() {
-		if r, cfg := res("ConfigMap", ref.ConfigMap), x.load(ctx, res("ConfigMap", ref.ConfigMap)); cfg != nil {
+	if r := res("ConfigMap", ref.ConfigMap); ref.ConfigMap != "" {
+		if cfg := x.load(ctx, r); cfg != nil {
 			x.diff(cfg.Object["immutable"] != true, r, cfg, "immutable", true, false, false, false)
 			d := v.Digest(c.Pick[any](cfg.Object["binaryData"] != nil, []any{cfg.Object["data"], cfg.Object["binaryData"]}, cfg.Object["data"]))
 			x.diff(d != ref.ConfigDigest, r, cfg, "configDigest", ref.ConfigDigest, d, false, false)
 		}
-	})
+	}
 	for _, a := range workflow.StableActions(app, ref) {
-		r := a.Resource()
-		o := x.load(ctx, r)
+		r, o := a.Resource(), x.load(ctx, a.Resource())
 		if o == nil {
 			continue
 		}
@@ -1656,13 +1604,13 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 			x.diff(!isClusterIP(o), r, o, "routing", "ready ClusterIP", "unsupported service", false, false)
 		case "traffic":
 			x.diff(!routeAccepted(o), r, o, "accepted", true, false, false, true)
-			c.DoIf(app.Route != nil, func() {
+			if app.Route != nil {
 				if err := x.k.GatewayStatus(ctx, app.Target, app.Route.Gateway); err != nil {
 					c.Ensure(isFault(err), err)
 					x.gateway = false
 					x.diff(true, res("Gateway", app.Route.Gateway), nil, "programmed", true, false, false, true)
 				}
-			})
+			}
 		}
 		var want, got v.Patch
 		if c.Try(func() {
@@ -1681,8 +1629,8 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 			changed[key] = want[key]
 		}
 		c.AddIf(&x.changes, len(changed) > 0, correction{o, a, changed})
-		c.DoIf(a.Type == "service", func() {
-			c.DoIf(x.dep != nil, func() {
+		if a.Type == "service" {
+			if x.dep != nil {
 				serr := c.Try(func() {
 					pods, live := x.k.selectedPods(ctx, app.Target, c.As[M](want["selector"]), uid(x.dep))
 					x.runningPods(pods, live)
@@ -1691,9 +1639,9 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 				c.Ensure(serr == nil || isFault(serr), serr)
 				x.diff(isFault(serr, "FOREIGN_BACKEND"), r, o, "backendOwnership", "stable deployment", "unverified owners or ports", false, false)
 				x.serving = serr == nil && len(changed) == 0
-			})
+			}
 			x.diff(!x.serving, r, o, "endpoints", "ready stable backends", "unverified", false, true)
-		})
+		}
 	}
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
@@ -1711,24 +1659,21 @@ func (x *stableCheck) load(ctx context.Context, r v.Resource) *obj {
 		return nil
 	}
 	x.diff(!unowned(live, t.App), r, live, "ownership", "managed", "foreign controller or label", false, false)
-	c.DoIf(x.ref.Adopted != nil, func() {
+	if x.ref.Adopted != nil {
 		cur := baseline(r, live)
 		x.diff(!slices.Contains(x.ref.Adopted.Resources, cur), r, live, "adoptedFingerprint", "confirmed baseline", cur.Digest, false, false)
-	})
+	}
 	return live
 }
 func (k *Kubernetes) RepairStable(ctx context.Context, app v.Application, ref v.VersionRef, preview v.Inspection, marker string, beforeWrite func() error) (out *v.Inspection, err error) {
 	defer c.Catch(&err)
 	x := k.observeStable(ctx, app, ref)
-	for _, diff := range x.Differences {
+	c.Each(x.Differences, func(diff v.Difference) {
 		c.Ensure(diff.HealthOnly || diff.Repairable && slices.Contains(preview.Differences, diff), v.Err(409, "PREVIEW_STALE", "drift changed during repair"))
-	}
+	})
 	if len(x.changes) == 0 {
-		if x.Status == "Healthy" {
-			c.Check(k.CheckStable(ctx, app, ref))
-			return &x.Inspection, nil
-		}
-		return nil, nil
+		c.DoIf(x.Status == "Healthy", func() { c.Check(k.CheckStable(ctx, app, ref)) })
+		return c.Pick(x.Status == "Healthy", &x.Inspection, nil), nil
 	}
 	ch := x.changes[0]
 	if ch.action.Type != "deploy" && !x.ready || ch.action.Type == "traffic" && (!x.serving || !x.gateway) || ch.action.Type == "service" && len(c.Must(k.podsForSelector(ctx, app.Target, M{appLabel: app.Target.App, trackLabel: ref.Slot.Track}, uid(x.dep)))) < app.MinReady {
@@ -1745,42 +1690,41 @@ func (k *Kubernetes) RepairStable(ctx context.Context, app v.Application, ref v.
 	}
 	return nil, nil
 }
-func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) error {
-	return c.Try(func() {
-		x, services := projection{k, p, map[v.Resource]*obj{}, map[v.Resource]v.BindingState{}, map[v.Resource]bool{}, nil}, map[string]bool{}
-		c.Check(store.Walk(ctx, k.DB, store.Bindings, func(row store.Record) error {
-			var b v.Binding
-			var s v.BindingState
-			if err := row.Decode(&b, &s); err != nil || b.Target.Namespace != p.Target.Namespace {
-				return err
-			} else if b.Target != p.Target {
-				x.conflicts[b.Resource] = true
-			} else {
-				x.bindings[b.Resource] = s
-				c.PutIf(services, b.Resource.Kind == "Service" && s.UID != "", b.Resource.Name, true)
-			}
-			return nil
-		}))
-		if g := p.Plan.Protect; g != nil {
-			services[g.Service] = true
-			x.try("", func() {
-				svc := x.load(ctx, res("Service", g.Service))
-				c.Ensure(svc != nil, v.Err(409, "MISSING_BASELINE", "protected Service %s must already exist", g.Service))
-				k.readyService(ctx, p.Target, svc, g.MinReady)
-			})
+func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
+	defer c.Catch(&err)
+	x, services := projection{k, p, map[v.Resource]*obj{}, map[v.Resource]v.BindingState{}, map[v.Resource]bool{}, nil}, map[string]bool{}
+	c.Check(store.Walk(ctx, k.DB, store.Bindings, func(row store.Record) error {
+		b, s := v.Binding{}, v.BindingState{}
+		if err := row.Decode(&b, &s); err != nil || b.Target.Namespace != p.Target.Namespace {
+			return err
+		} else if b.Target != p.Target {
+			x.conflicts[b.Resource] = true
+		} else {
+			x.bindings[b.Resource] = s
+			c.PutIf(services, b.Resource.Kind == "Service" && s.UID != "", b.Resource.Name, true)
 		}
-		x.services = slices.Sorted(maps.Keys(services))
-		for i, s := range p.Plan.Steps {
-			x.try(s.ID, func() { x.step(ctx, s, &p.Impacts[i]) })
-		}
-	})
+		return nil
+	}))
+	if g := p.Plan.Protect; g != nil {
+		services[g.Service] = true
+		x.try("", func() {
+			svc := x.load(ctx, res("Service", g.Service))
+			c.Ensure(svc != nil, v.Err(409, "MISSING_BASELINE", "protected Service %s must already exist", g.Service))
+			k.readyService(ctx, p.Target, svc, g.MinReady)
+		})
+	}
+	x.services = slices.Sorted(maps.Keys(services))
+	for i, s := range p.Plan.Steps {
+		x.try(s.ID, func() { x.step(ctx, s, &p.Impacts[i]) })
+	}
+	return nil
 }
 func (x *projection) try(id string, fn func()) {
 	err := c.Try(fn)
-	var f *v.Error
+	f, isV := errors.AsType[*v.Error](err)
 	switch {
 	case err == nil:
-	case errors.As(err, &f) && f.Status < 500:
+	case isV && f.Status < 500:
 		x.report.Add(id, "block", f.Code, f.Message)
 	case apierrors.IsNotFound(err):
 		x.report.Add(id, "block", "NOT_FOUND", "resource not found")
@@ -1797,9 +1741,7 @@ func (x *projection) load(ctx context.Context, r v.Resource) *obj {
 	c.Ensure(!x.conflicts[r], v.Err(409, "OWNERSHIP_CONFLICT", "%s is bound to another application", r))
 	o := x.k.getOpt(ctx, x.report.Target, r)
 	c.Ensure(!(x.bindings[r].UID != "" && uid(o) != x.bindings[r].UID || o != nil && x.bindings[r].RetiredUID != ""), drift(r, "resource was removed or replaced"))
-	if p := x.report.Plan; p.Protect != nil && r.Kind == "Service" && p.Protect.Service == r.Name || slices.ContainsFunc(p.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }) {
-		x.report.Baselines = append(x.report.Baselines, baseline(r, o))
-	}
+	c.DoIf(x.report.Plan.Protect != nil && r.Kind == "Service" && x.report.Plan.Protect.Service == r.Name || slices.ContainsFunc(x.report.Plan.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }), func() { x.report.Baselines = append(x.report.Baselines, baseline(r, o)) })
 	x.live[r] = o
 	return o
 }
@@ -1872,20 +1814,20 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 	case "HTTPRoute":
 		tr := a.Traffic
 		im.AffectedServices = []string{tr.StableService, tr.CandidateService}
-		c.DoIf(p.Plan.Protect != nil, func() {
+		if p.Plan.Protect != nil {
 			c.Ensure(!ch.Created, v.Err(409, "MISSING_BASELINE", "establish the stable HTTPRoute before a protected canary"))
-			c.DoIf(token(live) != "<preview>", func() {
+			if token(live) != "<preview>" {
 				base, initAct := *tr, a
 				base.Header, base.Percent, initAct.Traffic = nil, new(0), &base
 				c.Ensure(routeAccepted(live) && sameBaseline(ch.Before, routePatch(nil, initAct, true)), v.Err(409, "UNSAFE_BASELINE", "expected an accepted stable-only HTTPRoute"))
-			})
-		})
+			}
+		}
 		for _, name := range im.AffectedServices {
-			c.DoIf(name != tr.CandidateService || *tr.Percent != 0 || tr.Header != nil, func() {
+			if name != tr.CandidateService || *tr.Percent != 0 || tr.Header != nil {
 				svc := x.load(ctx, res("Service", name))
 				c.Ensure(svc != nil, v.Err(409, "MISSING_BACKEND", "Service %s must exist before switching", name))
 				x.k.serviceBackend(ctx, svc, p.Target, a.Port)
-			})
+			}
 		}
 	}
 	c.DoIf(!ch.Created, func() { o = o.DeepCopy() })

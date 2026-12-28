@@ -96,14 +96,16 @@ func (c *Client) send(ctx context.Context, token, method, path, id string, body 
 		round, stop := ctx, func() {}
 		contract.DoIf(method == http.MethodGet, func() { round, stop = context.WithTimeout(ctx, (12+time.Duration(wait))*time.Second) })
 		res, sendErr := c.http.Do(req.WithContext(round))
-		retry, sec, fault, ne := false, 0, (*v.Error)(nil), net.Error(nil)
+		retry, sec := false, 0
 		if sendErr != nil {
-			retry = errors.Is(sendErr, io.EOF) || errors.Is(sendErr, syscall.ECONNREFUSED) || errors.Is(sendErr, syscall.ECONNRESET) || errors.Is(sendErr, syscall.EHOSTUNREACH) || errors.As(sendErr, &ne) && ne.Timeout()
+			ne, ok := errors.AsType[net.Error](sendErr)
+			retry = errors.Is(sendErr, io.EOF) || errors.Is(sendErr, syscall.ECONNREFUSED) || errors.Is(sendErr, syscall.ECONNRESET) || errors.Is(sendErr, syscall.EHOSTUNREACH) || ok && ne.Timeout()
 			data, err = nil, v.Err(503, "TRANSPORT_ERROR", "connection unavailable or timed out, check the original request ID before retrying")
 		} else {
 			data, err = readReply(res)
 			sec, _ = strconv.Atoi(res.Header.Get("Retry-After"))
-			retry = res.StatusCode == 503 && errors.As(err, &fault) && fault.Code == "RECOVERING"
+			fault, ok := errors.AsType[*v.Error](err)
+			retry = res.StatusCode == 503 && ok && fault.Code == "RECOVERING"
 		}
 		stop()
 		if method != http.MethodGet || !retry || ctx.Err() != nil || sec > 30 {
@@ -177,9 +179,6 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 	}
 	return res, err
 }
-func journalKey(s string) bool {
-	return len(s) == 64 && !strings.ContainsFunc(s, func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') })
-}
 func (c *Client) directory(who contract.Identity) string {
 	return filepath.Join(c.cfg.StateDir, v.Hash(c.cfg.Server+"\x00"+who.Cluster+"\x00"+who.Subject))
 }
@@ -198,7 +197,7 @@ func (c *Client) save(who contract.Identity, id, digest, operation string) (err 
 		files, _ := os.ReadDir(dir)
 		for _, fi := range files {
 			key, ok := strings.CutSuffix(fi.Name(), ".json")
-			if st, ierr := fi.Info(); ok && journalKey(key) && fi.Type().IsRegular() && ierr == nil && now.Sub(st.ModTime()) >= journalTTL {
+			if st, ierr := fi.Info(); ok && contract.IsHex64(key) && fi.Type().IsRegular() && ierr == nil && now.Sub(st.ModTime()) >= journalTTL {
 				if e, ok := c.readEntry(dir, who, key); ok && now.Sub(e.Created) >= journalTTL {
 					_ = os.Remove(filepath.Join(dir, fi.Name()))
 				}
@@ -212,14 +211,14 @@ func (c *Client) readEntry(dir string, who contract.Identity, key string) (e Jou
 	path := filepath.Join(dir, key+".json")
 	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= 16<<10 {
 		data, err := os.ReadFile(path)
-		ok = err == nil && json.Unmarshal(data, &e) == nil && e.Server == c.cfg.Server && e.Cluster == who.Cluster && e.Identity == v.Hash(who.Subject) && e.ID != "" && !e.Created.IsZero() && journalKey(e.Digest) && v.Hash(e.ID+"."+e.Digest) == key
+		ok = err == nil && json.Unmarshal(data, &e) == nil && e.Server == c.cfg.Server && e.Cluster == who.Cluster && e.Identity == v.Hash(who.Subject) && e.ID != "" && !e.Created.IsZero() && contract.IsHex64(e.Digest) && v.Hash(e.ID+"."+e.Digest) == key
 	}
 	return
 }
 func (c *Client) journalPage(ctx context.Context, after string, limit int) (page journalPage, err error) {
 	defer contract.Catch(&err)
 	page, limit = journalPage{Items: []JournalEntry{}}, cmp.Or(limit, 30)
-	contract.Ensure(limit >= 1 && limit <= contract.MaxPageSize && (after == "" || journalKey(after)), v.Err(400, "INVALID_PAGE", "invalid journal page"))
+	contract.Ensure(limit >= 1 && limit <= contract.MaxPageSize && (after == "" || contract.IsHex64(after)), v.Err(400, "INVALID_PAGE", "invalid journal page"))
 	who := contract.Must(c.identity(ctx, contract.Must(c.token())))
 	contract.Check(ctx.Err())
 	dir := c.directory(who)
@@ -228,7 +227,7 @@ func (c *Client) journalPage(ctx context.Context, after string, limit int) (page
 	seen, last := 0, ""
 	for _, f := range entries {
 		if key, ok := strings.CutSuffix(f.Name(), ".json"); !ok || !f.Type().IsRegular() {
-		} else if !journalKey(key) {
+		} else if !contract.IsHex64(key) {
 			page.Skipped += contract.Pick(after == "", 1, 0)
 		} else if key > after && seen == limit {
 			page.Next, seen = last, seen+1
@@ -323,9 +322,7 @@ func (c *Client) actionAvailability(ctx context.Context, catalog []contract.Oper
 	}
 	mark(obj["actions"])
 	mark(contract.As[map[string]any](obj["diagnosis"])["actions"])
-	for _, item := range contract.As[[]any](obj["items"]) {
-		mark(contract.As[map[string]any](item)["pending"])
-	}
+	contract.Each(contract.As[[]any](obj["items"]), func(item any) { mark(contract.As[map[string]any](item)["pending"]) })
 	if !changed {
 		return raw, nil
 	}

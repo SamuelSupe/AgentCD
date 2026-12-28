@@ -140,9 +140,7 @@ func init() {
 		}
 	}
 	delete(kindInfo, "")
-	for _, x := range []any{v.Target{}, v.Protection{}, v.ArtifactPolicy{}, v.ApprovalPolicy{}, v.Approval{}, v.PatrolPolicy{}, v.Retention{}, v.JobEffect{}, v.EventDelivery{}, v.DeliveryEvent{}, v.DeadLetter{}, v.Redrive{}, v.RouteTransfer{}, v.GateReview{}, v.Finding{}, v.PendingWork{}, v.AdoptionCandidate{}, v.TemplateRisk{}, v.Registration{}, v.Readiness{}, v.Inspection{}, v.DeliveryOutcome{}} {
-		refTypes[reflect.TypeOf(x).Name()] = reflect.TypeOf(x)
-	}
+	Each([]any{v.Target{}, v.Protection{}, v.ArtifactPolicy{}, v.ApprovalPolicy{}, v.Approval{}, v.PatrolPolicy{}, v.Retention{}, v.JobEffect{}, v.EventDelivery{}, v.DeliveryEvent{}, v.DeadLetter{}, v.Redrive{}, v.RouteTransfer{}, v.GateReview{}, v.Finding{}, v.PendingWork{}, v.AdoptionCandidate{}, v.TemplateRisk{}, v.Registration{}, v.Readiness{}, v.Inspection{}, v.DeliveryOutcome{}}, func(x any) { refTypes[reflect.TypeOf(x).Name()] = reflect.TypeOf(x) })
 	fieldOverlay["percentages"], fieldOverlay["evidenceRefs"] = schema{"maxItems": 7, "items": schema{"type": "integer", "minimum": 0, "maximum": 100}}, schema{"maxItems": 8, "items": schema{"type": "string", "maxLength": 256}}
 }
 func Catch(err *error) {
@@ -212,6 +210,36 @@ func DoIf(ok bool, fns ...func()) {
 		}
 	}
 }
+func Each[T any](s []T, fn func(T)) {
+	for _, x := range s {
+		fn(x)
+	}
+}
+func EachPtr[T any](s []T, fn func(*T)) {
+	for i := range s {
+		fn(&s[i])
+	}
+}
+func EachMap[K comparable, V any](m map[K]V, fn func(K, V)) {
+	for k, v := range m {
+		fn(k, v)
+	}
+}
+func SetIf2[A, B any](da *A, db *B, ok bool, a A, b B) {
+	if ok {
+		*da, *db = a, b
+	}
+}
+func Call1[A any](ok bool, fn func(A), a A) {
+	if ok {
+		fn(a)
+	}
+}
+func Call2[A, B any](ok bool, fn func(A, B), a A, b B) {
+	if ok {
+		fn(a, b)
+	}
+}
 func ErrOnly[T any](_ T, err error) error     { return err }
 func OneOf[T comparable](x T, vals ...T) bool { return slices.Contains(vals, x) }
 func Strict(b []byte, out any) error          { return j2.Unmarshal(b, out, j2.RejectUnknownMembers(true)) }
@@ -237,11 +265,9 @@ func Lookup(name string) (Operation, bool) {
 	return opOf(opIndex, k).Operation, opIndex[k] != nil
 }
 func EligibleTools(grants map[string]bool) (names []string) {
-	for i := range catalog {
-		if s := &catalog[i]; s.role != "core" && slices.ContainsFunc(strings.Fields(s.grant), func(a string) bool { return grants[a] || grants["*"] }) {
-			names = append(names, s.Name)
-		}
-	}
+	EachPtr(catalog, func(s *opSpec) {
+		AddIf(&names, s.role != "core" && slices.ContainsFunc(strings.Fields(s.grant), func(a string) bool { return grants[a] || grants["*"] }), s.Name)
+	})
 	slices.Sort(names)
 	return
 }
@@ -253,11 +279,7 @@ func Catalog(roles string) (out []Operation, err error) {
 		}
 		sel[r] = true
 	}
-	for i := range catalog {
-		if sel[catalog[i].role] || sel["all"] {
-			out = append(out, catalog[i].Operation)
-		}
-	}
+	EachPtr(catalog, func(s *opSpec) { AddIf(&out, sel[s.role] || sel["all"], s.Operation) })
 	return
 }
 func (op Operation) QueryFields() []string {
@@ -372,8 +394,27 @@ func isAlnum(r rune, lo bool) bool {
 func isIdent(s string, max int, lower bool, extra string) bool {
 	return len(s) > 0 && len(s) <= max && (!lower || s[len(s)-1] != '-') && isAlnum(rune(s[0]), lower) && !strings.ContainsFunc(s[1:], func(r rune) bool { return !isAlnum(r, lower) && !strings.ContainsRune(extra, r) })
 }
-func isHex64(s string) bool {
+func IsHex64(s string) bool {
 	return len(s) == 64 && !strings.ContainsFunc(s, func(r rune) bool { return (r < '0' || r > '9') && (r < 'a' || r > 'f') })
+}
+func ExactInt(x any) (int, bool) {
+	switch n := x.(type) {
+	case float64:
+		ok := n >= 0 && float64(int32(n)) == n
+		return Pick(ok, int(n), 0), ok
+	case json.Number:
+		i, err := n.Int64()
+		ok := err == nil && i >= 0 && i <= 1<<31-1
+		return Pick(ok, int(i), 0), ok
+	}
+	if rv := reflect.ValueOf(x); rv.CanInt() {
+		ok := rv.Int() >= 0 && rv.Int() <= 1<<31-1
+		return Pick(ok, int(rv.Int()), 0), ok
+	} else if rv.CanUint() {
+		ok := rv.Uint() <= 1<<31-1
+		return Pick(ok, int(rv.Uint()), 0), ok
+	}
+	return 0, false
 }
 
 // ValidateCommand checks server-side command admission and payload rules.
@@ -385,15 +426,15 @@ func ValidateCommand(c v.Command) error {
 	case inputMask(&c.Input)&^info.allowed != 0:
 		return v.Err(422, "INVALID_PLAN", "unexpected field %s for %s", argBitNames[bits.TrailingZeros64(inputMask(&c.Input)&^info.allowed)], c.Kind)
 	}
-	noReason, badVer, badPrev := blank(in.Reason), !isIdent(in.ReleaseVersion, 63, false, "_.-"), !isHex64(in.PreviewDigest)
+	noReason, badVer, badPrev := blank(in.Reason), !isIdent(in.ReleaseVersion, 63, false, "_.-"), !IsHex64(in.PreviewDigest)
 	imgP, imgD, imgOK := strings.Cut(in.Image, "@sha256:")
 	badEv := slices.ContainsFunc(in.EvidenceRefs, func(ref string) bool { return len(ref) > 256 || blank(ref) || strings.ContainsAny(ref, "\r\n\x00") })
 	for i, k := range in.EventTypes {
 		badEv = badEv || !slices.Contains(v.EventTypes, k) || slices.Contains(in.EventTypes[:i], k)
 	}
-	if badEv || in.ExternalTaskID != "" && (!isIdent(in.ExternalTaskID, 128, false, "_.:/-") || in.RunID != "" || c.Kind != "release" && c.Kind != "operation") || len(in.Reason) > 512 || len(in.EvidenceRefs) > 8 || len(in.EvidenceRefs) > 0 && v.Size(in.EvidenceRefs) > 1024 || in.ApprovalDigest != "" && !isHex64(in.ApprovalDigest) || in.BusinessVerdict != "" && (!OneOf(in.BusinessVerdict, "Passed", "Failed", "Inconclusive") || noReason || len(in.EvidenceRefs) == 0 || in.Decision == "" || (in.Decision == "continue") != (in.BusinessVerdict == "Passed") || in.Decision == "takeover") || c.Kind != "coordinate" && (in.LeaseSeconds < 0 || in.LeaseSeconds > 86400 || in.LeaseSeconds != 0 && in.Control != "renew" && in.Control != "takeover" && in.Decision != "takeover") ||
-		c.Kind == "propose" && (noReason || !OneOf(in.Mode, "release", "repair", "adopt") || badPrev || len(in.EvidenceRefs) == 0 || in.Mode == "repair" && in.ReleaseVersion != "" || in.Mode != "repair" && badVer) || (c.Kind == "review" || c.Kind == "vote") && (noReason || !isHex64(in.ApprovalDigest) || in.Mode != "reject" && in.Mode != "approve" && !(c.Kind == "review" && in.Mode == "withdraw") || c.Kind == "vote" && (in.BaseRevision < 1 || in.Epoch < 1 || in.RunID == "" || in.StepID == "" || in.Iteration < 1 || len(in.EvidenceRefs) == 0)) || c.Kind == "coordinate" && (in.RunID == "" || in.BaseRevision < 1 || in.Epoch < 1 || noReason || !OneOf(in.Mode, "claim", "renew", "offer", "accept", "withdraw", "release") || in.Mode == "offer" && (len(in.Assignee) > 253 || blank(in.Assignee) || strings.ContainsAny(in.Assignee, " \r\n\t\x00")) || in.Mode != "offer" && in.Assignee != "" || in.LeaseSeconds != 0 && (in.LeaseSeconds < 5 || in.LeaseSeconds > 3600 || !OneOf(in.Mode, "claim", "renew", "accept"))) ||
-		c.Kind == "delivery" && (!OneOf(in.Lane, "", "standard", "incident") || noReason || len(in.EventID) > 80 || !(in.Mode == "isolate" && in.EventID != "" && in.FromRoute == "" && in.ToRoute == "" || (in.Mode == "replay" || in.Mode == "migrate") && isHex64(in.FromRoute) && isHex64(in.ToRoute) && (in.Mode == "replay" && in.FromRoute == in.ToRoute || in.Mode == "migrate" && in.FromRoute != in.ToRoute && in.EventID == ""))) || (c.Kind == "subscribe" || c.Kind == "unsubscribe") && (!(c.Kind == "unsubscribe" && in.Subscription == "_inbox") && !isIdent(in.Subscription, 63, true, "-") || len(in.Cursor) > 80) || c.Kind == "inboxAck" && (in.Cursor == "" || len(in.Cursor) > 80 || in.Subscription != "" && !isIdent(in.Subscription, 63, true, "-") || in.ReconcileDigest != "" && !isHex64(in.ReconcileDigest)) || c.Kind == "repair" && (badPrev || noReason) || c.Kind == "adopt" && (badVer || badPrev || noReason) || c.Kind == "release" && (badVer || badPrev) || c.Kind == "register" && (badVer || len(in.Image) > 326 || !imgOK || len(imgP) == 0 || !isHex64(imgD) || strings.ContainsFunc(imgP, func(r rune) bool { return !isAlnum(r, false) && !strings.ContainsRune("./_:-", r) })) || c.Kind == "manage" && (!OneOf(in.Mode, "active", "suspended", "archived") || !isHex64(in.AppDigest) || noReason) ||
+	if badEv || in.ExternalTaskID != "" && (!isIdent(in.ExternalTaskID, 128, false, "_.:/-") || in.RunID != "" || c.Kind != "release" && c.Kind != "operation") || len(in.Reason) > 512 || len(in.EvidenceRefs) > 8 || len(in.EvidenceRefs) > 0 && v.Size(in.EvidenceRefs) > 1024 || in.ApprovalDigest != "" && !IsHex64(in.ApprovalDigest) || in.BusinessVerdict != "" && (!OneOf(in.BusinessVerdict, "Passed", "Failed", "Inconclusive") || noReason || len(in.EvidenceRefs) == 0 || in.Decision == "" || (in.Decision == "continue") != (in.BusinessVerdict == "Passed") || in.Decision == "takeover") || c.Kind != "coordinate" && (in.LeaseSeconds < 0 || in.LeaseSeconds > 86400 || in.LeaseSeconds != 0 && in.Control != "renew" && in.Control != "takeover" && in.Decision != "takeover") ||
+		c.Kind == "propose" && (noReason || !OneOf(in.Mode, "release", "repair", "adopt") || badPrev || len(in.EvidenceRefs) == 0 || in.Mode == "repair" && in.ReleaseVersion != "" || in.Mode != "repair" && badVer) || (c.Kind == "review" || c.Kind == "vote") && (noReason || !IsHex64(in.ApprovalDigest) || in.Mode != "reject" && in.Mode != "approve" && !(c.Kind == "review" && in.Mode == "withdraw") || c.Kind == "vote" && (in.BaseRevision < 1 || in.Epoch < 1 || in.RunID == "" || in.StepID == "" || in.Iteration < 1 || len(in.EvidenceRefs) == 0)) || c.Kind == "coordinate" && (in.RunID == "" || in.BaseRevision < 1 || in.Epoch < 1 || noReason || !OneOf(in.Mode, "claim", "renew", "offer", "accept", "withdraw", "release") || in.Mode == "offer" && (len(in.Assignee) > 253 || blank(in.Assignee) || strings.ContainsAny(in.Assignee, " \r\n\t\x00")) || in.Mode != "offer" && in.Assignee != "" || in.LeaseSeconds != 0 && (in.LeaseSeconds < 5 || in.LeaseSeconds > 3600 || !OneOf(in.Mode, "claim", "renew", "accept"))) ||
+		c.Kind == "delivery" && (!OneOf(in.Lane, "", "standard", "incident") || noReason || len(in.EventID) > 80 || !(in.Mode == "isolate" && in.EventID != "" && in.FromRoute == "" && in.ToRoute == "" || (in.Mode == "replay" || in.Mode == "migrate") && IsHex64(in.FromRoute) && IsHex64(in.ToRoute) && (in.Mode == "replay" && in.FromRoute == in.ToRoute || in.Mode == "migrate" && in.FromRoute != in.ToRoute && in.EventID == ""))) || (c.Kind == "subscribe" || c.Kind == "unsubscribe") && (!(c.Kind == "unsubscribe" && in.Subscription == "_inbox") && !isIdent(in.Subscription, 63, true, "-") || len(in.Cursor) > 80) || c.Kind == "inboxAck" && (in.Cursor == "" || len(in.Cursor) > 80 || in.Subscription != "" && !isIdent(in.Subscription, 63, true, "-") || in.ReconcileDigest != "" && !IsHex64(in.ReconcileDigest)) || c.Kind == "repair" && (badPrev || noReason) || c.Kind == "adopt" && (badVer || badPrev || noReason) || c.Kind == "release" && (badVer || badPrev) || c.Kind == "register" && (badVer || len(in.Image) > 326 || !imgOK || len(imgP) == 0 || !IsHex64(imgD) || strings.ContainsFunc(imgP, func(r rune) bool { return !isAlnum(r, false) && !strings.ContainsRune("./_:-", r) })) || c.Kind == "manage" && (!OneOf(in.Mode, "active", "suspended", "archived") || !IsHex64(in.AppDigest) || noReason) ||
 		c.Kind == "operation" && (in.Action == nil || in.Timeout < 0 || in.Timeout > 86400 || in.RunID == "" && (in.Epoch != 0 || in.BaseRevision != 0) || in.Action.Type == "rollback" && ((in.RunID == "") == (in.Action.SourceRunID == "") || in.Action.SourceRunID != "" && !isIdent(in.Action.SourceRunID, 63, true, "-")) || in.RunID != "" && OneOf(in.Action.Type, "decision", "wait")) || c.Kind == "control" && (!OneOf(in.Control, "pause", "resume", "takeover", "renew", "handback", "cancel", "rollback", "resolve") || in.ResumeAt != nil && !OneOf(in.Control, "handback", "resume") || in.CancelActive && !OneOf(in.Control, "takeover", "pause", "cancel", "handback", "rollback") || (in.OperationID != "" || in.Resolution != "" || in.Evidence != "") && in.Control != "resolve") || c.Kind == "decide" && (in.StepID == "" || in.Iteration < 1 || !OneOf(in.Decision, "continue", "takeover", "rollback", "stop")) {
 		return v.Err(422, "INVALID_PLAN", "invalid %s arguments", c.Kind)
 	}
@@ -548,9 +589,7 @@ func infer(t reflect.Type) schema {
 			item := infer(f.Type)
 			maps.Copy(item, fieldOverlay[name])
 			p[name] = item
-			if flags != "omitzero" && flags != "omitempty" && name != "needs" {
-				req = append(req, name)
-			}
+			AddIf(&req, flags != "omitzero" && flags != "omitempty" && name != "needs", name)
 		}
 	}
 	res := schema{"type": "object", "properties": p, "additionalProperties": false}
@@ -570,9 +609,7 @@ func infer(t reflect.Type) schema {
 }
 func (op Operation) buildSchema(all schema) schema {
 	sp, p := opOf(opIndex, op.Name), schema{}
-	for _, field := range sp.names {
-		p[field] = all[field]
-	}
+	Each(sp.names, func(f string) { p[f] = all[f] })
 	maps.Copy(p, props(sp.inP))
 	PutIf(p, op.Name == "event_subscribe", "eventTypes", any(schema{"type": "array", "items": schema{"type": "string", "enum": v.EventTypes}, "uniqueItems": true, "maxItems": len(v.EventTypes)}))
 	res := mergeJS(objects(sp.req, p), sp.inX)
