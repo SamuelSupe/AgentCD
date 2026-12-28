@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +160,117 @@ func TestActionOptionalFields(t *testing.T) {
 	} {
 		if err := Action(a); err == nil {
 			t.Errorf("accepted unrelated fields for %s", a.Type)
+		}
+	}
+}
+
+func TestBUG09ResumeReadyRefreshesStartedAtAndDeadline(t *testing.T) {
+	s := v.Step{ID: "deploy", Timeout: 60, Action: v.Action{Type: "restart", Name: "api"}}
+	r := run(s)
+	t0 := time.Unix(1000, 0)
+	stale := t0.Add(60 * time.Second)
+	r.Steps = []v.Attempt{{
+		Operation: v.Operation{ID: "op-1", Type: "restart", State: v.Ready, StartedAt: t0, Deadline: &stale},
+		StepID:    "deploy", Iteration: 1, Number: 1, Revision: 1,
+	}}
+	resumedAt := t0.Add(time.Hour)
+	if !Advance(r, resumedAt, func(*v.Attempt) v.Step { return s }) {
+		t.Fatal("BUG-09: did not resume ready attempt")
+	}
+	got := &r.Steps[0]
+	if got.State != v.Started || !got.StartedAt.Equal(resumedAt) || got.Deadline == nil || !got.Deadline.Equal(resumedAt.Add(60*time.Second)) {
+		t.Fatalf("BUG-09: stale timestamps after resume: started=%v deadline=%v", got.StartedAt, got.Deadline)
+	}
+}
+
+func TestHasRestorableWrite(t *testing.T) {
+	if HasRestorableWrite(nil) || HasRestorableWrite(&v.Run{}) {
+		t.Fatal("empty run reported restorable write")
+	}
+	r := &v.Run{Steps: []v.Attempt{{Operation: v.Operation{State: v.Succeeded, Change: &v.Change{Resource: v.Resource{Kind: "Deployment", Name: "api"}}}}}}
+	if !HasRestorableWrite(r) {
+		t.Fatal("missed restorable Deployment write")
+	}
+}
+
+func BenchmarkWorkflowValidators(b *testing.B) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	b.Run("Name", func(b *testing.B) {
+		for b.Loop() {
+			if !Name("orders-blue-v1") {
+				b.Fatal("bad")
+			}
+		}
+	})
+	b.Run("Version", func(b *testing.B) {
+		for b.Loop() {
+			if !Version("v1.2.3-rc1") {
+				b.Fatal("bad")
+			}
+		}
+	})
+	b.Run("SHA256Digest", func(b *testing.B) {
+		for b.Loop() {
+			if !SHA256Digest(digest) {
+				b.Fatal("bad")
+			}
+		}
+	})
+	b.Run("Repository", func(b *testing.B) {
+		for b.Loop() {
+			if !Repository("registry.example.org:5000/team/orders") {
+				b.Fatal("bad")
+			}
+		}
+	})
+	b.Run("TagFilterCompile", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := TagFilter(`v[0-9]+\.[0-9]+\.[0-9]+`); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkWorkflowAction(b *testing.B) {
+	reps := 3
+	a := v.Action{Type: "deploy", Name: "orders-blue", Container: "app", Track: "blue", Port: 8080, Image: "orders:v2", Replicas: &reps, ConfigMap: "cfg-v2"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := Action(a); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkWorkflowAdvance32(b *testing.B) {
+	steps := make([]v.Step, 32)
+	for i := range steps {
+		steps[i] = v.Step{ID: fmt.Sprintf("s%02d", i), Action: v.Action{Type: "observe", Name: "api"}}
+	}
+	now := time.Unix(1000, 0)
+	r := run(steps...)
+	r.Steps = make([]v.Attempt, 31, 32)
+	for i := range 31 {
+		r.Steps[i] = v.Attempt{Operation: v.Operation{ID: fmt.Sprintf("op-%d", i), Type: "observe", State: v.Succeeded}, StepID: steps[i].ID, Iteration: 1, Number: 1}
+	}
+	lookup := func(a *v.Attempt) v.Step { return r.Plan.Steps[Index(r.Plan, a.StepID)] }
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Steps, r.State = r.Steps[:31], v.Running
+		if !Advance(r, now, lookup) {
+			b.Fatal("did not advance")
+		}
+	}
+}
+
+func BenchmarkHasRestorableWrite(b *testing.B) {
+	r := &v.Run{Steps: make([]v.Attempt, 24)}
+	r.Steps[23] = v.Attempt{Operation: v.Operation{State: v.Succeeded, Change: &v.Change{Resource: v.Resource{Kind: "Deployment", Name: "api"}}}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !HasRestorableWrite(r) {
+			b.Fatal("missed")
 		}
 	}
 }

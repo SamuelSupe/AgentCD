@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -135,6 +136,117 @@ func TestImageGrantBindsExactRepositoryAndDigest(t *testing.T) {
 			if _, err := Evaluate(grants, "ci", target, action); err == nil {
 				t.Fatalf("%s allowed %s", action.Type, bad)
 			}
+		}
+	}
+}
+
+func TestBUG06CheckRestoreCreatedDeploymentAndIngress(t *testing.T) {
+	ctx := t.Context()
+	target := v.Target{Namespace: "shop", App: "orders"}
+	depRule := v.Rule{
+		Subjects: []string{"agent"}, Namespaces: []string{"shop"}, Apps: []string{"orders"},
+		Actions:   []string{"rollbackCreated", "deploy", "observe", "image", "scale", "ingress"},
+		Resources: map[string][]string{"Deployment": {"orders-green"}, "Service": {"orders-svc"}, "Ingress": {"orders-ing"}},
+		Images:    []string{"approved:v2"}, Hosts: []string{"approved.example.com"}, MaxReplicas: 5,
+	}
+	access := compile(acl("shop", depRule))
+	// Created Deployment with unauthorized image in After must be denied.
+	if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+		Resource: v.Resource{Kind: "Deployment", Name: "orders-green"}, Created: true,
+		After: v.Patch{"image": "rogue:v1", "replicas": 2, "track": "green"},
+	}); err == nil {
+		t.Fatal("BUG-06: allowed created Deployment with unauthorized image")
+	}
+	// Created Deployment missing creation fields must fail closed.
+	if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+		Resource: v.Resource{Kind: "Deployment", Name: "orders-green"}, Created: true,
+	}); err == nil {
+		t.Fatal("BUG-06: allowed created Deployment with empty After")
+	}
+	// Valid created Deployment succeeds.
+	if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+		Resource: v.Resource{Kind: "Deployment", Name: "orders-green"}, Created: true,
+		After: v.Patch{"image": "approved:v2", "replicas": 2, "track": "green"},
+	}); err != nil {
+		t.Fatalf("valid created Deployment denied: %v", err)
+	}
+	// Created Ingress inspects After and fails closed if missing or unauthorized.
+	for _, tc := range []v.Patch{
+		nil,
+		{"host": "evil.example.com", "service": "orders-svc"},
+		{"host": "approved.example.com", "service": "evil-svc"},
+	} {
+		if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+			Resource: v.Resource{Kind: "Ingress", Name: "orders-ing"}, Created: true, After: tc,
+		}); err == nil {
+			t.Fatalf("BUG-06: allowed unsafe created Ingress After=%v", tc)
+		}
+	}
+	if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+		Resource: v.Resource{Kind: "Ingress", Name: "orders-ing"}, Created: true,
+		After: v.Patch{"host": "approved.example.com", "service": "orders-svc"},
+	}); err != nil {
+		t.Fatalf("valid created Ingress denied: %v", err)
+	}
+}
+
+func TestBUG07StrictReplicasAndNegativeReject(t *testing.T) {
+	ctx := t.Context()
+	target := v.Target{Namespace: "shop", App: "orders"}
+	rule := v.Rule{
+		Subjects: []string{"agent"}, Namespaces: []string{"shop"}, Apps: []string{"orders"},
+		Actions:     []string{"observe", "scale", "traffic"},
+		Resources:   map[string][]string{"Deployment": {"orders"}, "Gateway": {"gw"}, "Service": {"s", "c"}, "HTTPRoute": {"r"}},
+		Hosts:       []string{"orders.test"},
+		MaxReplicas: 10,
+		TrafficLimits: &v.TrafficLimits{
+			MaxPercent: 50, StableService: "s", CandidateService: "c",
+		},
+	}
+	access := compile(acl("shop", rule))
+	// Scientific notation float64(1e6) must NOT parse as 1 via fmt.Sscan!
+	for _, bad := range []any{float64(1e6), json.Number("1000000"), -1, float64(1.5), math.NaN(), math.Inf(1), "2"} {
+		if err := CheckRestore(ctx, access, "agent", target, &v.Change{
+			Resource: v.Resource{Kind: "Deployment", Name: "orders"}, Before: v.Patch{"replicas": bad},
+		}); err == nil {
+			t.Fatalf("BUG-07: accepted invalid/oversized replicas %#v", bad)
+		}
+	}
+	neg := -1
+	if _, err := access.Check(ctx, "agent", target, v.Action{Type: "scale", Name: "orders", Replicas: &neg}); err == nil {
+		t.Fatal("BUG-07: accepted negative replicas")
+	}
+	if _, err := access.Check(ctx, "agent", target, v.Action{
+		Type: "traffic", Name: "r", Host: "orders.test",
+		Traffic: &v.Traffic{Gateway: "gw", StableService: "s", CandidateService: "c", Percent: &neg},
+	}); err == nil {
+		t.Fatal("BUG-07: accepted negative traffic percent")
+	}
+}
+
+func BenchmarkPolicyScale256(b *testing.B) {
+	rules := make([]v.Rule, 256)
+	for i := range rules {
+		team := fmt.Sprintf("team-%03d", i)
+		rules[i] = v.Rule{
+			Subjects: []string{team}, Namespaces: []string{"shop"}, Apps: []string{"*"},
+			Actions:   []string{"deploy", "ready", "service", "endpoints", "traffic", "routeReady", "decision", "drain"},
+			Resources: map[string][]string{"Deployment": {"*"}, "Service": {"*"}, "HTTPRoute": {"*"}, "Gateway": {"*"}},
+			Images:    []string{"*"}, Hosts: []string{"*"}, MaxReplicas: 10,
+		}
+	}
+	rows := []store.Record{acl("scale", rules...)}
+	target := v.Target{Namespace: "shop", App: "orders"}
+	reps := 2
+	plan := v.Plan{Steps: make([]v.Step, 24)}
+	for i := range plan.Steps {
+		plan.Steps[i] = v.Step{ID: fmt.Sprintf("s%d", i), Action: v.Action{Type: "deploy", Name: "orders-blue", Image: "orders:v2", Replicas: &reps}}
+	}
+	snap := compile(rows...)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := CheckPlan(context.Background(), snap, "team-255", target, plan); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

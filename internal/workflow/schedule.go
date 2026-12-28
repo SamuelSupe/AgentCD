@@ -8,135 +8,108 @@ import (
 	v "agentcd/api/v1alpha1"
 )
 
-const (
-	// MaxParallel bounds in-flight managed attempts and the size of one scheduling pass.
-	MaxParallel = 8
-	// Manual operations and managed retries share the same recorded history.
-	MaxAttemptHistory = v.MaxAttempts + 32
-)
+const MaxParallel, MaxAttemptHistory = 8, v.MaxAttempts + 32
 
 func Latest(r *v.Run, step string) *v.Attempt {
 	for i := len(r.Steps) - 1; i >= 0; i-- {
-		a := &r.Steps[i]
-		if !a.Manual && a.UndoOf == "" && a.StepID == step {
+		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.StepID == step {
 			return a
 		}
 	}
 	return nil
 }
 func Done(a *v.Attempt) bool { return a != nil && a.State == v.Succeeded }
-func dependenciesDone(r *v.Run, i int) bool {
-	for _, id := range Needs(r.Plan, i) {
-		j := Index(r.Plan, id)
-		if j < 0 || !Done(Latest(r, id)) {
-			return false
-		}
-	}
-	return true
-}
-func operationID(r *v.Run, s string, it, attempt int) string {
-	return "op-" + v.Hash(fmt.Sprintf("%s/%s/%d/%d", r.ID, s, it, attempt))[:36]
-}
-func Start(r *v.Run, step v.Step, it, number, rev int, actor string, now time.Time) v.Attempt {
-	a := v.Attempt{
-		Operation: v.Operation{ID: operationID(r, step.ID, it, number), Type: step.Action.Type, TemplateDigest: step.TemplateDigest, State: v.Started, StartedAt: now},
-		StepID:    step.ID, Iteration: it, Number: number, Revision: rev, Epoch: r.Control.Epoch, Actor: actor, OnFailure: step.OnFailure,
-	}
-	timeout := step.Timeout
-	if timeout == 0 {
+func stepDeadline(step v.Step, now time.Time) *time.Time {
+	t := step.Timeout
+	if t == 0 {
 		switch step.Action.Type {
 		case "decision", "wait":
 		case "drain":
-			timeout = step.Action.Seconds + 30
+			t = step.Action.Seconds + 30
 		case "job", "ready", "routeReady", "endpoints":
-			timeout = 300
+			t = 300
 		default:
-			timeout = 30
+			t = 30
 		}
 	}
-	if timeout > 0 {
-		deadline := now.Add(time.Duration(timeout) * time.Second)
-		a.Deadline = &deadline
+	if t <= 0 {
+		return nil
 	}
-	if a.Type == "decision" || a.Type == "wait" {
-		a.State = v.Waiting
-	}
-	return a
+	d := now.Add(time.Duration(t) * time.Second)
+	return &d
 }
-
-func Finish(a *v.Attempt, step v.Step, now time.Time) {
-	a.EndedAt = &now
-	a.RetryAt = nil
-	if a.State == v.Failed && len(step.RetryOn) > 0 {
-		// A script can have side effects before it exits. Only allow another
-		// attempt when the caller expressly opted into this terminal outcome.
-		stoppedJob := a.Job != nil && a.Job.Stopped && !a.Job.RequireEvidence && (a.Code == "JOB_FAILED" || a.Code == "TIMEOUT")
-		a.Retryable = slices.Contains(step.RetryOn, a.Code) && (a.Retryable || stoppedJob)
+func Start(r *v.Run, step v.Step, it, number, rev int, actor string, now time.Time) v.Attempt {
+	return v.Attempt{
+		Operation: v.Operation{
+			ID: "op-" + v.Hash(fmt.Sprintf("%s/%s/%d/%d", r.ID, step.ID, it, number))[:36], Type: step.Action.Type,
+			TemplateDigest: step.TemplateDigest, State: pick(step.Action.Type == "decision" || step.Action.Type == "wait", v.Waiting, v.Started),
+			StartedAt: now, Deadline: stepDeadline(step, now),
+		},
+		StepID: step.ID, Iteration: it, Number: number, Revision: rev, Epoch: r.Control.Epoch, Actor: actor, OnFailure: step.OnFailure,
 	}
-	if a.State == v.Failed && a.Retryable && a.Number <= step.Retries {
-		delay := time.Duration(max(1, step.Backoff)) * time.Second << (a.Number - 1)
-		retryAt := now.Add(delay)
+}
+func Finish(a *v.Attempt, step v.Step, now time.Time) {
+	a.EndedAt, a.RetryAt = &now, nil
+	if a.State != v.Failed {
+		return
+	}
+	if len(step.RetryOn) > 0 {
+		a.Retryable = slices.Contains(step.RetryOn, a.Code) && (a.Retryable || a.Job != nil && a.Job.Stopped && !a.Job.RequireEvidence && (a.Code == "JOB_FAILED" || a.Code == "TIMEOUT"))
+	}
+	if a.Retryable && a.Number <= step.Retries {
+		retryAt := now.Add(time.Duration(max(1, step.Backoff)) * time.Second << (a.Number - 1))
 		a.RetryAt = &retryAt
 	}
 }
-
 func End(r *v.Run, state string, now time.Time) {
-	r.State = state
-	r.EndedAt = &now
+	r.State, r.EndedAt = state, &now
 	for i := range r.Steps {
-		a := &r.Steps[i]
-		if a.State == v.Waiting || a.State == v.Ready {
-			a.State = v.Cancelled
-			a.EndedAt = &now
+		if a := &r.Steps[i]; a.State == v.Waiting || a.State == v.Ready {
+			a.State, a.EndedAt = v.Cancelled, &now
 		}
 	}
 }
-
-func conflict(r *v.Run, act v.Action, lookup func(*v.Attempt) v.Step) bool {
-	if act.Type == "wait" || act.Type == "decision" {
-		return false
-	}
-	for i := range r.Steps {
-		a := &r.Steps[i]
-		if a.State != v.Started && a.State != v.Unknown {
-			continue
-		}
-		if a.Manual || a.UndoOf != "" {
-			return true
-		}
-		other := lookup(a).Action
-		if act.Exclusive() || other.Exclusive() {
-			return true
-		}
-		if act.Resource() == other.Resource() && (!act.ReadOnly() || !other.ReadOnly()) {
-			return true
-		}
-	}
-	return false
-}
-
-// Advance makes at most one dispatch decision. The caller must persist the
-// changed run before executing an attempt. The lookup uses the pinned revision.
 func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 	if r.Finished() || r.Control.Mode != v.Managed || r.Restore != nil {
 		return false
 	}
-	changed := false
-	active, complete := 0, 0
-	waiting, timed := false, false
+	n := len(r.Plan.Steps)
+	var latest [v.MaxSteps]*v.Attempt
+	var activeOps []*v.Attempt
+	stepAt := func(id string, hint int) int {
+		if hint >= 0 && hint < n && r.Plan.Steps[hint].ID == id {
+			return hint
+		}
+		return Index(r.Plan, id)
+	}
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		a := &r.Steps[i]
+		if a.State == v.Started || a.State == v.Unknown {
+			activeOps = append(activeOps, a)
+		}
+		if !a.Manual && a.UndoOf == "" {
+			if j := stepAt(a.StepID, i); j >= 0 && latest[j] == nil {
+				latest[j] = a
+			}
+		}
+	}
+	changed, active, complete, waiting, timed := false, 0, 0, false, false
 	var stop *v.Attempt
-	for _, s := range r.Plan.Steps {
-		a := Latest(r, s.ID)
+	for _, a := range latest[:n] {
 		if a == nil {
 			continue
 		}
-		if a.State == v.Waiting && finishWaiting(a, lookup(a), now) {
-			changed = true
+		if a.State == v.Waiting {
+			pinned := lookup(a)
+			if due := a.StartedAt.Add(time.Duration(pinned.Action.Seconds) * time.Second); a.Type == "wait" && !now.Before(due) && (a.Deadline == nil || !due.After(*a.Deadline)) {
+				a.State, changed = v.Succeeded, true
+				Finish(a, pinned, now)
+			} else if a.Deadline != nil && !now.Before(*a.Deadline) {
+				a.State, a.Code, a.Retryable, changed = v.Failed, "TIMEOUT", true, true
+				Finish(a, pinned, now)
+			}
 		}
-		// A timer or pending retry can still advance without a decision.
-		if (a.State == v.Waiting && a.Type != "decision") || a.RetryAt != nil {
-			timed = true
-		}
+		timed = timed || a.State == v.Waiting && a.Type != "decision" || a.RetryAt != nil
 		switch {
 		case Done(a):
 			complete++
@@ -145,14 +118,10 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 		case a.State == v.Waiting && a.Type == "decision":
 			waiting = true
 		case a.State == v.Unknown:
-			r.Control.Mode = v.Suspended
-			r.Control.Reason = "operation result unknown: " + a.ID
-			r.State = v.Paused
+			r.Control.Mode, r.Control.Reason, r.State = v.Suspended, "operation result unknown: "+a.ID, v.Paused
 			return true
-		case (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil:
-			if stop == nil {
-				stop = a
-			}
+		case (a.State == v.Failed || a.State == v.Cancelled) && a.RetryAt == nil && stop == nil:
+			stop = a
 		}
 	}
 	if stop != nil {
@@ -161,9 +130,7 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 		}
 		switch stop.OnFailure {
 		case "pause":
-			r.State = v.Paused
-			r.Control.Mode = v.Suspended
-			r.Control.Reason = "step failed: " + stop.StepID
+			r.State, r.Control.Mode, r.Control.Reason = v.Paused, v.Suspended, "step failed: "+stop.StepID
 		case "rollback":
 			Drain(r, "rollback", r.Control.Holder, "step failed: "+stop.StepID)
 		default:
@@ -171,97 +138,66 @@ func Advance(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
 		}
 		return true
 	}
-	if complete == len(r.Plan.Steps) {
+	if complete == n {
 		End(r, v.Completed, now)
 		return true
 	}
-	if active < MaxParallel && startNext(r, now, lookup) {
-		return true
+	if active < MaxParallel {
+		var activeActs []v.Action
+		nonManaged := false
+		for _, a := range activeOps {
+			if nonManaged = a.Manual || a.UndoOf != ""; nonManaged {
+				break
+			}
+			activeActs = append(activeActs, lookup(a).Action)
+		}
+		for i, s := range r.Plan.Steps {
+			if s.Needs == nil && i > 0 && !Done(latest[i-1]) || s.Needs != nil && slices.ContainsFunc(s.Needs, func(id string) bool { j := stepAt(id, -1); return j < 0 || !Done(latest[j]) }) {
+				continue
+			}
+			cur, rev, it, num, actor := latest[i], r.Revision, 1, 1, r.Control.Holder
+			if cur != nil {
+				if Done(cur) || cur.State != v.Ready && (cur.RetryAt == nil || now.Before(*cur.RetryAt)) {
+					continue
+				}
+				if cur.State != v.Ready {
+					rev, it, num = cur.Revision, cur.Iteration, cur.Number+1
+				}
+				s = lookup(cur)
+			}
+			if act := s.Action; act.Type != "wait" && act.Type != "decision" && (nonManaged || slices.ContainsFunc(activeActs, func(o v.Action) bool {
+				return act.Exclusive() || o.Exclusive() || act.Resource() == o.Resource() && (!act.ReadOnly() || !o.ReadOnly())
+			})) {
+				continue
+			}
+			if cur != nil && cur.State == v.Ready {
+				cur.Actor, cur.Epoch, cur.State, cur.StartedAt, cur.Deadline, r.State = actor, r.Control.Epoch, v.Started, now, stepDeadline(s, now), v.Running
+				return true
+			}
+			if len(r.Steps) >= MaxAttemptHistory {
+				r.Control.Mode, r.Control.Reason, r.State = v.Suspended, "attempt history limit", v.Paused
+				return true
+			}
+			a := Start(r, s, it, num, rev, actor, now)
+			if a.Type == "rollback" && a.State == v.Started {
+				a.State, a.EndedAt = v.Succeeded, &now
+				Drain(r, "rollback", actor, "workflow requested rollback")
+			}
+			r.Steps, r.State = append(r.Steps, a), v.Running
+			return true
+		}
 	}
-	state := v.Running
-	if waiting && active == 0 && !timed {
-		state = v.WaitingDecision
-	}
-	if r.State != state {
-		r.State = state
-		changed = true
+	if state := pick(waiting && active == 0 && !timed, v.WaitingDecision, v.Running); r.State != state {
+		r.State, changed = state, true
 	}
 	return changed
 }
-
-func finishWaiting(a *v.Attempt, pinned v.Step, now time.Time) bool {
-	due := a.StartedAt.Add(time.Duration(pinned.Action.Seconds) * time.Second)
-	switch {
-	case a.Type == "wait" && !now.Before(due) && (a.Deadline == nil || !due.After(*a.Deadline)):
-		a.State = v.Succeeded
-	case a.Deadline != nil && !now.Before(*a.Deadline):
-		a.State, a.Code, a.Retryable = v.Failed, "TIMEOUT", true
-	default:
-		return false
-	}
-	Finish(a, pinned, now)
-	return true
-}
-
-// Both a frozen attempt and a scheduled retry use their pinned step. A
-// frozen attempt resumes in place, while a retry gets a new operation ID.
-func startNext(r *v.Run, now time.Time, lookup func(*v.Attempt) v.Step) bool {
-	for i, s := range r.Plan.Steps {
-		if !dependenciesDone(r, i) {
-			continue
-		}
-		latest := Latest(r, s.ID)
-		rev, it, number, actor := r.Revision, 1, 1, r.Control.Holder
-		if latest != nil {
-			if Done(latest) {
-				continue
-			}
-			if latest.State != v.Ready {
-				if latest.RetryAt == nil || now.Before(*latest.RetryAt) {
-					continue
-				}
-				rev, it, number = latest.Revision, latest.Iteration, latest.Number+1
-			}
-			s = lookup(latest)
-		}
-		if conflict(r, s.Action, lookup) {
-			continue
-		}
-		if latest != nil && latest.State == v.Ready {
-			latest.Actor, latest.Epoch, latest.State = actor, r.Control.Epoch, v.Started
-			r.State = v.Running
-			return true
-		}
-		if len(r.Steps) >= MaxAttemptHistory {
-			r.Control.Mode = v.Suspended
-			r.Control.Reason = "attempt history limit"
-			r.State = v.Paused
-			return true
-		}
-		a := Start(r, s, it, number, rev, actor, now)
-		if a.Type == "rollback" && a.State == v.Started {
-			a.State = v.Succeeded
-			a.EndedAt = &now
-			Drain(r, "rollback", actor, "workflow requested rollback")
-		}
-		r.Steps = append(r.Steps, a)
-		r.State = v.Running
-		return true
-	}
-	return false
-}
-
 func Drain(r *v.Run, to, actor, reason string) {
-	r.Control.Mode = v.Draining
+	r.Control.Mode, r.Control.LeaseUntil, r.Control.Reason = v.Draining, nil, reason
 	r.Control.Handoff = &v.Handoff{To: to, Subject: actor, Revision: r.Revision, Reason: reason}
-	r.Control.LeaseUntil = nil
-	r.Control.Reason = reason
 }
-
-// RouteReadiness returns only successful checks on the route's dependency
-// paths. A later explicit workload write supersedes an earlier observation.
-func RouteReadiness(r *v.Run, stepID string) []v.Attempt {
-	parents := map[string]bool{stepID: true}
+func RouteReadiness(r *v.Run, stepID string) (checks []v.Attempt) {
+	parents, seen := map[string]bool{stepID: true}, map[string]bool{}
 	for i := Index(r.Plan, stepID); i >= 0; i-- {
 		if parents[r.Plan.Steps[i].ID] {
 			for _, dep := range Needs(r.Plan, i) {
@@ -269,22 +205,110 @@ func RouteReadiness(r *v.Run, stepID string) []v.Attempt {
 			}
 		}
 	}
-	var checks []v.Attempt
-	seen := map[string]bool{}
 	for i := len(r.Steps) - 1; i >= 0; i-- {
-		a := &r.Steps[i]
-		op := &a.Operation
-		if op.State == v.Succeeded && op.Change != nil && op.Change.Resource.Kind == "Deployment" {
-			seen[op.Change.Resource.Name] = true
-		}
-		if a.Type != "ready" || a.State != v.Succeeded || !parents[a.StepID] || Latest(r, a.StepID) != a {
-			continue
-		}
-		name, _ := a.Result["name"].(string)
-		if !seen[name] {
-			checks = append(checks, *a)
-			seen[name] = true
+		if a := &r.Steps[i]; a.State == v.Succeeded {
+			if a.Change != nil && a.Change.Resource.Kind == "Deployment" {
+				seen[a.Change.Resource.Name] = true
+			}
+			if a.Type == "ready" && parents[a.StepID] && Latest(r, a.StepID) == a {
+				if name, _ := a.Result["name"].(string); !seen[name] {
+					checks, seen[name] = append(checks, *a), true
+				}
+			}
 		}
 	}
 	return checks
+}
+func HasRestorableWrite(r *v.Run) bool {
+	if r == nil {
+		return false
+	}
+	for i := range r.Steps {
+		if a := &r.Steps[i]; a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil && slices.Contains([]string{"ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress"}, a.Change.Resource.Kind) {
+			return true
+		}
+	}
+	return false
+}
+func RestoreOrder(r *v.Run) (result []string) {
+	var ops []*v.Operation
+	created, candidate, routed := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if a := &r.Steps[i]; a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil {
+			ops = append(ops, &a.Operation)
+			if a.Change.Resource.Kind == "Deployment" {
+				created[a.Change.UID] = created[a.Change.UID] || a.Change.Created
+				candidate[a.Change.UID] = candidate[a.Change.UID] || r.Plan.Protect != nil && a.Type == "deploy"
+			}
+		}
+	}
+	restoreWorkloads := func(after bool) {
+		checked, ready := map[string]bool{}, []string(nil)
+		for _, op := range ops {
+			if c := op.Change; c.Resource.Kind == "Deployment" && !c.Created && candidate[c.UID] == after {
+				result = append(result, op.ID)
+				if !created[c.UID] && !checked[c.UID] {
+					checked[c.UID], ready = true, append(ready, "ready:"+op.ID)
+				}
+			}
+		}
+		result = append(result, ready...)
+	}
+	var promoted string
+	if r.Release != nil && r.Release.Strategy == "canary" {
+		if a := Latest(r, "promote"); Done(a) && a.Change != nil && !a.Change.Created {
+			promoted, result = a.ID, append(result, a.ID, "endpoints:"+a.ID)
+		}
+	}
+	for _, kind := range []string{"ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress"} {
+		if kind == "Deployment" {
+			restoreWorkloads(false)
+			continue
+		}
+		for _, op := range ops {
+			if c := op.Change; op.ID != promoted && c.Resource.Kind == kind && (!c.Created || kind == "ConfigMap") && (kind != "HTTPRoute" || !routed[c.UID]) {
+				routed[c.UID], result = routed[c.UID] || kind == "HTTPRoute", append(result, op.ID)
+				if c.Drain != nil {
+					result = append(result, "drain:"+op.ID)
+				}
+			}
+		}
+	}
+	restoreWorkloads(true)
+	for _, kind := range []string{"HTTPRoute", "Ingress", "Service", "Deployment"} {
+		for _, op := range ops {
+			if op.Change.Created && op.Change.Resource.Kind == kind {
+				result = append(result, op.ID)
+			}
+		}
+	}
+	return result
+}
+func RouteUndo(r *v.Run, op *v.Operation) (*v.Change, error) {
+	if op == nil || op.Change == nil {
+		return nil, Invalid("missing route change")
+	}
+	undo := *op.Change
+	if undo.Resource.Kind != "HTTPRoute" || undo.Created {
+		return &undo, nil
+	}
+	var first, last *v.Change
+	for i := range r.Steps {
+		if a, c := &r.Steps[i], r.Steps[i].Change; a.UndoOf == "" && c != nil && a.State == v.Succeeded && c.Resource == undo.Resource && c.UID == undo.UID {
+			if last != nil && v.Digest(last.After) != v.Digest(c.Before) {
+				return nil, v.Err(409, "RESOURCE_DRIFT", "non-contiguous HTTPRoute history")
+			}
+			if !c.Created && first == nil {
+				first = c
+			}
+			if last = c; a.ID == op.ID {
+				break
+			}
+		}
+	}
+	if first == nil {
+		return nil, Invalid("unknown route preimage")
+	}
+	undo.Before = first.Before
+	return &undo, nil
 }
