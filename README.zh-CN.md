@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">下载 v1.1.2</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">下载 v1.1.3</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.1.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -81,11 +81,13 @@ agentctl openapi
 | `make verify` | 检查格式、模块、vet，执行单元测试和竞态检测 |
 | `make e2e` | 在两个隔离的 Kind 集群验证发布与恢复 |
 | `make e2e-hooks` | 在 Kind 集群验证预览入口、钩子证据丢失及回退 |
-| `make e2e-rebaseline` | 在 Kind 集群验证紧急更新后重新确认基线的流程 |
+| `make e2e-rebaseline` | 在 Kind 集群验证紧急更新后的基线确认，覆盖主容器独用和双容器共享版本两种情况 |
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.1.2** 新增已接管应用的基线重新确认和审计功能（[#4](https://github.com/SamuelSupe/AgentCD/issues/4)）。先应用新版 CRD，升级控制器和 `agentctl`，再向指定操作人授予 `rebaseline` 权限。详见[验收记录](docs/zh/verification.md)和[升级说明](docs/zh/operations.md)。
+**1.1.3** 在 1.1.2 引入的[基线确认与审计](docs/zh/onboarding.md#重新确认已接管应用的基线)（[#4](https://github.com/SamuelSupe/AgentCD/issues/4)）基础上，支持[与初始化容器共享制品版本](docs/zh/onboarding.md#与初始化容器共享制品版本)（[#5](https://github.com/SamuelSupe/AgentCD/issues/5)）。在 `spec.rebaseline.initContainer` 中指定下载制品的初始化容器，AgentCD 会在每个就绪后端核对两个容器的版本是否一致。
+
+配置该字段前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。已有接管记录和 `rebaseline` 授权继续有效。详见[验收记录](docs/zh/verification.md)。
 
 每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。另见[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。
 

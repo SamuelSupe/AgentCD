@@ -11,14 +11,20 @@ import (
 
 type rebaselineFixture struct {
 	*issue1KubeMock
-	db  *secPropStore
-	app v.Application
-	old v.VersionRef
+	db       *secPropStore
+	app      v.Application
+	old      v.VersionRef
+	initName string
 }
 
 func newRebaselineFixture(t *testing.T, image, oldPin, newPin string) *rebaselineFixture {
 	t.Helper()
-	f := &rebaselineFixture{issue1KubeMock: newIssue1KubeMock(t), db: newSecPropStore()}
+	return newLoaderFixture(t, image, oldPin, newPin, "")
+}
+
+func newLoaderFixture(t *testing.T, image, oldPin, newPin, initName string) *rebaselineFixture {
+	t.Helper()
+	f := &rebaselineFixture{issue1KubeMock: newIssue1KubeMock(t), db: newSecPropStore(), initName: initName}
 	f.app = v.Application{
 		Target: v.Target{Namespace: "shop", App: "orders"}, Strategy: "blueGreen", Container: "gateway", Port: 8080, MinReady: 2,
 		Slots:    []v.Slot{{Deployment: "blue", Track: "blue"}, {Deployment: "green", Track: "green"}},
@@ -40,6 +46,10 @@ func newRebaselineFixture(t *testing.T, image, oldPin, newPin string) *rebaselin
 		}
 		f.db.seedBinding(f.app.Target, b.Resource, state)
 	}
+	// Existing adoptions can opt in after the original fingerprint was recorded.
+	if initName != "" {
+		f.app.Rebaseline = &v.RebaselinePolicy{InitContainer: initName, VersionEnv: "ARTIFACT", Pins: map[string]string{"v1": oldPin, "v2": newPin}}
+	}
 	f.rollout("2", image, newPin)
 	return f
 }
@@ -50,9 +60,13 @@ func (f *rebaselineFixture) rollout(rev, image, pin string) {
 	labels := M{"app": "orders", "primary": "yes", "secondary": "yes"}
 	ct := M{"name": "gateway", "image": image, "ports": []any{M{"containerPort": int64(8080), "protocol": "TCP"}},
 		"env": []any{M{"name": "ARTIFACT", "value": pin}, M{"name": "OTHER", "value": "never-export-this"}}}
+	template := M{"containers": []any{ct}}
+	if f.initName != "" {
+		template["initContainers"] = []any{M{"name": f.initName, "image": "shop:fetch", "env": []any{M{"name": "ARTIFACT", "value": pin}}}}
+	}
 	f.put("deployments", "blue", M{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": M{"name": "blue", "namespace": "shop", "uid": "dep", "generation": int64(2), "resourceVersion": rev},
-		"spec":   M{"replicas": int64(2), "selector": M{"matchLabels": labels}, "template": M{"metadata": M{"labels": labels}, "spec": M{"containers": []any{ct}}}},
+		"spec":   M{"replicas": int64(2), "selector": M{"matchLabels": labels}, "template": M{"metadata": M{"labels": labels}, "spec": template}},
 		"status": M{"observedGeneration": int64(2), "replicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2)},
 	})
 	f.put("replicasets", "rs", makeRS("shop", "rs", "rs-"+rev, "blue", "dep"))
@@ -61,6 +75,10 @@ func (f *rebaselineFixture) rollout(rev, image, pin string) {
 		id, ip := "pod-"+rev+"-"+n, "10.0."+rev+"."+n
 		pod := makePod("shop", n, id, "rs", "rs-"+rev, "node-"+n, labels, true)
 		pod["spec"].(M)["containers"] = []any{ct}
+		if f.initName != "" {
+			pod["spec"].(M)["initContainers"] = template["initContainers"]
+			pod["status"].(M)["initContainerStatuses"] = []any{M{"name": f.initName, "image": "shop:fetch", "imageID": "sha256:fetch", "state": M{"terminated": M{"exitCode": int64(0), "reason": "Completed"}}}}
+		}
 		pod["status"].(M)["podIP"] = ip
 		pod["status"].(M)["containerStatuses"] = []any{M{"name": "gateway", "ready": true, "state": M{"running": M{}}, "imageID": "sha256:first"}}
 		f.put("pods", n, pod)
@@ -232,6 +250,16 @@ func TestRebaselineConfiguredPinsAndImageChanges(t *testing.T) {
 func TestRebaselinePatrolVerifiesAcceptedPinOnEveryService(t *testing.T) {
 	f := newRebaselineFixture(t, "shop:v1", "build-41", "build-42")
 	f.app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "ARTIFACT", Pins: map[string]string{"v1": "build-41", "v2": "build-42"}}
+	checkSecondaryPinDrift(t, f, "containers", "gateway")
+}
+
+func TestRebaselinePatrolVerifiesInitPinOnEveryService(t *testing.T) {
+	f := newLoaderFixture(t, "shop:v1", "build-41", "build-42", "fetch")
+	checkSecondaryPinDrift(t, f, "initContainers", "fetch")
+}
+
+func checkSecondaryPinDrift(t *testing.T, f *rebaselineFixture, group, name string) {
+	t.Helper()
 	accepted := f.inspect(t, "").Proposed
 	k := &Kubernetes{Client: f.client, DB: f.db}
 	ctx := t.Context()
@@ -250,7 +278,7 @@ func TestRebaselinePatrolVerifiesAcceptedPinOnEveryService(t *testing.T) {
 	replacement := f.get("pods", "1")
 	meta := replacement["metadata"].(M)
 	meta["labels"], meta["name"], meta["uid"] = M{"secondary": "yes"}, "replaced", "admitted"
-	podContainer(&obj{Object: replacement}, "gateway", "spec", "containers")["env"] = []any{M{"name": "ARTIFACT", "value": "private-unexpected-value"}}
+	podContainer(&obj{Object: replacement}, name, "spec", group)["env"] = []any{M{"name": "ARTIFACT", "value": "private-unexpected-value"}}
 	f.put("pods", "replaced", replacement)
 	ep := f.get("endpointslices", "secondary")
 	ep["endpoints"].([]any)[1].(M)["targetRef"] = M{"kind": "Pod", "name": "replaced", "uid": "admitted"}
@@ -305,10 +333,15 @@ func TestRebaselineRetainsPreviouslyVerifiedPinIdentity(t *testing.T) {
 
 func TestRollbackDoesNotRouteToDriftedRebaseline(t *testing.T) {
 	ctx := t.Context()
-	for _, name := range []string{"primary", "secondary", "HTTPRoute"} {
-		t.Run(name, func(t *testing.T) {
-			f := newRebaselineFixture(t, "shop:v1", "v1", "v2")
+	for _, tc := range []struct{ name, initName string }{
+		{"primary", ""}, {"secondary", ""}, {"HTTPRoute", ""},
+		{"primary", "fetch"}, {"secondary", "fetch"}, {"HTTPRoute", "fetch"},
+	} {
+		name := tc.name
+		t.Run(strings.TrimSuffix(name+"/"+tc.initName, "/"), func(t *testing.T) {
+			f := newLoaderFixture(t, "shop:v1", "v1", "v2", tc.initName)
 			stable := f.inspect(t, "").Proposed
+			f.app.Rebaseline = nil
 			k := &Kubernetes{Client: f.client, DB: f.db}
 			undo := &v.Change{}
 			protect := &v.Availability{Services: f.app.ServiceNames(), MinReady: 2}
@@ -355,7 +388,11 @@ func TestRollbackDoesNotRouteToDriftedRebaseline(t *testing.T) {
 				t.Fatal(err)
 			}
 			pod := f.get("pods", "1")
-			pin = podContainer(&obj{Object: pod}, "gateway", "spec", "containers")["env"].([]any)[0].(M)
+			group, target := "containers", "gateway"
+			if tc.initName != "" {
+				group, target = "initContainers", tc.initName
+			}
+			pin = podContainer(&obj{Object: pod}, target, "spec", group)["env"].([]any)[0].(M)
 			pin["value"] = "v1"
 			f.put("pods", "1", pod)
 			k.Execute(ctx, late, false)

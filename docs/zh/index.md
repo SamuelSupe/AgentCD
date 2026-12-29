@@ -14,6 +14,7 @@
 | --- | --- |
 | 登记 CI 制品、轮询 OCI 标签或接管单/多端口及 `LoadBalancer` 基线 | [制品与接管](onboarding.md) |
 | 将已核实的紧急更新登记为稳定版，无需重启 Pod | [重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线) |
+| 核对下载制品的初始化容器和主容器使用的版本 | [与初始化容器共享制品版本](onboarding.md#与初始化容器共享制品版本) |
 | 发现环境、配置生命周期钩子、连续发布、转正与历史回退 | [应用生命周期](applications.md) |
 | 判断灰度与蓝绿门禁，记录外部证据 | [渐进式发布](progressive-delivery.md) |
 | 接管、运行模板、核对副作用与交还 | [独立操作与控制权](workflows.md) |
@@ -27,4 +28,4 @@
 - [架构说明](architecture.md)阐述 Go 控制面、11 类 CRD、持久化状态、派发、权限复核和执行器边界。
 - [版本验收](verification.md)列出可复现的测试、安全与不变量属性测试及其适用范围。
 
-[1.1.2 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。
+[1.1.3 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。

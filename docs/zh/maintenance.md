@@ -187,6 +187,16 @@ agentctl app repair shop/catalog --mode preview
 agentctl app inspect shop/catalog --view live
 ```
 
+### 恢复已接管应用的模板
+
+新增 `volume` 或 `volumeMount` 会改变接管指纹，即使是已审查的只读遥测挂载也一样。仅靠已记录的 UID 和摘要无法还原旧模板。`rebaseline` 权限只覆盖制品变更。
+
+1. 暂停其他写入方。从原部署系统取出上次确认的清单，与现场 Deployment 对照，核实卷来源、挂载路径和受影响容器。对工作负载变更单独申请授权。
+2. 若允许撤销挂载，用原部署系统原地恢复上次确认的模板。若需保留经核实的新制品，只在该模板上保留受支持的版本变更。保留 Deployment、Service 的 UID 和选择器。修改 Pod 模板会触发滚动更新。
+3. 等所有后端就绪后，将 `agentctl app inspect shop/shipping --view live` 中的目标换成实际应用，检查现场。若仅剩制品差异，再次逐个核实后端，重新[预览并按策略审批](onboarding.md#重新确认已接管应用的基线)。
+
+若必须保留挂载，AgentCD 目前无法在保留已有发布历史的同时原地接受该模板。请保留漂移记录并交由工作负载负责人处理。不要直接编辑管理记录或重复接管来消除漂移。
+
 ## 验收
 
 在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.1.1 验收报告](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/zh/verification.md)。

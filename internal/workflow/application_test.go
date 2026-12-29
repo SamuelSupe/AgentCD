@@ -9,10 +9,17 @@ import (
 
 func TestRebaselinePinsMustIdentifyOneLiteralArtifact(t *testing.T) {
 	app := hookTestBGApp(nil)
-	app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "ARTIFACT_ID", Pins: map[string]string{"v1": "build-1", "v2": "build-2"}}
+	app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "ARTIFACT_ID", InitContainer: "fetch", Pins: map[string]string{"v1": "build-1", "v2": "build-2"}}
 	if err := Application(app); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{app.Container, "not.a.container", "-fetch", "Fetch"} {
+		app.Rebaseline.InitContainer = name
+		if Application(app) == nil {
+			t.Errorf("accepted invalid loader name %q", name)
+		}
+	}
+	app.Rebaseline.InitContainer = ""
 	for _, value := range []string{"build-1", "$(CURRENT_VERSION)", "build$$2", ""} {
 		app.Rebaseline.Pins["v2"] = value
 		if Application(app) == nil {

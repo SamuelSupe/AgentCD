@@ -117,7 +117,7 @@ agentctl release history shop/shipping
 
 若已经从同一次预览核实了版本与摘要，也可用 `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"` 提交。文件和命令行参数中的目标必须一致。
 
-6. 确认 `stableVerified=true`，再为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 `LoadBalancer` Service 仅原地更新 `spec.selector`，完整保留 `type`、`clusterIP`、`nodePort`、`loadBalancerClass`、`externalTrafficPolicy`、`allocateLoadBalancerNodePorts` 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。
+6. 确认 `stableVerified=true`。若[与初始化容器共享制品版本](#与初始化容器共享制品版本)，请在外部同步更新两处版本，核验后再确认基线。普通发布须为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 `LoadBalancer` Service 仅原地更新 `spec.selector`，完整保留 `type`、`clusterIP`、`nodePort`、`loadBalancerClass`、`externalTrafficPolicy`、`allocateLoadBalancerNodePorts` 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。
 
 ### 多端口与 LoadBalancer 蓝绿接管
 
@@ -140,26 +140,46 @@ agentctl release history shop/shipping
 
 ## 重新确认已接管应用的基线
 
-当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 `app_rebaseline` 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 `notify` 巡检策略。首次接管仍用 `app_adopt`。如果打算把现场恢复到原基线，请参阅[漂移与修复](maintenance.md)。
+当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 `app_rebaseline` 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 `notify` 巡检策略。首次接管仍用 `app_adopt`。若模板还包含制品以外的变更，请参阅[恢复已接管应用的模板](maintenance.md#恢复已接管应用的模板)。
 
-[升级到 AgentCD 1.1.2](operations.md#主备切换和维护) 时，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 `ReleasePolicy` 中单独授予执行者 `rebaseline`。还需要 `read`、`deploy`、`service`、`endpoints` 和相应的镜像、副本、配置与路由权限。仅有 `adopt` 或 `repair` 无法确认新基线。按需另授 `propose` 和独立评审权限。
+[升级时](operations.md#主备切换和维护)，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 `ReleasePolicy` 中单独授予执行者 `rebaseline`。还需要 `read`、`deploy`、`service`、`endpoints` 和相应的镜像、副本、配置与路由权限。仅有 `adopt` 或 `repair` 无法确认新基线。按需另授 `propose` 和独立评审权限。
 
 ### 核对现场和制品
 
 1. 暂停其他写入方。当前稳定版本必须来自接管或上一次重新确认，应用须为 `active`，没有正在执行的发布、未决操作或恢复锁。新版本须已登记。只有原槽位可以运行，Deployment、Service 等对象须保留原 UID、绑定和选择器。每个正式 Service 都要指向相同的一组就绪 Pod。
 2. 独立验证每个实际后端的制品。例如，若镜像仅负责下载程序，逐个核对运行中可执行文件的 SHA-256 与可信构建记录。将验收记录或摘要作为 `evidenceRefs` 提交，最多 8 条。AgentCD 核对 Kubernetes 现场并保存引用，不会下载证据或读取容器内的程序。不要填写密钥。
-3. 控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。
+3. 控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。默认只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。
 
-默认按旧、新版本名定位唯一的字面量，例如 `BINARY_VERSION` 从 `v1` 变为 `v2`。若版本名与制品标识不同，在 `DeliveryApplication` 中声明公开的映射。指定 `pins` 时须包含这两个版本，值必须唯一，不接受 `valueFrom` 或含 `$` 的值。已确认的变量名和值会随稳定记录保留，后续巡检也核对实际 Pod。
+默认按旧、新版本名定位唯一的字面量，例如 `BINARY_VERSION` 从 `v1` 变为 `v2`。也可用 `DeliveryApplication.spec.rebaseline.versionEnv` 明确指定变量名。若版本名与制品标识不同，在 `pins` 中声明两个版本的公开映射，值必须唯一，不接受 `valueFrom` 或含 `$` 的值。新制品要登记新版本。
+
+### 与初始化容器共享制品版本
+
+从 1.1.3 起，若初始化容器负责下载程序，主容器负责校验程序，可按名称指定初始化容器。下面的例子让 `fetch` 和主容器 `app` 共用 `ARTIFACT` 变量。只需核对主容器时省略 `initContainer`。
 
 ```yaml
 spec:
+  container: app
   rebaseline:
-    versionEnv: BINARY_VERSION
+    initContainer: fetch
+    versionEnv: ARTIFACT
     pins:
-      v1: build-100
-      v2: build-105
+      v1: build-41
+      v2: build-42
 ```
+
+在版本目录中为 `v1` 和 `v2` 登记相同的主镜像和副本数。若在首次接管前声明初始化容器，接管时需明确指定当前版本（本例为 `--release-version v1`），AgentCD 会核验并记录绑定。已接管的应用也可在第一次确认共享版本前启用此配置。
+
+确认 `v2` 时，原模板两处都必须是 `build-41`，现场两处都必须是 `build-42`。只允许这两处值变化，两个镜像均须保持不变。等外部滚动更新完成后，逐个检查就绪 Pod。
+
+- 指定的初始化容器必须已执行完毕，退出码为 0。常驻的可重启 Sidecar 不能充当这个一次性初始化容器。建议用摘要固定加载镜像。若使用标签，所选 Pod 上初始化容器的运行时镜像 ID 必须非空且一致。
+- 两个容器中分别有且仅有一个字面量 `ARTIFACT`。其他容器不能声明这个变量，即使其值保持不变。
+
+审批前应核对 `proposed.initContainer=fetch`，并确认 `differences` 中两处变化的旧值和新值分别一致。
+
+- `spec.template.spec.containers[app].env[ARTIFACT].value`
+- `spec.template.spec.initContainers[fetch].env[ARTIFACT].value`
+
+如果原模板两处制品版本不同，按同一个旧值还原后，指纹将无法匹配。请停止确认并[核对已接管的模板](maintenance.md#恢复已接管应用的模板)。仅修改主容器无法建立共享基线。
 
 ### 预览、审批与确认
 
@@ -192,8 +212,11 @@ agentctl app inspect shop/shipping --view live
 agentctl release history shop/shipping
 ```
 
-成功时 `deliveryOutcome=Rebaselined`、`driftStatus=Healthy`、`stableVerified=true`。业务结果仍为 `NotEvaluated`。在 `run.release.rebaseline` 查完整预览，在历史记录中查 `from` 和前序发布。旧版本只留作审计，不能直接回退。以后正常发布成功后，才可从那次发布回退到本次确认的基线。
+成功时 `deliveryOutcome=Rebaselined`、`driftStatus=Healthy`、`stableVerified=true`。业务结果仍为 `NotEvaluated`。在 `run.release.rebaseline` 查完整预览，在历史记录中查 `from` 和前序发布。旧版本只留作审计，不能直接回退。即使后来修改或删除声明，巡检与回退仍按已记录的版本变量和初始化容器核对实际 Pod。原槽位再次漂移时，控制器会阻止切流回该槽位。
 
-普通发布会沿用原模板的环境变量。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。已确认的历史版本不能改指其他制品，新制品要登记新版本。后续回退时，若原槽位再次漂移，控制器会先阻止切流，修正后可继续回退。
+普通发布会沿用原 Pod 模板。为避免新版本误用旧制品，控制器按以下规则检查。
+
+- **共享版本**。已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 `EXTERNAL_PIN_REQUIRED`。后续须显式保留同一绑定，在外部同步更新两处版本，逐个核验后端，再重新确认基线。
+- **仅主容器**。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。
 
 [API 契约](api.md)包含 HTTP、CLI 与 MCP 的等价调用。[平台可观测性](observability.md)列出同步、任务、熔断和回退相关指标。

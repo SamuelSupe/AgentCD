@@ -2162,6 +2162,10 @@ func (k *Kubernetes) inspectAdoption(ctx context.Context, app v.Application, ver
 	}
 	c.Ensure(ref.Version != "", v.Err(409, "ARTIFACT_MISMATCH", "register a version matching the live image and replica count"))
 	c.Ensure(ref.Replicas <= app.Risk.MaxReplicas, v.Err(409, "REPLICA_LIMIT", "live replica count exceeds the application limit"))
+	if cfg := app.Rebaseline; proof == nil && cfg != nil && cfg.InitContainer != "" {
+		ref.InitContainer, ref.VersionEnv, ref.VersionPin = cfg.InitContainer, cfg.VersionEnv, cfg.Pin(ref.Version)
+		sharedPins(mapAt(dep, "spec", "template", "spec"), app.Container, ref)
+	}
 	ref.Adopted = k.inspectOriginal(ctx, app, ref, dep, nil, proof)
 	return ref
 }

@@ -1,8 +1,8 @@
 # Agent API reference
 
-In AgentCD 1.1.2, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 26 role extensions for 41 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 40 HTTP operations. `request_local` reads a private client directory.
+In AgentCD 1.1.3, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 26 role extensions for 41 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 40 HTTP operations. `request_local` reads a private client directory.
 
-New in 1.1.2, `app_rebaseline` is available through the `onboarding` role. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
+The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 adds [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
 ## Operation lookup
 
@@ -79,6 +79,10 @@ For a managed gate, retain `actions[].arguments` and add `decision="continue"`, 
 ### Rebaseline after an emergency update
 
 Use [the rebaseline procedure](onboarding.md#rebaseline-an-adopted-application) after independently verifying the new version on every backend of an adopted application. Check `app_inspect(view=permissions).canRebaselinePlan` first. The preview checks resource permissions and live state.
+
+For a [shared pin](onboarding.md#share-a-pin-with-an-init-container), the administrator names the loader in `DeliveryApplication.spec.rebaseline.initContainer`. The request stays the same. Check `proposed.initContainer`, `proposed.versionEnv`, `proposed.versionPin` and the two matching changes in `differences`.
+
+For an adopted app with a shared pin, `app_inspect(view=permissions)` reports `canPlan=false`. If the confirmed loader binding is missing or renamed, `canRebaselinePlan` is also false. Restore the recorded binding before requesting a new preview.
 
 1. For `mode=preview`, send only `target`, `mode`, `releaseVersion` and 1–8 `evidenceRefs`. Omit the HTTP `Idempotency-Key`. Compare `previous`, `proposed`, `differences`, `backends` and `liveDigest`. Rebaselining provides no rollback to the previous version (`rollbackAvailable=false`).
 2. For `mode=apply`, keep the same target, version and ordered references. Add the `previewDigest` from an allowed preview and a nonempty `reason`. If [approval](autonomy.md#from-preview-to-execution) is required, first request it with `mode=rebaseline` and include the approved `approvalDigest` when applying. Send one HTTP `Idempotency-Key` per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.
@@ -242,6 +246,7 @@ Read `agentcd://skills/cli` and `agentcd://skills/mcp` offline through `resource
 | 404 | `APP_NOT_FOUND`, `VERSION_NOT_FOUND` | Refresh visible applications and the version catalog. |
 | 409 | `APP_STALE`, `PREVIEW_STALE`, `STALE_RELEASE` | Refresh the application, preview and stable source. |
 | 409 | `REBASELINE_CONFLICT`, `AMBIGUOUS_VERSION`, `ARTIFACT_MISMATCH` | Compare the adopted fingerprint and declared version with the live image, version pin and other template fields. Investigate any additional change. |
+| 409 | `EXTERNAL_PIN_REQUIRED` | A normal release could inherit the wrong artifact. For a shared pin, update both values externally, verify every backend and rebaseline. Changing the main image alone cannot update the loader. |
 | 409 | `BACKENDS_CONVERGING` | Wait for every Service to select the same ready Pods. Verify all backends again before previewing. |
 | 409 | `APP_INACTIVE`, `RECOVERY_REQUIRED`, `CIRCUIT_OPEN` | Resolve lifecycle or recovery work before starting another release. |
 | 409 | `MANAGED_APPLICATION`, `GATE_REQUIRED` | Use the managed release path with the required gates and evidence. |

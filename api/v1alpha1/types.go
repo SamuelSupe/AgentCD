@@ -403,6 +403,7 @@ type OriginalBackend struct {
 type VersionRef struct {
 	VersionEnv     string    `json:"versionEnv,omitempty"`
 	VersionPin     string    `json:"versionPin,omitempty"`
+	InitContainer  string    `json:"initContainer,omitempty"`
 	Adopted        *Adoption `json:"adopted,omitempty"`
 	Version        string    `json:"version"`
 	Image          string    `json:"image"`

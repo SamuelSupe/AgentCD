@@ -1,8 +1,33 @@
-# AgentCD 1.1.2 verification
+# AgentCD 1.1.3 verification
 
-This release supports [rebaselining an adopted application](onboarding.md#rebaseline-an-adopted-application). To verify [issue #4](https://github.com/SamuelSupe/AgentCD/issues/4), we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.
+## 1.1.3 shared artifact pins
+
+For [issue #5](https://github.com/SamuelSupe/AgentCD/issues/5), we tested the [shared pin](onboarding.md#share-a-pin-with-an-init-container) on single-node Kind 0.30.0 clusters running Kubernetes 1.34.0 in OrbStack on Linux ARM64.
+
+- The `fetch` init container downloaded a binary to a shared volume. The test checked the SHA-256 of the executable in each of two ready Pods. Moving both pins from `build-41` to `build-42` produced two changes. Confirmation preserved the Deployment and Service specs and UIDs, both Pod UIDs and the release chain. Sampled in-cluster requests returned v2.
+- Changing only one pin, adding a read-only mount alongside the pin changes or applying a stale preview left the original baseline intact. Removing the binding after confirmation still blocked an ordinary release with a different main image.
+- In a separate rolling upgrade, the 1.1.2 controller accepted a main-only preview and rejected a synchronized change. After upgrading the CRDs, controller and CLI to 1.1.3, an independent reviewer approved both changes. Replaying the request after a controller restart returned the original run. The recorded binding detected init-only drift after policy removal. Restoring the declaration allowed a second shared confirmation.
+
+Executor tests cover individual Pod differences, including conflicting tags, missing or duplicate entries and drift before Service or HTTPRoute rollback. The cluster runs used in-cluster traffic and did not test cloud load balancers or node failure.
+
+## Reproduce the 1.1.3 checks
+
+The rebaseline and platform suites each start a fresh cluster. To reproduce the separate upgrade, adopt an application with 1.1.2 and update both pins externally. Then [upgrade AgentCD](operations.md#failover-and-maintenance), declare the init container and [confirm the shared pin](onboarding.md#share-a-pin-with-an-init-container).
+
+Run these commands from the `v1.1.3` source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the [quickstart tools](quickstart.md) and Python `jsonschema`. Supply absolute paths to the registry and collector executables.
+
+```bash
+make verify
+go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(cd dist && sha256sum -c agentcd-1.1.3-SHA256SUMS)
+```
 
 ## 1.1.2 rebaselining and rollback
+
+Version 1.1.2 added [rebaselining an adopted application](onboarding.md#rebaseline-an-adopted-application). To verify [issue #4](https://github.com/SamuelSupe/AgentCD/issues/4), we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.
 
 Two controller replicas and two application Pods ran on a single Kind 0.30.0 node with Kubernetes 1.34.0. The same digest-pinned image downloaded different executables. The test compared the SHA-256 of each Pod's `/proc/1/exe` with the local build. The results below come from a single run of `test/e2e/rebaseline.py`. The harness prints the evidence directory containing `results.jsonl`.
 
@@ -15,22 +40,11 @@ Two controller replicas and two application Pods ran on a single Kind 0.30.0 nod
 
 This test used in-cluster HTTP. It did not cover cloud load balancers or cross-node failure. The HTTP samples apply only to the sampled requests.
 
-## 1.1.2 checks and reproduction
+## 1.1.2 upgrade checks
 
 In a separate rolling upgrade, the 1.1.1 controller and CLI adopted v1. After the external change to v2, we upgraded the CRDs and both controller replicas to 1.1.2. The Deployment UID, prior release and drift report survived the leadership change. The new CLI received `FORBIDDEN` until the operator received the explicit grant. Confirmation then retained the original release link and reported `Healthy`. The application Pods and Service stayed unchanged throughout the upgrade and confirmation.
 
-The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. The upgrade exercise was separate from the fresh-cluster test below. To repeat it, [upgrade an adopted application](operations.md) after verifying external drift and follow the [rebaseline procedure](onboarding.md#rebaseline-an-adopted-application).
-
-Run these commands from the `v1.1.2` source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the [quickstart tools](quickstart.md) and Python `jsonschema`. Supply absolute paths to the registry and collector executables. Each cluster suite creates and cleans up its own Kind cluster.
-
-```bash
-make verify
-go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
-make e2e-rebaseline
-AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
-make package-all
-(cd dist && sha256sum -c agentcd-1.1.2-SHA256SUMS)
-```
+The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. To repeat it, [upgrade an adopted application](operations.md) after verifying external drift and follow the [rebaseline procedure](onboarding.md#rebaseline-an-adopted-application).
 
 ## Historical verification for 1.1.1
 

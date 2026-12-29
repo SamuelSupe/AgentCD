@@ -1,8 +1,8 @@
 # Agent 接入契约
 
-在 AgentCD 1.1.2 中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 26 个角色扩展（共 41 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 40 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+在 AgentCD 1.1.3 中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 26 个角色扩展（共 41 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 40 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
-1.1.2 在 `onboarding` 角色中新增 `app_rebaseline`。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
+自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
 ## 接口速查
 
@@ -79,6 +79,10 @@
 ### 紧急更新后重新确认基线
 
 独立核实已接管应用每个后端的实际版本后，按[重新确认基线的步骤](onboarding.md#重新确认已接管应用的基线)操作。先查看 `app_inspect(view=permissions).canRebaselinePlan`，预览时还会核对具体资源权限和现场状态。
+
+[共享制品版本](onboarding.md#与初始化容器共享制品版本)时，管理员在 `DeliveryApplication.spec.rebaseline.initContainer` 中指定初始化容器。请求参数保持不变。核对 `proposed.initContainer`、`proposed.versionEnv`、`proposed.versionPin` 和 `differences` 中两条对应的版本变化。
+
+已接管应用启用共享版本后，`app_inspect(view=permissions)` 返回 `canPlan=false`。如果已确认的初始化容器绑定被删除或改名，`canRebaselinePlan` 也会变为 `false`。请恢复原绑定后再发起预览。
 
 1. `mode=preview` 只传 `target`、`mode`、`releaseVersion` 和 1 至 8 条 `evidenceRefs`。HTTP 请求不带 `Idempotency-Key`。核对 `previous`、`proposed`、`differences`、`backends` 和 `liveDigest`。本次操作不提供回退到旧基线的能力（`rollbackAvailable=false`）。
 2. `mode=apply` 保留同一目标、版本和原顺序的证据引用，补上获准预览的 `previewDigest` 和非空 `reason`。若需[独立审批](autonomy.md#从预览到执行)，先以 `mode=rebaseline` 提案，通过后在确认请求中加入 `approvalDigest`。每个 HTTP 变更请求携带一个 `Idempotency-Key`。预览失效后重新检查现场、预览并按策略重新审批。
@@ -245,6 +249,7 @@ macOS 上的 MCP 宿主可以使用 `orb` 启动 Ubuntu 内的客户端。先在
 | 404 | `APP_NOT_FOUND`、`VERSION_NOT_FOUND` | 重新读取可见应用与版本目录 |
 | 409 | `APP_STALE`、`PREVIEW_STALE`、`STALE_RELEASE` | 使用新的应用快照和计划，核对稳定版来源 |
 | 409 | `REBASELINE_CONFLICT`、`AMBIGUOUS_VERSION`、`ARTIFACT_MISMATCH` | 对照接管指纹和版本声明，核对现场镜像、版本变量和模板其他字段，查清额外变更 |
+| 409 | `EXTERNAL_PIN_REQUIRED` | 普通发布可能沿用错误的制品。共享版本时，在外部同步更新两个值、核实每个后端，再重新确认基线。仅更换主镜像不会更新初始化容器 |
 | 409 | `BACKENDS_CONVERGING` | 等待所有 Service 指向同一组就绪 Pod，重新核实每个后端后再预览 |
 | 409 | `APP_INACTIVE`、`RECOVERY_REQUIRED`、`CIRCUIT_OPEN` | 查询生命周期和恢复任务，先恢复现场 |
 | 409 | `MANAGED_APPLICATION`、`GATE_REQUIRED` | 按托管发布入口操作，保留门禁和证据 |

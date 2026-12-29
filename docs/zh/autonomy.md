@@ -239,4 +239,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.2/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.3/test/e2e/autonomy.py)和[验收记录](verification.md)。

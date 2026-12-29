@@ -1,10 +1,11 @@
 package v1alpha1
 
-// RebaselinePolicy identifies the public, literal artifact pin in the main
-// container. Pins maps release versions to non-secret values when they differ.
+// RebaselinePolicy identifies a public literal in the main container. When
+// InitContainer is set, the named loader must share the very same pin.
 type RebaselinePolicy struct {
-	VersionEnv string            `json:"versionEnv"`
-	Pins       map[string]string `json:"pins,omitempty"`
+	VersionEnv    string            `json:"versionEnv"`
+	InitContainer string            `json:"initContainer,omitempty"`
+	Pins          map[string]string `json:"pins,omitempty"`
 }
 
 func (p *RebaselinePolicy) Pin(version string) string {
@@ -12,6 +13,15 @@ func (p *RebaselinePolicy) Pin(version string) string {
 		return p.Pins[version]
 	}
 	return version
+}
+
+// PreservesBinding allows a legacy baseline to opt in. Once verified, the
+// loader and its variable must be declared again on each new confirmation.
+func (p *RebaselinePolicy) PreservesBinding(ref VersionRef) bool {
+	if ref.InitContainer != "" && (p == nil || p.InitContainer != ref.InitContainer) {
+		return false
+	}
+	return ref.VersionEnv == "" || p == nil || p.VersionEnv == ref.VersionEnv
 }
 
 // ExternalPin keeps version identity after its release leaves the rollback

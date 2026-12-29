@@ -510,6 +510,9 @@ func validateStrategy(app v.Application) error {
 }
 func Application(app v.Application) error {
 	if p := app.Rebaseline; p != nil {
+		if p.InitContainer != "" && (!Name(p.InitContainer) || p.InitContainer == app.Container) {
+			return v.Err(422, "INVALID_PLAN", "rebaseline initContainer must name a distinct init container")
+		}
 		if !matchBytes(p.VersionEnv, 128, cAlpha|cUnd, cAlnum|cUnd) || len(p.Pins) > MaxVersions || p.Pins != nil && len(p.Pins) == 0 {
 			return v.Err(422, "INVALID_PLAN", "invalid rebaseline versionEnv or pins")
 		}

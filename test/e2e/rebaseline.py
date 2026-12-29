@@ -1,6 +1,6 @@
 """Verify a live, externally updated binary without replacing Pods or switching traffic."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -10,9 +10,9 @@ import threading
 
 from cluster_restore import docker
 from disaster import disposable
-from harness import Stdio, cli, control, emit, get, http, kube, request_id, run, wait, wait_for
+from harness import Stdio, cli, command, control, emit, get, http, kube, request_id, run, wait, wait_for
 from leadership import restart_service
-from lifecycle import approve, gate, plan, submit
+from lifecycle import api, approve, gate, plan, submit, target
 from platform_acceptance import APP, NAME, T, apply, originals, patch, validate
 
 DEPLOYMENT = APP + "-blue"
@@ -28,7 +28,21 @@ def setup(folder, loader, next_image):
     host = get("pod", "artifacts", "shop")["status"]["podIP"]
     for version in ("v1", "v2", "v4"):
         kube("cp", str(folder / version), "shop/artifacts:/tmp/" + version)
-    manifests = kube("create", "--dry-run=client", "-o", "json", "-f", "examples/applications/shipping.yaml")
+    container = application_container(loader, "v1", "if test -x /orders; then exec /orders; fi\n"
+                                      f'wget -qO /tmp/orders "http://{host}:8080/$BINARY_VERSION"\n'
+                                      "chmod +x /tmp/orders\nexec /tmp/orders")
+    install(APP, loader, next_image, {"containers": [container]})
+
+
+def application_container(loader, pin, script):
+    return {"name": "app", "image": loader, "imagePullPolicy": "IfNotPresent",
+            "ports": [{"containerPort": 8080, "name": "web"}],
+            "readinessProbe": {"httpGet": {"path": "/", "port": "web"}, "periodSeconds": 1},
+            "env": [{"name": "BINARY_VERSION", "value": pin}], "command": ["sh", "-ec", script]}
+
+
+def install(name, loader, next_image, pod):
+    manifests = kube("create", "--dry-run=client", "-o", "json", "-f", "examples/applications/shipping.yaml").replace(APP, name)
     app, end = json.JSONDecoder().raw_decode(manifests)
     policy = json.loads(manifests[end:])
     app["spec"]["versions"] = [{"version": v, "replicas": 2, "image": image}
@@ -41,31 +55,24 @@ def setup(folder, loader, next_image):
                                      "actions": [a for a in rule["actions"] if a != "rebaseline"]})
     apply(policy)
     apply(app)
-    selector = {"app.kubernetes.io/name": "original-" + APP}
-    container = {"name": "app", "image": loader, "imagePullPolicy": "IfNotPresent",
-                 "ports": [{"containerPort": 8080, "name": "web"}],
-                 "readinessProbe": {"httpGet": {"path": "/", "port": "web"}, "periodSeconds": 1},
-                 "env": [{"name": "BINARY_VERSION", "value": "v1"}],
-                 "command": ["sh", "-ec", "if test -x /orders; then exec /orders; fi\n"
-                             f'wget -qO /tmp/orders "http://{host}:8080/$BINARY_VERSION"\n'
-                             "chmod +x /tmp/orders\nexec /tmp/orders"]}
-    apply({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": DEPLOYMENT, "namespace": "shop"},
+    selector = {"app.kubernetes.io/name": "original-" + name}
+    apply({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name + "-blue", "namespace": "shop"},
            "spec": {"replicas": 2, "selector": {"matchLabels": selector},
                     "template": {"metadata": {"labels": selector},
-                                 "spec": {"automountServiceAccountToken": False, "containers": [container]}}}})
-    apply({"apiVersion": "v1", "kind": "Service", "metadata": {"namespace": "shop", "name": APP},
+                                 "spec": {"automountServiceAccountToken": False, **pod}}}})
+    apply({"apiVersion": "v1", "kind": "Service", "metadata": {"namespace": "shop", "name": name},
            "spec": {"selector": selector, "ports": [{"port": 8080, "targetPort": "web"}]}})
 
 
-def verify_binary(folder, version, *, serving=True):
-    kube("-n", "shop", "rollout", "status", "deployment/" + DEPLOYMENT, "--timeout=75s", timeout=90)
+def verify_binary(folder, version, *, serving=True, app=APP):
+    kube("-n", "shop", "rollout", "status", "deployment/" + app + "-blue", "--timeout=75s", timeout=90)
     expected = hashlib.sha256((folder / version).read_bytes()).hexdigest()
 
     def ready_pods():
         pods = [p for p in get("pods", ns="shop")["items"]
-                if p["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "original-" + APP]
+                if p["metadata"].get("labels", {}).get("app.kubernetes.io/name") == "original-" + app]
         endpoints = [e for s in get("endpointslices", ns="shop")["items"]
-                     if s["metadata"]["labels"].get("kubernetes.io/service-name") == APP
+                     if s["metadata"]["labels"].get("kubernetes.io/service-name") == app
                      for e in s.get("endpoints", [])]
         ready = {e["targetRef"]["uid"] for e in endpoints if e["conditions"].get("ready")
                  and not e["conditions"].get("terminating")}
@@ -74,13 +81,16 @@ def verify_binary(folder, version, *, serving=True):
             return [p["metadata"]["name"] for p in pods]
 
     for name in wait_for("exactly two ready backends", ready_pods, bool):
-        actual = kube("-n", "shop", "exec", name, "--", "sha256sum", "/proc/1/exe").split()[0]
+        actual = kube("-n", "shop", "exec", name, "-c", "app", "--", "sha256sum", "/proc/1/exe").split()[0]
         assert actual == expected, (name, actual, expected)
     return "sha256:" + expected
 
 
-def serve(node, url):
-    return json.loads(docker("exec", node, "curl", "-fsS", "--max-time", "3", url))["version"]
+def serve(node, url, *, starting=False):
+    # EndpointSlice readiness may precede kube-proxy's first Service rule.
+    # Never retry a traffic sample during confirmation.
+    retry = ["--retry", "5", "--retry-connrefused", "--retry-delay", "1"] if starting else []
+    return json.loads(docker("exec", node, "curl", "-fsS", "--max-time", "3", *retry, url))["version"]
 
 
 def sample_traffic(node, url, stop, started):
@@ -91,6 +101,19 @@ def sample_traffic(node, url, stop, started):
         started.set()
         stop.wait(.05)
     return count
+
+
+@contextmanager
+def check_traffic(node, url):
+    stop, started = threading.Event(), threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        samples = pool.submit(sample_traffic, node, url, stop, started)
+        try:
+            assert started.wait(10)
+            yield samples
+        finally:
+            stop.set()
+    assert samples.result() > 1
 
 
 def inspect():
@@ -149,54 +172,51 @@ def reviewed_change(client, preview, before, snapshot):
     assert check == info, (check, info)
     body = {**preview, "mode": "apply", "previewDigest": info["previewDigest"],
             "reason": "Verified the running executable on both replacement Pods"}
+    approve_change(client, APP, info, body, before)
+    return info, body
+
+
+def approve_change(client, name, info, body, before):
     assert http(PATH, body, request_id("unapproved"), status=409)["error"]["code"] == "APPROVAL_REQUIRED"
-    assert inspect()["state"] == before
+    assert http(api(name, "?view=live"))["state"] == before
     proposed = client.call("approval_request", {**body, "mode": "rebaseline"})
     review = run(proposed["runId"])["run"]["approval"]
     assert review["scope"] == "rebaseline" and review["evidenceRefs"] == body["evidenceRefs"]
+    assert review["rebaseline"] == info and len(review["changes"]) == len(info["differences"])
     digest = review["approvalDigest"]
-    vote = {"target": T, "mode": "approve", "approvalDigest": digest, "reason": "Checked both backend binaries"}
+    vote = {"target": body["target"], "mode": "approve", "approvalDigest": digest, "reason": "Checked both backend binaries"}
     assert http("approvals/reviews", vote, request_id(), status=403)["error"]["code"] == "SELF_APPROVAL"
     approved = http("approvals/reviews", vote, request_id(), token=os.environ["AGENTCD_BACKUP_FILE"])
     assert run(approved["runId"])["run"]["approval"]["status"] == "Approved"
     body["approvalDigest"] = digest
     swapped = http(PATH, {**body, "evidenceRefs": ["unreviewed"]}, request_id(), status=409)
     assert swapped["error"]["code"] in ("PREVIEW_STALE", "APPROVAL_STALE"), swapped
-    assert inspect()["state"] == before
-    return info, body
+    assert http(api(name, "?view=live"))["state"] == before
 
 
 def accept(client, preview, before, snapshot, node, url):
-    stop, started = threading.Event(), threading.Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        samples = pool.submit(sample_traffic, node, url, stop, started)
-        try:
-            assert started.wait(10)
-            info, body = reviewed_change(client, preview, before, snapshot)
-            key = request_id("rebaseline")
-            receipt = client.call("app_rebaseline", {**body, "requestId": key})
-            validate("app_rebaseline", receipt)
-            assert receipt["runState"] == "Completed" and receipt["outcome"]["deliveryOutcome"] == "Rebaselined"
-            assert receipt["outcome"]["driftStatus"] == "Healthy" and receipt["outcome"]["businessVerdict"] == "NotEvaluated"
-            rid = receipt["runId"]
-            live = inspect()
-            assert live["stableVerified"] and live["lastInspection"]["status"] == "Healthy", live
-            assert live["state"]["generation"] == before["generation"] + 1 and "previous" not in live["state"]
-            assert live["state"]["stable"]["runId"] == live["state"]["lastReleaseId"] == rid
-            assert live["state"]["stable"]["version"] == "v2"
-            release = run(rid)["run"]["release"]
-            assert release["previousReleaseId"] == before["lastReleaseId"]
-            assert release["rebaseline"]["previewDigest"] == info["previewDigest"]
-            assert release["approval"]["status"] == "Consumed"
-            assert originals() == snapshot
-            assert serve(node, url) == "v2"
-        finally:
-            stop.set()
-        requests = samples.result()
-    assert requests > 1
+    with check_traffic(node, url) as samples:
+        info, body = reviewed_change(client, preview, before, snapshot)
+        key = request_id("rebaseline")
+        receipt = client.call("app_rebaseline", {**body, "requestId": key})
+        validate("app_rebaseline", receipt)
+        assert receipt["runState"] == "Completed" and receipt["outcome"]["deliveryOutcome"] == "Rebaselined"
+        assert receipt["outcome"]["driftStatus"] == "Healthy" and receipt["outcome"]["businessVerdict"] == "NotEvaluated"
+        rid = receipt["runId"]
+        live = inspect()
+        assert live["stableVerified"] and live["lastInspection"]["status"] == "Healthy", live
+        assert live["state"]["generation"] == before["generation"] + 1 and "previous" not in live["state"]
+        assert live["state"]["stable"]["runId"] == live["state"]["lastReleaseId"] == rid
+        assert live["state"]["stable"]["version"] == "v2"
+        release = run(rid)["run"]["release"]
+        assert release["previousReleaseId"] == before["lastReleaseId"]
+        assert release["rebaseline"]["previewDigest"] == info["previewDigest"]
+        assert release["approval"]["status"] == "Consumed"
+        assert originals() == snapshot
+        assert serve(node, url) == "v2"
     emit("rebaseline-accepted", runId=rid, previous=before["lastReleaseId"], independentApproval=True,
          digest=preview["evidenceRefs"][0], deploymentAndServiceSpecsUnchanged=True,
-         podUIDs=snapshot[1], requests=requests, httpErrors=0, stableVerified=True)
+         podUIDs=snapshot[1], requests=samples.result(), httpErrors=0, stableVerified=True)
     old, new = restart_service()
     assert old != new
     replay = cli("app", "rebaseline", "--request-id", key, body=body)
@@ -292,12 +312,134 @@ def accept_mapped_pin(folder, node, url):
          historyHeadPreserved=True, podUIDsUnchanged=True, historicalPinRedefinitionRejected=True)
 
 
+def shared_loader(loader, host, main_pin, fetch_pin, telemetry=False):
+    mount = {"name": "artifact", "mountPath": "/artifact"}
+    fetch = {"name": "fetch", "image": loader, "imagePullPolicy": "IfNotPresent",
+             "env": [{"name": "BINARY_VERSION", "value": fetch_pin}], "volumeMounts": [mount],
+             "command": ["sh", "-ec", f'wget -qO /artifact/orders "http://{host}:8080/$BINARY_VERSION"\n'
+                         'chmod +x /artifact/orders\necho "$BINARY_VERSION" > /artifact/pin']}
+    # Deliberately keep serving on mismatch so rejection must be based on the
+    # pins, not on unavailable Pods. The actual executable follows fetch.
+    app = application_container(loader, main_pin,
+                                'test "$BINARY_VERSION" = "$(cat /artifact/pin)" || echo "pin mismatch" >&2\n'
+                                'exec /artifact/orders')
+    app["volumeMounts"] = [{**mount, "readOnly": True}]
+    volumes = [{"name": "artifact", "emptyDir": {}}]
+    if telemetry:
+        volumes.append({"name": "telemetry", "emptyDir": {}})
+        app["volumeMounts"].append({"name": "telemetry", "mountPath": "/telemetry", "readOnly": True})
+    return {"initContainers": [fetch], "containers": [app], "volumes": volumes}
+
+
+def shared_pin(client, folder, node, loader, next_image):
+    name = "parcel"
+    t = target(name)
+    old, new = "build-41", "build-42"
+    host = get("pod", "artifacts", "shop")["status"]["podIP"]
+    for version, pin in [("v1", old), ("v2", new)]:
+        kube("-n", "shop", "exec", "artifacts", "--", "ln", "/tmp/" + version, "/tmp/" + pin)
+    install(name, loader, next_image, shared_loader(loader, host, old, old))
+    verify_binary(folder, "v1", app=name)
+    binding = {"versionEnv": "BINARY_VERSION", "initContainer": "fetch", "pins": {"v1": old, "v2": new}}
+    patch("deliveryapplication", "shop." + name, {"rebaseline": binding})
+    adopt = {"target": t, "mode": "preview", "releaseVersion": "v1"}
+    fresh = client.call("app_adopt", adopt)
+    assert fresh["stable"]["initContainer"] == "fetch" and fresh["stable"]["versionPin"] == old
+    wrong = client.call("app_adopt", {**adopt, "releaseVersion": "v2"}, error=True)
+    assert wrong["error"]["code"] == "ARTIFACT_MISMATCH", wrong
+    # An earlier adoption contains only the old Deployment fingerprint.
+    patch("deliveryapplication", "shop." + name, {"rebaseline": None})
+    adoption = client.call("app_adopt", adopt)
+    assert "initContainer" not in adoption["stable"]
+    client.call("app_adopt", {**adopt, "mode": "apply",
+                              "previewDigest": adoption["previewDigest"], "reason": "Verified initial fetch binary"})
+    before = http(api(name, "?view=live"))["state"]
+    for invalid in ("app", "bad_name"):
+        rejected = command("kubectl", "-n", "agentcd", "patch", "deliveryapplication", "shop." + name,
+                           "--type=merge", "--dry-run=server", "-p", json.dumps({
+                               "spec": {"rebaseline": {**binding, "initContainer": invalid}}}), fail=False)
+        assert rejected.returncode and "invalid" in rejected.stderr.lower(), rejected
+    patch("deliveryapplication", "shop." + name, {"rebaseline": binding})
+    assert get("deliveryapplication", "shop." + name)["spec"]["rebaseline"] == binding
+    permissions = http(api(name, "?view=permissions"))
+    assert permissions["canRebaselinePlan"] and not permissions["canPlan"]
+    assert http(api(name, "/plan?releaseVersion=v3"), status=409)["error"]["code"] == "EXTERNAL_PIN_REQUIRED"
+
+    def rollout(main, fetch, telemetry=False):
+        pod = shared_loader(loader, host, main, fetch, telemetry)
+        patch("deployment", name + "-blue", {"template": {"spec": pod}}, "shop")
+        return verify_binary(folder, "v2" if fetch == new else "v1", app=name)
+
+    preview = {"target": t, "mode": "preview", "releaseVersion": "v2"}
+    for main, fetch, mount, code in [(new, old, False, "ARTIFACT_MISMATCH"),
+                                     (old, new, False, "ARTIFACT_MISMATCH"),
+                                     (new, new, True, "REBASELINE_CONFLICT")]:
+        evidence = rollout(main, fetch, mount)
+        result = http(PATH, {**preview, "evidenceRefs": [evidence]}, status=409)
+        assert result["error"]["code"] == code, result
+        assert http(api(name, "?view=live"))["state"] == before
+    emit("shared-pin-rejected", wrongAdoptionPin=True, invalidContainerNames=True, appOnly=True, initOnly=True,
+         independentMount=True, oldBaselineIntact=True)
+
+    patch("deliveryapplication", "shop." + name, {"approval": {"mode": "independent"}})
+    preview["evidenceRefs"] = [rollout(new, new)]
+    snapshot = originals(name)
+    url = "http://" + snapshot[0][1][1]["clusterIP"] + ":8080/parcel"
+    assert serve(node, url, starting=True) == "v2"
+    stale = http(PATH, preview)
+    kube("-n", "shop", "annotate", "pod", "-l", "app.kubernetes.io/name=original-" + name, "fixture-revision=2")
+    body = {**preview, "mode": "apply", "reason": "Both binaries verified with the shared pin",
+            "previewDigest": stale["previewDigest"]}
+    assert http(PATH, body, request_id("shared-stale"), status=409)["error"]["code"] == "PREVIEW_STALE"
+    assert http(api(name, "?view=live"))["state"] == before
+    info = client.call("app_rebaseline", preview)
+    validate("app_rebaseline", info)
+    assert info["previous"] == before["stable"] and info["liveDigest"] != stale["liveDigest"]
+    assert info["proposed"]["initContainer"] == "fetch" and info["proposed"]["versionPin"] == new
+    changes = info["differences"]
+    assert len(changes) == 2 and {d["field"] for d in changes} == {
+        "spec.template.spec.containers[app].env[BINARY_VERSION].value",
+        "spec.template.spec.initContainers[fetch].env[BINARY_VERSION].value"}, changes
+    assert all(d["expected"] == old and d["actual"] == new and d["uid"] == snapshot[0][0][0] for d in changes)
+    assert sorted(info["backends"][0]["podUids"]) == snapshot[1]
+    body["previewDigest"] = info["previewDigest"]
+    with check_traffic(node, url) as samples:
+        approve_change(client, name, info, body, before)
+        reply = cli("app", "rebaseline", "--request-id", request_id("shared"), body=body)
+        assert originals(name) == snapshot and serve(node, url) == "v2"
+    assert reply["outcome"]["deliveryOutcome"] == "Rebaselined" and reply["outcome"]["driftStatus"] == "Healthy"
+    release = run(reply["runId"])["run"]["release"]
+    assert release["previousReleaseId"] == before["lastReleaseId"] and release["rebaseline"] == info
+    assert not info["rollbackAvailable"] and info["evidenceRefs"] == preview["evidenceRefs"]
+    patch("deliveryapplication", "shop." + name, {"rebaseline": None})
+    permissions = http(api(name, "?view=permissions"))
+    assert not permissions["canRebaselinePlan"] and not permissions["canPlan"]
+    live = http(api(name, "?view=live"))
+    assert live["stableVerified"] and live["state"]["stable"]["initContainer"] == "fetch"
+    assert http(api(name, "/plan?releaseVersion=v3"), status=409)["error"]["code"] == "EXTERNAL_PIN_REQUIRED"
+    assert originals(name) == snapshot and serve(node, url) == "v2"
+    emit("shared-pin-accepted", runId=reply["runId"], previous=before["lastReleaseId"], pin=new,
+         digest=preview["evidenceRefs"][0], podUIDs=snapshot[1], stableVerified=True, stalePodsRejected=True,
+         deploymentAndServiceSpecsUnchanged=True, newImageBlockedAfterPolicyRemoval=True,
+         independentApproval=True, requests=samples.result(), httpErrors=0)
+
+    # The stored binding still governs patrol after the declaration is gone.
+    rollout(new, old)
+    observed = client.call("app_repair", {"target": t, "mode": "preview"})
+    assert observed["status"] == "Drifted" and not observed.get("observedVersion")
+    assert any(d["field"] == "runningVersionPin" for d in observed["differences"])
+    assert rollout(new, new) == preview["evidenceRefs"][0]
+    recovered = http(api(name, "?view=live"))
+    assert recovered["stableVerified"] and recovered["state"] == live["state"]
+    emit("shared-pin-patrol", initOnlyDriftDetected=True, bindingRetained=True, restored=True)
+
+
 def main(folder, loader, next_image):
     node = disposable() + "-control-plane"
     setup(folder, loader, next_image)
     first = verify_binary(folder, "v1")
     url = "http://" + get("service", APP, "shop")["spec"]["clusterIP"] + ":8080/shipping"
-    assert serve(node, url) == "v1"
+    assert serve(node, url, starting=True) == "v1"
     with closing(Stdio("onboarding,approval,governance")) as client:
         adoption = client.call("app_adopt", {"target": T, "mode": "preview", "releaseVersion": "v1"})
         client.call("app_adopt", {"target": T, "mode": "apply", "releaseVersion": "v1",
@@ -324,6 +466,7 @@ def main(folder, loader, next_image):
         accept(client, preview, before["state"], snapshot, node, url)
         next_release(client, snapshot, node, url, folder)
         accept_mapped_pin(folder, node, url)
+        shared_pin(client, folder, node, loader, next_image)
 
 
 if __name__ == "__main__":

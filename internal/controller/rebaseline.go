@@ -14,7 +14,18 @@ type rebaselineDriver interface {
 	InspectRebaseline(context.Context, v.Application, v.VersionRef, string) (v.RebaselineObservation, error)
 }
 
+// Cloning an adopted slot carries its init container into the candidate
+// even if a completely different main image was requested.
+func (a *application) usesSharedPin() bool {
+	stable := a.state.Stable
+	return stable != nil && stable.Adopted != nil &&
+		(stable.InitContainer != "" || a.spec.Rebaseline != nil && a.spec.Rebaseline.InitContainer != "")
+}
+
 func (a *application) requiresExternalPin(art v.Artifact) bool {
+	if a.usesSharedPin() {
+		return true
+	}
 	if a.snap == nil || len(a.snap.state.ExternalPins) == 0 {
 		return false
 	}

@@ -186,6 +186,16 @@ agentctl app repair shop/catalog --mode preview
 agentctl app inspect shop/catalog --view live
 ```
 
+### Recover an adopted template
+
+An added `volume` or `volumeMount` changes the adopted fingerprint, even for a reviewed, read-only telemetry mount. The recorded UID and digest cannot reconstruct the original template. A `rebaseline` grant covers artifact changes only.
+
+1. Pause competing writers. Compare the live Deployment with the last confirmed manifest from your deployment system. Review the volume source, mount path and affected containers. Obtain separate authorization for the workload change.
+2. If you can remove the mount, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.
+3. Wait for every backend to become ready and check `agentctl app inspect shop/shipping --view live` with your target. If only the artifact still differs, verify every backend again, then obtain a fresh [rebaseline preview and any required approvals](onboarding.md#rebaseline-an-adopted-application).
+
+If the mount must stay, AgentCD cannot currently accept that template in place while preserving the existing release chain. Keep the drift visible and escalate to the workload owner. Do not edit management records or repeat adoption to clear it.
+
 ## Verification
 
 Prepare the [local tools](quickstart.md) and a Distribution registry binary, then run `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`. It uses an isolated Kind cluster. See the [verification results](verification.md).

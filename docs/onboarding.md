@@ -115,7 +115,7 @@ agentctl release history shop/shipping
 
 Alternatively use `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"`. Targets in flags and files must match.
 
-6. Confirm `stableVerified=true` before planning the next release. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and `LoadBalancer` Services are patched in place on `spec.selector` only, preserving `type`, `clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`, `allocateLoadBalancerNodePorts` and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.
+6. Confirm `stableVerified=true`. For a [shared pin](#share-a-pin-with-an-init-container), update both containers externally and rebaseline the verified change. For a normal release, first review the plan. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and `LoadBalancer` Services are patched in place on `spec.selector` only, preserving `type`, `clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`, `allocateLoadBalancerNodePorts` and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.
 
 ### Multi-port and LoadBalancer blue-green adoption
 
@@ -138,26 +138,46 @@ Blue-green applications can declare `spec.ports` (1–8 named TCP ports with `na
 
 ## Rebaseline an adopted application
 
-Use `app_rebaseline` to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use `app_adopt` for initial adoption and [repair](maintenance.md) to return to the recorded state.
+Use `app_rebaseline` to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use `app_adopt` for initial adoption. For changes outside the artifact, follow the [template recovery procedure](maintenance.md#recover-an-adopted-template).
 
-For [AgentCD 1.1.2](operations.md#failover-and-maintenance), update the CRDs before rolling out the controller and matching CLI. Grant the operator `rebaseline` explicitly in the target's `ReleasePolicy`, alongside `read`, `deploy`, `service`, `endpoints` and the applicable image, replica, configuration and route permissions. Neither `adopt` nor `repair` grants this permission. Grant `propose` and independent review rights separately as needed.
+[Update the CRDs](operations.md#failover-and-maintenance) before rolling out the controller and matching CLI. Grant the operator `rebaseline` explicitly in the target's `ReleasePolicy`, alongside `read`, `deploy`, `service`, `endpoints` and the applicable image, replica, configuration and route permissions. Neither `adopt` nor `repair` grants this permission. Grant `propose` and independent review rights separately as needed.
 
 ### Verify the live artifact
 
 1. Stop competing writers. The active stable record must come from adoption or a prior rebaseline. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.
 2. Verify the actual artifact on every backend. For a loader image, compare each running executable's SHA-256 with the trusted build record. Supply up to eight non-secret references to your evidence. AgentCD verifies Kubernetes state and records the references. It does not fetch the evidence or read executables inside containers.
-3. The controller reverses the proposed changes on a private copy of the template and requires the original fingerprint. The main container can change one literal version variable, switch to a digest-pinned image, or do both. An image-only change must identify a unique version. Changes to replicas, probes, unrelated variables, configuration or routes block confirmation.
+3. The controller reverses the proposed changes on a private copy of the template and requires the original fingerprint. By default the main container can change one literal version variable, switch to a digest-pinned image, or do both. An image-only change must identify a unique version. Changes to replicas, probes, unrelated variables, configuration or routes block confirmation.
 
-By default, the controller looks for one literal change from the old version name to the new one, such as `BINARY_VERSION` changing from `v1` to `v2`. If artifact IDs differ from version names, declare a public mapping on the `DeliveryApplication`. When specifying `pins`, include both versions and use unique values. The controller rejects `valueFrom` and values containing `$`. It remembers accepted version identities and verifies the recorded variable on actual Pods during later patrols. Register a new version for a new artifact.
+The controller can infer a single literal change from the old version name to the new one, such as `BINARY_VERSION` changing from `v1` to `v2`. To name the variable explicitly, set `DeliveryApplication.spec.rebaseline.versionEnv`. If artifact IDs differ from version names, include both versions in `pins` with unique, public values. The controller rejects `valueFrom` and values containing `$`. Register a new version for a new artifact.
+
+### Share a pin with an init container
+
+In 1.1.3, an init container can download a binary and the main container can verify it using the same artifact pin. This example binds `fetch` and the main container `app` to the same `ARTIFACT` variable. Omit `initContainer` to check the main container alone.
 
 ```yaml
 spec:
+  container: app
   rebaseline:
-    versionEnv: BINARY_VERSION
+    initContainer: fetch
+    versionEnv: ARTIFACT
     pins:
-      v1: build-100
-      v2: build-105
+      v1: build-41
+      v2: build-42
 ```
+
+Register `v1` and `v2` with the same main image and replica count. If you declare the loader before adoption, specify the current version explicitly (here, `--release-version v1`). AgentCD verifies and records the binding at adoption. For an existing adoption, you can enable the binding on the first shared rebaseline.
+
+To confirm `v2`, both entries must have been `build-41` in the recorded template and must now be `build-42`. Only these two values may change. Keep both images unchanged. Wait for the external rollout to finish, then check every ready Pod.
+
+- The named init container must have completed with exit code 0. Restartable sidecars are unsupported as loaders. Prefer a digest-pinned loader image. For a tag, AgentCD requires a nonempty, consistent runtime image ID across the selected Pods.
+- Each of the two containers must have exactly one literal `ARTIFACT` entry. Other containers must omit that variable, even if their value would stay unchanged.
+
+Check `proposed.initContainer=fetch` and both changes in `differences` before approval. Each path below must show the same old and new values.
+
+- `spec.template.spec.containers[app].env[ARTIFACT].value`
+- `spec.template.spec.initContainers[fetch].env[ARTIFACT].value`
+
+If the old template had different pins, reverting both values to the same old pin cannot reproduce its fingerprint. Stop and [review the recorded template](maintenance.md#recover-an-adopted-template). Changing only the main container cannot establish a shared baseline.
 
 ### Preview, review and apply
 
@@ -190,8 +210,11 @@ agentctl app inspect shop/shipping --view live
 agentctl release history shop/shipping
 ```
 
-Expect `deliveryOutcome=Rebaselined`, `driftStatus=Healthy` and `stableVerified=true`. The business verdict remains `NotEvaluated`. Inspect the full preview under `run.release.rebaseline` and the prior version under `from` in release history. The superseded version remains audit evidence. Direct rollback is unavailable. A later normal promotion can roll back to this confirmed version. Drift in the original slot blocks that switch until corrected.
+Expect `deliveryOutcome=Rebaselined`, `driftStatus=Healthy` and `stableVerified=true`. The business verdict remains `NotEvaluated`. Inspect the full preview under `run.release.rebaseline` and the prior version under `from` in release history. The superseded version remains audit evidence. Direct rollback is unavailable. Patrol and rollback checks use the recorded pin and loader identity even if the declaration changes. Drift in the original slot blocks a switch back to it.
 
-Normal deployment inherits literal environment values. Once a pin has been confirmed, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image for a normal release, or independently update and verify the external artifact before rebaselining again.
+Normal releases inherit the original Pod template. The following rules prevent a new version from silently reusing an old artifact.
+
+- **Shared pin.** For an adopted application with a declared or confirmed shared pin, an ordinary release returns `EXTERNAL_PIN_REQUIRED` even with a different main image. It would still inherit the loader. Keep the same explicit binding for subsequent rebaselines, update both pins externally and verify every backend again.
+- **Main container only.** After confirmation, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image for a normal release or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.
 
 See the [API reference](api.md) and [platform observability](observability.md).

@@ -14,6 +14,7 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 | --- | --- |
 | Register a CI artifact, poll OCI tags or adopt single/multi-port & `LoadBalancer` baselines | [Artifacts and adoption](onboarding.md) |
 | Record a verified emergency update without restarting Pods | [Rebaseline an adopted application](onboarding.md#rebaseline-an-adopted-application) |
+| Check the same artifact version in a loader and the main container | [Share a pin with an init container](onboarding.md#share-a-pin-with-an-init-container) |
 | Discover targets, configure lifecycle hooks, promote versions and undo a stable release | [Application lifecycle](applications.md) |
 | Judge a canary or blue-green gate and record the evidence | [Progressive delivery](progressive-delivery.md) |
 | Take over, run a registered Job, resolve its effects and hand back | [Operations and control](workflows.md) |
@@ -27,4 +28,4 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 - [Architecture](architecture.md) explains the Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.
 - [Release verification](verification.md) lists reproducible checks, property-based security/invariant tests and their limits.
 
-Download the [1.1.2 release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2) for Linux AMD64 or ARM64. See [installation and upgrades](operations.md) for fresh installs and upgrades from 1.1.1, 1.1.0 or 1.0.0.
+Download the [1.1.3 release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3) for Linux AMD64 or ARM64. See [installation and upgrades](operations.md) for fresh installs and upgrades from 1.1.2, 1.1.1, 1.1.0 or 1.0.0.

@@ -41,6 +41,7 @@ type rebaselineCheck struct {
 	revisions     map[string]string
 	deploymentUID string
 	imageID       string
+	loader        initLoader
 	pods          map[string]*obj
 }
 
@@ -71,41 +72,55 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 	r := res("Deployment", ref.Slot.Deployment)
 	old := p.original(r, uid(dep))
 	c.Ensure(baseline(r, dep) != old, v.Err(409, "NO_DRIFT", "the Deployment still matches its adopted baseline"))
-	path := fmt.Sprintf("spec.template.spec.containers[%s].", app.Container)
+	mainPath := fmt.Sprintf("spec.template.spec.containers[%s].", app.Container)
 	add := func(field, before, after string) {
-		p.Differences = append(p.Differences, v.Difference{Resource: r, UID: uid(dep), Field: path + field, Expected: before, Actual: after, Fingerprint: v.Digest([]string{before, after})})
+		p.Differences = append(p.Differences, v.Difference{Resource: r, UID: uid(dep), Field: field, Expected: before, Actual: after, Fingerprint: v.Digest([]string{before, after})})
 	}
 
 	// Old adoptions only retain a fingerprint. Reverse exactly the proposed
 	// changes on a private copy and require the entire old fingerprint.
 	prior := dep.DeepCopy()
 	ct := container(prior, app.Container, true)
+	cfg := app.Rebaseline
+	if cfg != nil {
+		p.Proposed.InitContainer, p.Proposed.VersionEnv = cfg.InitContainer, cfg.VersionEnv
+	}
+	c.Ensure(cfg.PreservesBinding(prev), v.Err(409, "REBASELINE_CONFLICT", "keep the confirmed version variable and init container binding"))
 	if prev.Image != ref.Image {
+		c.Ensure(p.Proposed.InitContainer == "", v.Err(409, "REBASELINE_CONFLICT", "shared pin confirmation requires unchanged images"))
 		c.Ensure(policy.PinnedImage(ref.Image), v.Err(409, "ARTIFACT_MISMATCH", "a changed image must be pinned by digest"))
-		add("image", prev.Image, ref.Image)
+		add(mainPath+"image", prev.Image, ref.Image)
 		ct["image"] = prev.Image
 	}
-	if app.Rebaseline == nil && prev.VersionEnv == "" && prev.VersionPin == "" && baseline(r, prior) == old {
+	if cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" && baseline(r, prior) == old {
 		for _, art := range app.Versions {
 			c.Ensure(art.Version == ref.Version || art.Image != ref.Image || art.Replicas != ref.Replicas || art.ConfigMap != ref.ConfigMap, v.Err(409, "AMBIGUOUS_VERSION", "the new image matches more than one catalog version"))
 		}
 		return
 	}
-	oldPin, newPin, name := app.Rebaseline.Pin(prev.Version), app.Rebaseline.Pin(ref.Version), ""
-	if cfg := app.Rebaseline; cfg != nil {
-		name = cfg.VersionEnv
-	}
+	oldPin, newPin := cfg.Pin(prev.Version), cfg.Pin(ref.Version)
 	if prev.VersionEnv != "" || prev.VersionPin != "" {
-		c.Ensure(prev.VersionEnv != "" && prev.VersionPin != "" && (name == "" || name == prev.VersionEnv), v.Err(409, "REBASELINE_CONFLICT", "the accepted version environment cannot change"))
-		c.Ensure(app.Rebaseline == nil || len(app.Rebaseline.Pins) == 0 || oldPin == prev.VersionPin, v.Err(409, "ARTIFACT_MISMATCH", "the previously accepted pin was redefined"))
-		name, oldPin = prev.VersionEnv, prev.VersionPin
+		c.Ensure(prev.VersionEnv != "" && prev.VersionPin != "", v.Err(409, "REBASELINE_CONFLICT", "the accepted version pin is incomplete"))
+		c.Ensure(cfg == nil || len(cfg.Pins) == 0 || oldPin == prev.VersionPin, v.Err(409, "ARTIFACT_MISMATCH", "the previously accepted pin was redefined"))
+		p.Proposed.VersionEnv, oldPin = prev.VersionEnv, prev.VersionPin
 	}
 	c.Ensure(oldPin != "" && newPin != "" && oldPin != newPin, v.Err(409, "ARTIFACT_MISMATCH", "distinct pins must be declared for both versions"))
-	pin := literalPin(ct, name, newPin)
-	pin["value"] = oldPin
+	p.Proposed.VersionPin = newPin
+	if p.Proposed.InitContainer != "" {
+		mainPin, initPin, image := sharedPins(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
+		mainPin["value"], initPin["value"] = oldPin, oldPin
+		p.loader.image = image
+	} else {
+		pin := literalPin(ct, p.Proposed.VersionEnv, newPin)
+		pin["value"] = oldPin
+		p.Proposed.VersionEnv = at[string](pin, "name")
+	}
 	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
-	p.Proposed.VersionEnv, p.Proposed.VersionPin = at[string](pin, "name"), newPin
-	add("env["+p.Proposed.VersionEnv+"].value", oldPin, newPin)
+	field := "env[" + p.Proposed.VersionEnv + "].value"
+	add(mainPath+field, oldPin, newPin)
+	if p.Proposed.InitContainer != "" {
+		add("spec.template.spec.initContainers["+p.Proposed.InitContainer+"]."+field, oldPin, newPin)
+	}
 }
 
 // Never report arbitrary live environment contents. Only the two known
@@ -127,6 +142,59 @@ func literalPin(ct M, name, value string) M {
 	return found
 }
 
+// Only the two declared containers may participate in a shared pin. Use the
+// same checks for the template and for each Pod after admission.
+func sharedPins(spec M, mainName string, ref v.VersionRef) (mainPin, initPin M, initImage string) {
+	c.Ensure(ref.VersionEnv != "" && ref.VersionPin != "" && ref.InitContainer != mainName,
+		v.Err(409, "ARTIFACT_MISMATCH", "the shared artifact requires an explicit variable and pin"))
+	var main, loader M
+	for _, group := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		for _, raw := range at[[]any](spec, group) {
+			ct := c.As[M](raw)
+			switch ct["name"] {
+			case mainName:
+				c.Ensure(group == "containers" && main == nil, v.Err(409, "AMBIGUOUS_VERSION", "the main container must be unique"))
+				main = ct
+			case ref.InitContainer:
+				c.Ensure(group == "initContainers" && loader == nil, v.Err(409, "AMBIGUOUS_VERSION", "the init container must be unique"))
+				loader = ct
+			default:
+				for _, env := range at[[]any](ct, "env") {
+					c.Ensure(c.As[M](env)["name"] != ref.VersionEnv, v.Err(409, "AMBIGUOUS_VERSION", "an undeclared container also uses the shared pin"))
+				}
+			}
+		}
+	}
+	initImage = at[string](loader, "image")
+	c.Ensure(main["image"] == ref.Image && initImage != "" && loader["restartPolicy"] != "Always",
+		v.Err(409, "ARTIFACT_MISMATCH", "the main image and a one-shot init container are required"))
+	return literalPin(main, ref.VersionEnv, ref.VersionPin), literalPin(loader, ref.VersionEnv, ref.VersionPin), initImage
+}
+
+// A tag can resolve differently on different nodes. Compare runtime IDs
+// within each observation without treating them as the artifact pin.
+type initLoader struct {
+	image, imageID string
+}
+
+func (loader *initLoader) checkPodPin(pod *obj, mainName string, ref v.VersionRef) {
+	if ref.InitContainer == "" {
+		literalPin(podContainer(pod, mainName, "spec", "containers"), ref.VersionEnv, ref.VersionPin)
+		return
+	}
+	_, _, image := sharedPins(mapAt(pod, "spec"), mainName, ref)
+	status := podContainer(pod, ref.InitContainer, "status", "initContainerStatuses")
+	terminated := at[M](at[M](status, "state"), "terminated")
+	c.Ensure(image == loader.image && terminated["exitCode"] == int64(0),
+		v.Err(409, "ARTIFACT_MISMATCH", "the expected init container must have completed successfully on every backend"))
+	if !policy.PinnedImage(image) {
+		id := at[string](status, "imageID")
+		c.Ensure(id != "", v.Err(409, "ARTIFACT_MISMATCH", "a tagged init container requires a runtime image ID"))
+		c.Ensure(loader.imageID == "" || loader.imageID == id, v.Err(409, "AMBIGUOUS_VERSION", "the init container tag resolves to different images"))
+		loader.imageID = id
+	}
+}
+
 func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj, ready map[string]string, pods []obj, owners map[string]*obj) {
 	ids := slices.Sorted(maps.Keys(ready))
 	c.Ensure(len(pods) == ref.Replicas && (len(p.Backends) == 0 || slices.Equal(p.Backends[0].PodUIDs, ids)), v.Err(409, "BACKENDS_CONVERGING", "all Services must exclusively select the same ready Pods"))
@@ -140,7 +208,7 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 		main := podContainer(pod, app.Container, "spec", "containers")
 		c.Ensure(main["image"] == ref.Image && unprefixedConfig(main) == ref.ConfigMap, v.Err(409, "ARTIFACT_MISMATCH", "a selected Pod is running another artifact"))
 		if p.Proposed.VersionEnv != "" {
-			literalPin(main, p.Proposed.VersionEnv, p.Proposed.VersionPin)
+			p.loader.checkPodPin(pod, app.Container, p.Proposed)
 		}
 		status := podContainer(pod, app.Container, "status", "containerStatuses")
 		imageID := at[string](status, "imageID")
@@ -157,12 +225,15 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 // Pod admission can change the effective pin without touching the Deployment.
 // Always check the accepted literal, even after its catalog policy changes.
 func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []obj, report *stableCheck) {
-	if ref.VersionEnv == "" && ref.VersionPin == "" {
+	if ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
 		return
 	}
+	var loader initLoader
+	if ref.InitContainer != "" {
+		loader.image = at[string](podContainer(dep, ref.InitContainer, "spec", "template", "spec", "initContainers"), "image")
+	}
 	for i := range pods {
-		main := podContainer(&pods[i], containerName, "spec", "containers")
-		if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { literalPin(main, ref.VersionEnv, ref.VersionPin) }) == nil {
+		if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { loader.checkPodPin(&pods[i], containerName, ref) }) == nil {
 			continue
 		}
 		r := res("Deployment", ref.Slot.Deployment)
@@ -199,12 +270,16 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 }
 
 func podContainer(pod *obj, name string, path ...string) M {
+	var found M
 	for _, raw := range sliceAt(pod, path...) {
 		if ct := c.As[M](raw); ct["name"] == name {
-			return ct
+			if found != nil {
+				return nil
+			}
+			found = ct
 		}
 	}
-	return nil
+	return found
 }
 
 func (p *rebaselineCheck) endpoints(svc, slice *obj, owned bool, endpoints []any) {

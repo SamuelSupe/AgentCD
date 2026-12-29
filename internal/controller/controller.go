@@ -2822,7 +2822,7 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	ct.DoIf(a.state.Stable != nil && !a.busy(), func() { ct.Check(d.CheckStable(ctx, app, *a.state.Stable)) })
 	// A normal release changes the image and managed config, but inherits
 	// literal environment variables. Reusing a loader could run the wrong binary.
-	fail(a.requiresExternalPin(*art), 409, "EXTERNAL_PIN_REQUIRED", "this version needs an external artifact pin. Use a self-contained image or verify the external change with app_rebaseline")
+	fail(a.requiresExternalPin(*art), 409, "EXTERNAL_PIN_REQUIRED", "the release would inherit an external artifact pin. Verify the external change and use app_rebaseline")
 	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
 	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
 	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, a.state.Stable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
@@ -6013,8 +6013,16 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		allowed := make([]string, 0, len(allPermActions))
 		ct.Each(allPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, a.auth, who, t, k), k) })
 		has := func(k string) bool { return slices.Contains(allowed, k) }
-		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == ""
-		out["grants"], out["managedPlan"], out["canSubscribe"], out["rules"], out["patrol"], out["retention"], out["constraints"], out["canRegister"], out["canAdoptPlan"], out["canPlan"] = allowed, true, has("subscribe"), ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention), "Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.", a.state.Mode == "active" && app.ArtifactSource != nil && has("register"), a.canAdopt() && has("adopt"), a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		out["grants"], out["managedPlan"], out["canSubscribe"] = allowed, true, has("subscribe")
+		out["rules"], out["patrol"], out["retention"] = ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention)
+		out["canRegister"] = a.state.Mode == "active" && app.ArtifactSource != nil && has("register")
+		out["canAdoptPlan"] = a.canAdopt() && has("adopt")
+		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
+		shared := a.usesSharedPin()
+		out["canPlan"] = !shared && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		out["constraints"] = ct.Pick(shared,
+			"Keep the confirmed init container binding. Verify both pins on every backend and use app_rebaseline. Normal releases would inherit the loader.",
+			"Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.")
 		req(!all, nil)
 	}
 	st := ct.Deref(a.snap).state

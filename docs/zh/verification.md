@@ -1,8 +1,33 @@
-# AgentCD 1.1.2 验收记录
+# AgentCD 1.1.3 验收记录
 
-本版支持[重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)。针对 [Issue #4](https://github.com/SamuelSupe/AgentCD/issues/4)，在 OrbStack 的 Linux ARM64 虚拟机内，使用真实 Kubernetes 资源、实际下载的测试程序和 HTTP 流量验证了外部紧急更新后的处理流程。
+## 1.1.3 共享制品版本验收
+
+针对 [Issue #5](https://github.com/SamuelSupe/AgentCD/issues/5)，在 OrbStack 的 Linux ARM64 虚拟机内，用 Kind 0.30.0 创建单节点 Kubernetes 1.34.0 集群，验证了[与初始化容器共享制品版本](onboarding.md#与初始化容器共享制品版本)。
+
+- 初始化容器 `fetch` 将程序下载到共享卷，测试逐一核对两个就绪 Pod 中可执行文件的 SHA-256。两处变量从 `build-41` 同步更新到 `build-42` 后，预览列出两项差异。确认期间 Deployment 和 Service 的规格与 UID、两个 Pod 的 UID 均未改变，发布历史保留，集群内 HTTP 抽样均返回 v2。
+- 仅更新一处变量、同步更新时额外增加只读挂载、提交过期预览，均保留原基线。确认后删除绑定，普通发布即便更换主镜像仍被阻止。
+- 在单独的滚动升级演练中，1.1.2 允许只改主容器的预览，拒绝两处同步变化。将 CRD、控制器和 CLI 升级到 1.1.3 后，独立评审人批准了两项差异。控制器重启后重放请求返回原任务。删除配置后仍能检测到仅初始化容器发生的漂移，恢复声明后可再次确认共享版本。
+
+执行器测试还覆盖个别 Pod 的镜像标签解析不一致、容器或变量缺失及重复、Service 或 HTTPRoute 回退切流前发生漂移。集群测试使用集群内流量，未覆盖云负载均衡或节点故障。
+
+## 复现 1.1.3 验收
+
+专项测试和平台回归会各自创建新集群。跨版本演练需另行准备一个已用 1.1.2 接管的应用，在外部同步更新两处制品版本，然后按[升级说明](operations.md#主备切换和维护)更新 AgentCD，声明初始化容器并[重新确认基线](onboarding.md#与初始化容器共享制品版本)。
+
+在 `v1.1.3` 源码根目录运行以下检查。环境使用 Go 1.27.5、Node.js 20、Python 3、Docker、Kind 和 kubectl。按[快速开始](quickstart.md)准备工具和 Python `jsonschema`，将平台测试所需的仓库和采集器路径改为本机文件的绝对路径。
+
+```bash
+make verify
+go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(cd dist && sha256sum -c agentcd-1.1.3-SHA256SUMS)
+```
 
 ## 1.1.2 基线确认与回退
+
+1.1.2 支持[重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)。针对 [Issue #4](https://github.com/SamuelSupe/AgentCD/issues/4)，在 OrbStack 的 Linux ARM64 虚拟机内，使用真实 Kubernetes 资源、实际下载的测试程序和 HTTP 流量验证了外部紧急更新后的处理流程。
 
 在 Kind 0.30.0、Kubernetes 1.34.0 的单节点集群中运行了两个控制器副本和两个应用 Pod。测试程序用同一摘要的镜像下载不同版本的可执行文件，独立核对每个 Pod 的 `/proc/1/exe` 与本地构建产物的 SHA-256。以下结果来自同一次运行，详细断言见 `test/e2e/rebaseline.py`，运行时输出证据目录和 `results.jsonl`。
 
@@ -15,22 +40,11 @@
 
 专项测试使用集群内 HTTP 服务，未覆盖云负载均衡或跨节点故障。HTTP 抽样仅代表采样时刻。
 
-## 1.1.2 验证与复现
+## 1.1.2 升级验证
 
 单独进行的滚动升级演练先用 1.1.1 控制器和 CLI 接管 v1。外部升级至 v2 后，再将 CRD 和两个控制器副本升级到 1.1.2。主副本发生切换，控制器 Deployment 的 UID、原发布记录和漂移报告均保留。授予专用权限前，新 CLI 收到 `FORBIDDEN`。授权后确认成功，原发布链保留，巡检结果为 `Healthy`。升级和确认期间，应用 Pod 和 Service 均未改变。
 
-CLI 和 OpenAPI 校验覆盖 15 个默认工具、全部 41 个工具、82 份输入输出 Schema 和 40 个 HTTP 操作。下方专项测试从新集群开始。若要复现上述跨版本演练，在已接管应用出现可核实的外部漂移后，按[升级说明](operations.md)更新控制器，再按[重新确认基线的步骤](onboarding.md#重新确认已接管应用的基线)核验并提交。
-
-在 `v1.1.2` 源码根目录运行以下检查。环境使用 Go 1.27.5、Node.js 20、Python 3、Docker、Kind 和 kubectl。按[快速开始](quickstart.md)准备工具和 Python `jsonschema`，将平台测试所需的仓库和采集器路径改为本机文件的绝对路径。两套集群测试各自创建并清理独立的 Kind 集群。
-
-```bash
-make verify
-go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
-make e2e-rebaseline
-AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
-make package-all
-(cd dist && sha256sum -c agentcd-1.1.2-SHA256SUMS)
-```
+CLI 和 OpenAPI 校验覆盖 15 个默认工具、全部 41 个工具、82 份输入输出 Schema 和 40 个 HTTP 操作。若要复现上述跨版本演练，在已接管应用出现可核实的外部漂移后，按[升级说明](operations.md)更新控制器，再按[重新确认基线的步骤](onboarding.md#重新确认已接管应用的基线)核验并提交。
 
 ## 1.1.1 历史验收记录
 

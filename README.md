@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Download v1.1.2</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Download v1.1.3</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.1.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -81,11 +81,13 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make verify` | Check formatting, modules, vet, unit tests and the race detector |
 | `make e2e` | Exercise two isolated Kind clusters and release recovery |
 | `make e2e-hooks` | Test preview routing, lost hook evidence and rollback in Kind |
-| `make e2e-rebaseline` | Verify rebaselining after an emergency update in Kind |
+| `make e2e-rebaseline` | Verify both main-only and shared artifact pins after an emergency update in Kind |
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.1.2** adds audited rebaselining for previously adopted applications ([#4](https://github.com/SamuelSupe/AgentCD/issues/4)). Apply the updated CRDs, upgrade the controller and `agentctl`, then grant `rebaseline` to the intended operators. See the [verification results](docs/verification.md) and [upgrade instructions](docs/operations.md).
+**1.1.3** extends [audited rebaselining](docs/onboarding.md#rebaseline-an-adopted-application) from 1.1.2 ([#4](https://github.com/SamuelSupe/AgentCD/issues/4)) to [shared artifact pins](docs/onboarding.md#share-a-pin-with-an-init-container) ([#5](https://github.com/SamuelSupe/AgentCD/issues/5)). Set `spec.rebaseline.initContainer` to the loader name so AgentCD checks the same version in both containers on every ready backend.
+
+[Upgrade the CRDs, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before setting the field. Existing adoptions and `rebaseline` grants remain valid. See the [verification results](docs/verification.md).
 
 The controller runs per cluster and delegates traffic weighting to your Gateway implementation. See [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md).
 
