@@ -194,6 +194,7 @@ EN</a>
 <li>用声明更新静态版本、来源模板或风险约束。动态登记只改变目录，不会中止正在执行的发布或更新已选制品。已有稳定版时，变更部署槽、正式服务、预览服务、容器、端口、入口和 Secret 等拓扑字段会被阻止。更新运行中的应用声明可能中止当前发布，宜在应用空闲时操作。</li>
 </ol>
 <p>应用的 <code>spec.retention</code> 控制动态版本、运行记录和归档的保留。<code>spec.patrol</code> 控制稳定版巡检。<code>app_inspect(view=permissions)</code> 提供生效策略与 <code>canSubscribe</code>。<code>app_repair(mode=preview)</code> 检查当前差异，<code>app_inspect(view=live)</code> 的 <code>lastInspection</code> 是上次后台巡检的记录。详见<a href="../../../zh/docs/maintenance/">长期运行与修复</a>。</p>
+<p>若已接管的应用在外部完成紧急更新，并已独立核实所有后端，可<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线</a>。历史记录中的 <code>Rebaselined</code> 表示已接受现场版本，<code>from</code> 保留旧基线用于审计，<code>rollbackAvailable=false</code> 表示不能直接回退到旧基线。</p>
 <p><code>app_control</code> 支持 <code>active</code>、<code>suspended</code> 和 <code>archived</code>。暂停适用于维护窗口，归档用于停止后续发布并保留现场，二者都允许重新启用和查询历史，均禁止发起新的模板 Job。模式切换不会删除集群资源。对存在未结束任务的应用，先通过 <code>run_control</code> 管理当前任务。存在恢复锁时先处理恢复。可按以下方式归档，使用最新的 <code>appDigest</code> 和明确原因。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -623,12 +624,12 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.2</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

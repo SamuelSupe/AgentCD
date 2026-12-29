@@ -187,7 +187,7 @@
 <h2 id="connect-an-agent" data-alternate="接入-agent">Connect an agent<a class="anchor" aria-label="Section link" href="#connect-an-agent">#</a></h2>
 <ol>
 <li>Use the <a href="../docs/operations/">Linux installation guide</a> for a fresh cluster installation, or start a <a href="../docs/quickstart/">disposable demo</a>.</li>
-<li>Give the agent its own scoped identity and <a href="../files/skills/agentcd-mcp/SKILL.md">MCP skill</a> or <a href="../files/skills/agentcd-cli/SKILL.md">CLI skill</a>. The <a href="../docs/api/">API reference</a> covers the default 15 tools, 25 role extensions (40 tools total), 39 HTTP endpoints and lost responses.</li>
+<li>Give the agent its own scoped identity and <a href="../files/skills/agentcd-mcp/SKILL.md">MCP skill</a> or <a href="../files/skills/agentcd-cli/SKILL.md">CLI skill</a>. The <a href="../docs/api/">API reference</a> covers the 15 default tools, 26 role extensions (41 tools total), 40 HTTP operations and recovery after a lost response.</li>
 <li>Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.</li>
 </ol>
 <h2 id="deliver-and-recover" data-alternate="执行发布与恢复">Deliver and recover<a class="anchor" aria-label="Section link" href="#deliver-and-recover">#</a></h2>
@@ -201,6 +201,10 @@
 <tr>
 <td>Register a CI artifact, poll OCI tags or adopt single/multi-port &amp; <code>LoadBalancer</code> baselines</td>
 <td><a href="../docs/onboarding/">Artifacts and adoption</a></td>
+</tr>
+<tr>
+<td>Record a verified emergency update without restarting Pods</td>
+<td><a href="../docs/onboarding/#rebaseline-an-adopted-application">Rebaseline an adopted application</a></td>
 </tr>
 <tr>
 <td>Discover targets, configure lifecycle hooks, promote versions and undo a stable release</td>
@@ -224,10 +228,10 @@
 <li><a href="../docs/maintenance/">Retention, events and drift</a> covers per-target cursors, declarative <code>NotificationPolicy</code> (Feishu &amp; multi-destination webhooks), patrol and repair.</li>
 <li><a href="../docs/observability/">Platform observability</a> configures one-way OTLP export for the controller itself.</li>
 <li><a href="../docs/resilience/">High availability and recovery</a> covers failover, certificate changes, <code>management-v3</code> cold backups and restoration.</li>
-<li><a href="../docs/architecture/">Architecture</a> explains the 17-file Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.</li>
+<li><a href="../docs/architecture/">Architecture</a> explains the Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.</li>
 <li><a href="../docs/verification/">Release verification</a> lists reproducible checks, property-based security/invariant tests and their limits.</li>
 </ul>
-<p>Download the <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">1.1.1 release assets</a> for Linux AMD64 or ARM64. See <a href="../docs/operations/">installation and upgrades</a> for fresh installs and upgrades from 1.1.0 or 1.0.0.</p>
+<p>Download the <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">1.1.2 release assets</a> for Linux AMD64 or ARM64. See <a href="../docs/operations/">installation and upgrades</a> for fresh installs and upgrades from 1.1.1, 1.1.0 or 1.0.0.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><span></span><a href="../docs/quickstart/">
     <small>Next <svg aria-hidden="true"
@@ -252,12 +256,12 @@
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../docs/verification/">Verification · v1.1.1</a>
+      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../docs/verification/">Verification · v1.1.2</a>
       <div class="foot-links">
         <a href="../docs/quickstart/">Quickstart</a>
         <a href="../docs/architecture/">Architecture</a>
         <a href="../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

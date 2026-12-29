@@ -564,7 +564,7 @@ agentctl notification control shop/shipping <span class="hljs-attr">-f</span> no
     <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">300</span>
 </code></pre>
   </div><ul>
-<li>省略策略时按需查询。<code>monitor</code> 额外周期检查并通知。<code>enforce</code> 还会在计划和提交时检查，未通过时阻止新的托管发布。已接管应用登记和修复只核对各自所需镜像及原有现场约束。紧急回退仍可尝试。</li>
+<li>省略策略时按需查询。<code>monitor</code> 额外周期检查并通知。<code>enforce</code> 还会在计划和提交时检查，未通过时阻止新的托管发布。接管、重新确认基线和修复分别核对各自所需镜像及现场约束。紧急回退仍可尝试。</li>
 <li>周期为 5 到 86400 秒，默认 300。主副本对有稳定版、启用且空闲的应用独立检查，结果见 <code>app_inspect(view=live)</code> 的 <code>lastReadiness</code>。状态变化产生 <code>application.rollback_changed</code>。制品检查与现场巡检分别配置。</li>
 <li>按<a href="../../../zh/docs/onboarding/#管理员配置">仓库配置</a>启用 <code>AGENTCD_REGISTRY=1</code>。同一应用与仓库已有轮询来源时直接复用。仅需读取清单时，在 <code>agentcd-registry</code> 的 <code>sources.json</code> 合并以下来源，无需配置轮询间隔。一个目标可关联多个不同仓库，最多一个来源执行标签轮询。</li>
 </ul>
@@ -731,7 +731,7 @@ agentctl release plan shop/shipping <span class="hljs-attr">--release-version</s
   </div><div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>模式</th>
-<th>托管发布、接管已有应用、稳定版修复</th>
+<th>托管发布、接管已有应用、重新确认基线、稳定版修复</th>
 <th>托管发布等待决策时</th>
 </tr>
 </thead>
@@ -821,11 +821,12 @@ agentctl release plan shop/shipping <span class="hljs-attr">--release-version</s
   </div><p>发起者需 <code>read</code>、<code>propose</code> 及原操作所需的完整权限。按需单独授予收件箱的 <code>subscribe</code>、投递处置的 <code>delivery</code>、协作的 <code>coordinate</code>。不要用同一身份模拟多名审阅者。调用 <code>app_inspect(view=permissions)</code>、<code>approval_get</code> 和 <code>run_context</code> 检查当前视角。服务端在应用命令时再次授权。</p>
 <h3 id="从预览到执行" data-alternate="from-preview-to-execution">从预览到执行<a class="anchor" aria-label="本节链接" href="#从预览到执行">#</a></h3>
 <ol>
-<li>用 <code>release_plan</code>、<code>app_adopt(mode=preview)</code> 或 <code>app_repair(mode=preview)</code> 检查实际变更，确认预览允许执行，保存精确的 <code>previewDigest</code>。准备可核实的证据引用，最多 8 条，每条 256 字节，整个数组序列化后最多 1024 字节。理由最多 512 字节。不要写入凭据。外部引用的业务含义由评审方核实。</li>
-<li>需要独立审批时用 <code>approval_request</code> 提案，<code>mode</code> 为 <code>release</code>、<code>adopt</code> 或 <code>repair</code>。前两种要传 <code>releaseVersion</code>，修复时省略。每个应用同时只允许一张待审或已批准的提案。收到回执后用 <code>approval_get</code> 查看顶层 <code>status</code>、<code>required</code>、<code>windowOpen</code> 以及 <code>proposal</code> 中的发起人、变更资源、摘要、截止时间与已有投票。</li>
+<li>用 <code>release_plan</code>、<code>app_adopt(mode=preview)</code>、<code>app_rebaseline(mode=preview)</code> 或 <code>app_repair(mode=preview)</code> 检查实际变更，确认预览允许执行，保存精确的 <code>previewDigest</code>。准备可核实的证据引用，最多 8 条，每条 256 字节，整个数组序列化后最多 1024 字节。理由最多 512 字节。不要写入凭据。外部引用的业务含义由评审方核实。</li>
+<li>需要独立审批时用 <code>approval_request</code> 提案，<code>mode</code> 为 <code>release</code>、<code>adopt</code>、<code>rebaseline</code> 或 <code>repair</code>。除 <code>repair</code> 外均须传 <code>releaseVersion</code>。每个应用同时只允许一张待审或已批准的提案。收到回执后用 <code>approval_get</code> 查看顶层 <code>status</code>、<code>required</code>、<code>windowOpen</code> 以及 <code>proposal</code> 中的发起人、变更资源、摘要、截止时间与已有投票。</li>
 <li>其他身份核对后用 <code>approval_review</code> 传入 <code>approvalDigest</code>、<code>reason</code> 与 <code>mode=approve</code> 或 <code>reject</code>。同一身份只能投一次，任一拒绝终止本提案。仅原发起者可用 <code>withdraw</code> 撤回待审或已批准的提案。</li>
 <li>原发起者在窗口内把同一个 <code>previewDigest</code> 与 <code>proposal.approvalDigest</code> 交给原操作。服务端校验目标、身份、操作、版本、现场预览、权限版本与有效期。启动后状态为 <code>Consumed</code>，<code>consumedBy</code> 指向执行任务。丢失回复时用原请求 ID 和原内容找回结果。发生拒绝、撤回、过期或现场变化后重新评估变更，不能用旧票批准新计划。</li>
 </ol>
+<p><a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认已接管应用的基线</a>从预览开始就需要至少一条独立核验的证据引用，<code>autonomous</code> 模式也一样。需要独立审批时，评审者应将 <code>approval_get</code> 中的 <code>proposal.rebaseline</code> 与各后端的验收证据比对，核实版本变化、资源 UID、具体差异和无法回退的限制。确认时须保留获批的理由、证据引用及其原始顺序。</p>
 <p>以下是提案方的 CLI 示例。已读取 <code>preview</code>，并核实 <code>evidence</code> 能定位到本次版本的验收记录。评审和提交分别执行，不能以收到提案回执代替审批结果。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -1146,7 +1147,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 <h2 id="紧急恢复" data-alternate="emergency-recovery">紧急恢复<a class="anchor" aria-label="本节链接" href="#紧急恢复">#</a></h2>
 <p>优先读 <code>app_inspect(view=diagnosis)</code>、<code>run_context</code> 和 <code>rollback_readiness</code>。核实当前控制方、已完成的写入、未知副作用、来源快照及线上后端。按<a href="../../../zh/docs/applications/">回退流程</a>选择当前任务的回退或以历史任务为来源发起恢复。</p>
 <p>回退独立检查原有的 <code>rollback</code>、必要时的 <code>rollbackCreated</code>、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。</p>
-<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
+<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.2/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1188,12 +1189,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.2</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

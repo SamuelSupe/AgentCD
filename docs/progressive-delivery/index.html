@@ -425,7 +425,7 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
 <li>A historical rollback requires the current stable source run. For failed recovery, address the blocker and resume the recorded work. See <a href="../../docs/workflows/">control</a> and <a href="../../docs/api/#lost-response-or-missing-local-record">request recovery</a>.</li>
 </ul>
 <h2 id="independent-observability-exercise" data-alternate="独立观测演练">Independent observability exercise<a class="anchor" aria-label="Section link" href="#independent-observability-exercise">#</a></h2>
-<p>The <a href="../../docs/verification/">1.1.1 verification</a> runs Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.</p>
+<p>The <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/verification.md">1.1.1 verification</a> ran Prometheus outside the controller. An external client sends HTTP requests through the real test entry point, reads version and configuration from the demo service, and records latency, status and simulated order acceptance. It queries a window after readiness. The sample counts, time windows and values apply only to this isolated fixture. You can change the external platform without changing the controller, release policy or CRDs.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/applications/">
     <small><svg aria-hidden="true"
@@ -467,12 +467,12 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

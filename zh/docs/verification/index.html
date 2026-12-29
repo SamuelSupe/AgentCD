@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.1 验收记录 · AgentCD 文档</title>
-  <meta name="description" content="1.1.1 所含修复已通过稳定性回归。测试从 v1.1.0（cc992d5）开始，在原标签上复现了 MCP 收件箱返回 503 INVALID_RESPONSE、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文">
+  <title>AgentCD 1.1.2 验收记录 · AgentCD 文档</title>
+  <meta name="description" content="本版支持重新确认已接管应用的基线。针对 Issue #4，在 OrbStack 的 Linux ARM64 虚拟机内，使用真实 Kubernetes 资源、实际下载的测试程序和 HTTP 流量验证了外部紧急更新后的处理流程。">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../../docs/verification/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,9 +182,101 @@ EN</a>
   <path d="m9 18 6-6-6-6" />
 </svg>
  版本</div>
-        <article><h1>AgentCD 1.1.1 验收记录</h1>
+        <article><h1>AgentCD 1.1.2 验收记录</h1>
+<p>本版支持<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认已接管应用的基线</a>。针对 <a href="https://github.com/SamuelSupe/AgentCD/issues/4">Issue #4</a>，在 OrbStack 的 Linux ARM64 虚拟机内，使用真实 Kubernetes 资源、实际下载的测试程序和 HTTP 流量验证了外部紧急更新后的处理流程。</p>
+<h2 id="112-基线确认与回退" data-alternate="112-rebaselining-and-rollback">1.1.2 基线确认与回退<a class="anchor" aria-label="本节链接" href="#112-基线确认与回退">#</a></h2>
+<p>在 Kind 0.30.0、Kubernetes 1.34.0 的单节点集群中运行了两个控制器副本和两个应用 Pod。测试程序用同一摘要的镜像下载不同版本的可执行文件，独立核对每个 Pod 的 <code>/proc/1/exe</code> 与本地构建产物的 SHA-256。以下结果来自同一次运行，详细断言见 <code>test/e2e/rebaseline.py</code>，运行时输出证据目录和 <code>results.jsonl</code>。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>场景</th>
+<th>实测结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>复现与确认</td>
+<td>外部将变量从 v1 改为 v2，替换 Pod 后出现漂移。只读巡检拒绝修复，重复接管失败。经独立审批确认后，稳定版本变为 v2，巡检为 <code>Healthy</code>。确认期间 Deployment 和 Service 的 UID 与规格、Pod UID 均未改变，12 次 HTTP 抽样均返回 v2。</td>
+</tr>
+<tr>
+<td>拒绝与重放</td>
+<td>缺少权限、归属冲突、制品不符、外来 EndpointSlice、过期预览和替换证据均被拒绝，原基线不变。更换主控制器后，用原请求 ID 重放得到同一任务，变更请求内容被拒绝。</td>
+</tr>
+<tr>
+<td>发布与回退</td>
+<td>无法直接回退至 v1。普通发布拒绝复用加载镜像或显式依赖版本变量的制品。独立镜像 v3 晋升后，故意让原槽漂移，回退在切流前失败，v3 继续服务。恢复锁阻止重新确认。核实并恢复原槽后，同一次回退成功返回 v2。</td>
+</tr>
+<tr>
+<td>再次确认</td>
+<td>按显式映射将运行中的 v4 确认为 <code>hotfix-4</code>，历史链仍指向前一次回退记录。重定义已确认过的 v2 被拒绝。</td>
+</tr>
+</tbody>
+</table></div><p>专项测试使用集群内 HTTP 服务，未覆盖云负载均衡或跨节点故障。HTTP 抽样仅代表采样时刻。</p>
+<h2 id="112-验证与复现" data-alternate="112-checks-and-reproduction">1.1.2 验证与复现<a class="anchor" aria-label="本节链接" href="#112-验证与复现">#</a></h2>
+<p>单独进行的滚动升级演练先用 1.1.1 控制器和 CLI 接管 v1。外部升级至 v2 后，再将 CRD 和两个控制器副本升级到 1.1.2。主副本发生切换，控制器 Deployment 的 UID、原发布记录和漂移报告均保留。授予专用权限前，新 CLI 收到 <code>FORBIDDEN</code>。授权后确认成功，原发布链保留，巡检结果为 <code>Healthy</code>。升级和确认期间，应用 Pod 和 Service 均未改变。</p>
+<p>CLI 和 OpenAPI 校验覆盖 15 个默认工具、全部 41 个工具、82 份输入输出 Schema 和 40 个 HTTP 操作。下方专项测试从新集群开始。若要复现上述跨版本演练，在已接管应用出现可核实的外部漂移后，按<a href="../../../zh/docs/operations/">升级说明</a>更新控制器，再按<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线的步骤</a>核验并提交。</p>
+<p>在 <code>v1.1.2</code> 源码根目录运行以下检查。环境使用 Go 1.27.5、Node.js 20、Python 3、Docker、Kind 和 kubectl。按<a href="../../../zh/docs/quickstart/">快速开始</a>准备工具和 Python <code>jsonschema</code>，将平台测试所需的仓库和采集器路径改为本机文件的绝对路径。两套集群测试各自创建并清理独立的 Kind 集群。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>make verify
+go <span class="hljs-built_in">test</span> <span class="hljs-attr">-count</span>=1 <span class="hljs-attr">-tags</span>=integration <span class="hljs-attr">-run</span> <span class="hljs-string">&#x27;^TestLifecycleYear$&#x27;</span> ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(<span class="hljs-built_in">cd</span> dist &amp;&amp; <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> agentcd-1.1.2-SHA256SUMS)
+</code></pre>
+  </div><h2 id="111-历史验收记录" data-alternate="historical-verification-for-111">1.1.1 历史验收记录<a class="anchor" aria-label="本节链接" href="#111-历史验收记录">#</a></h2>
+<p>以下记录仅适用于 1.1.1。</p>
 <p>1.1.1 所含修复已通过稳定性回归。测试从 <code>v1.1.0</code>（<code>cc992d5</code>）开始，在原标签上复现了 MCP 收件箱返回 <code>503 INVALID_RESPONSE</code>、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文件重跑全部场景。</p>
-<h2 id="验收范围" data-alternate="coverage">验收范围<a class="anchor" aria-label="本节链接" href="#验收范围">#</a></h2>
+<h3 id="验收范围" data-alternate="coverage">验收范围<a class="anchor" aria-label="本节链接" href="#验收范围">#</a></h3>
 <p>2026 年 12 月 29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20、Python 3.13.7。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -210,7 +302,7 @@ EN</a>
 <td>双语站点通过链接、搜索、契约检查和 14 项测试。Linux ARM64 与 AMD64 离线包、源码、技能、站点、OpenAPI 及两份工具契约共 8 项 SHA-256 校验通过。</td>
 </tr>
 </tbody>
-</table></div><h2 id="kind-稳定性回归" data-alternate="stability-results-in-kind">Kind 稳定性回归<a class="anchor" aria-label="本节链接" href="#kind-稳定性回归">#</a></h2>
+</table></div><h3 id="kind-稳定性回归" data-alternate="stability-results-in-kind">Kind 稳定性回归<a class="anchor" aria-label="本节链接" href="#kind-稳定性回归">#</a></h3>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>场景</th>
@@ -264,7 +356,7 @@ EN</a>
 </tr>
 </tbody>
 </table></div><p>另用模拟时钟执行 Go 集成测试，在 365 个模拟日内处理 3,650 个版本，重启控制器 15 次。</p>
-<h2 id="复现步骤" data-alternate="reproduce-the-checks">复现步骤<a class="anchor" aria-label="本节链接" href="#复现步骤">#</a></h2>
+<h3 id="复现步骤" data-alternate="reproduce-the-checks">复现步骤<a class="anchor" aria-label="本节链接" href="#复现步骤">#</a></h3>
 <p>先按<a href="../../../zh/docs/quickstart/">快速开始</a>准备 Linux 工具，安装支持 Draft 2020-12 的 Python <code>jsonschema</code>。在 <code>v1.1.1</code> 源码根目录执行，将外部二进制路径换成实际绝对路径，<code>etcdutl</code> 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -393,7 +485,7 @@ python3 <span class="hljs-built_in">test</span>/e2e/session_size.py catalog
 python3 <span class="hljs-built_in">test</span>/e2e/session_size.py shipping
 python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span class="hljs-attr">--clients</span> 8 <span class="hljs-attr">--rounds</span> 30
 </code></pre>
-  </div><h2 id="如何解读结果" data-alternate="interpreting-the-results">如何解读结果<a class="anchor" aria-label="本节链接" href="#如何解读结果">#</a></h2>
+  </div><h3 id="如何解读结果" data-alternate="interpreting-the-results">如何解读结果<a class="anchor" aria-label="本节链接" href="#如何解读结果">#</a></h3>
 <p>HTTP 入口、独立 Prometheus 和本地 HTTPS 接收端实际运行，业务数据来自模拟服务，决策由自动化外部客户端提交。本轮未接入自主大模型、真实飞书或云厂商负载均衡数据面，也未进行生产环境长时间负载测试。HTTP 抽样无法证明切流瞬间零中断。上线前请在目标环境验证容量、恢复时间、Gateway、仓库、身份和外部观测。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/resilience/">
@@ -415,16 +507,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  上一篇</small>
     <strong>高可用与恢复</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#验收范围">验收范围</a><a class="h2" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h2" href="#复现步骤">复现步骤</a><a class="h2" href="#如何解读结果">如何解读结果</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-验证与复现">1.1.2 验证与复现</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.1</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.2</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

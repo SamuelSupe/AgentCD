@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.1 verification · AgentCD Docs</title>
-  <meta name="description" content="The stability checks passed for the fixes included in 1.1.1. Testing started from v1.1.0 (cc992d5), where the MCP inbox could return 503 INVALID">
+  <title>AgentCD 1.1.2 verification · AgentCD Docs</title>
+  <meta name="description" content="This release supports rebaselining an adopted application. To verify issue #4, we exercised an external emergency update on actual Kubernetes re">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,9 +182,101 @@
   <path d="m9 18 6-6-6-6" />
 </svg>
  Release</div>
-        <article><h1>AgentCD 1.1.1 verification</h1>
+        <article><h1>AgentCD 1.1.2 verification</h1>
+<p>This release supports <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaselining an adopted application</a>. To verify <a href="https://github.com/SamuelSupe/AgentCD/issues/4">issue #4</a>, we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.</p>
+<h2 id="112-rebaselining-and-rollback" data-alternate="112-基线确认与回退">1.1.2 rebaselining and rollback<a class="anchor" aria-label="Section link" href="#112-rebaselining-and-rollback">#</a></h2>
+<p>Two controller replicas and two application Pods ran on a single Kind 0.30.0 node with Kubernetes 1.34.0. The same digest-pinned image downloaded different executables. The test compared the SHA-256 of each Pod's <code>/proc/1/exe</code> with the local build. The results below come from a single run of <code>test/e2e/rebaseline.py</code>. The harness prints the evidence directory containing <code>results.jsonl</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Scenario</th>
+<th>Observed result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reproduce and confirm</td>
+<td>An external v1 to v2 variable change replaced the Pods and triggered drift. Notify-only repair and repeat adoption were blocked. Independent approval and confirmation established a healthy v2 baseline. Deployment and Service UIDs and specs and both Pod UIDs stayed unchanged during confirmation. All 12 HTTP samples returned v2.</td>
+</tr>
+<tr>
+<td>Reject and replay</td>
+<td>Missing authorization, changed ownership, a mismatched artifact, a foreign EndpointSlice, a stale preview and substituted evidence left the old baseline intact. After a leader change, the original request ID returned the same run. A conflicting payload was rejected.</td>
+</tr>
+<tr>
+<td>Promote and roll back</td>
+<td>Direct rollback to v1 was unavailable. Normal releases using the loader or an explicitly mapped pin were rejected. After promoting a self-contained v3 image, drift in the original slot stopped rollback before any traffic switch. v3 kept serving. Recovery blocked rebaselining. After correcting and verifying the slot, the same rollback completed to v2.</td>
+</tr>
+<tr>
+<td>Confirm again</td>
+<td>A declared mapping identified binary v4 as <code>hotfix-4</code> and retained the rollback as the preceding history entry. Reassigning the previously confirmed v2 was rejected.</td>
+</tr>
+</tbody>
+</table></div><p>This test used in-cluster HTTP. It did not cover cloud load balancers or cross-node failure. The HTTP samples apply only to the sampled requests.</p>
+<h2 id="112-checks-and-reproduction" data-alternate="112-验证与复现">1.1.2 checks and reproduction<a class="anchor" aria-label="Section link" href="#112-checks-and-reproduction">#</a></h2>
+<p>In a separate rolling upgrade, the 1.1.1 controller and CLI adopted v1. After the external change to v2, we upgraded the CRDs and both controller replicas to 1.1.2. The Deployment UID, prior release and drift report survived the leadership change. The new CLI received <code>FORBIDDEN</code> until the operator received the explicit grant. Confirmation then retained the original release link and reported <code>Healthy</code>. The application Pods and Service stayed unchanged throughout the upgrade and confirmation.</p>
+<p>The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. The upgrade exercise was separate from the fresh-cluster test below. To repeat it, <a href="../../docs/operations/">upgrade an adopted application</a> after verifying external drift and follow the <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline procedure</a>.</p>
+<p>Run these commands from the <code>v1.1.2</code> source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the <a href="../../docs/quickstart/">quickstart tools</a> and Python <code>jsonschema</code>. Supply absolute paths to the registry and collector executables. Each cluster suite creates and cleans up its own Kind cluster.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>make verify
+go <span class="hljs-built_in">test</span> <span class="hljs-attr">-count</span>=1 <span class="hljs-attr">-tags</span>=integration <span class="hljs-attr">-run</span> <span class="hljs-string">&#x27;^TestLifecycleYear$&#x27;</span> ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(<span class="hljs-built_in">cd</span> dist &amp;&amp; <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> agentcd-1.1.2-SHA256SUMS)
+</code></pre>
+  </div><h2 id="historical-verification-for-111" data-alternate="111-历史验收记录">Historical verification for 1.1.1<a class="anchor" aria-label="Section link" href="#historical-verification-for-111">#</a></h2>
+<p>The results below apply only to 1.1.1.</p>
 <p>The stability checks passed for the fixes included in 1.1.1. Testing started from <code>v1.1.0</code> (<code>cc992d5</code>), where the MCP inbox could return <code>503 INVALID_RESPONSE</code> and a suspended leader could leave the replica pair unable to regain readiness. We reran affected suites in batches as fixes landed. The results below span several builds. No single release binary ran every scenario.</p>
-<h2 id="coverage" data-alternate="验收范围">Coverage<a class="anchor" aria-label="Section link" href="#coverage">#</a></h2>
+<h3 id="coverage" data-alternate="验收范围">Coverage<a class="anchor" aria-label="Section link" href="#coverage">#</a></h3>
 <p>The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20 and Python 3.13.7.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -210,7 +302,7 @@
 <td>The bilingual site passed link, search and contract checks and 14 tests. Eight SHA-256 checks passed for the Linux ARM64 and AMD64 bundles, source, skills, website, OpenAPI and two tool schemas.</td>
 </tr>
 </tbody>
-</table></div><h2 id="stability-results-in-kind" data-alternate="kind-稳定性回归">Stability results in Kind<a class="anchor" aria-label="Section link" href="#stability-results-in-kind">#</a></h2>
+</table></div><h3 id="stability-results-in-kind" data-alternate="kind-稳定性回归">Stability results in Kind<a class="anchor" aria-label="Section link" href="#stability-results-in-kind">#</a></h3>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Scenario</th>
@@ -264,7 +356,7 @@
 </tr>
 </tbody>
 </table></div><p>A separate Go integration test used a simulated clock to process 3,650 versions over 365 days with 15 controller restarts.</p>
-<h2 id="reproduce-the-checks" data-alternate="复现步骤">Reproduce the checks<a class="anchor" aria-label="Section link" href="#reproduce-the-checks">#</a></h2>
+<h3 id="reproduce-the-checks" data-alternate="复现步骤">Reproduce the checks<a class="anchor" aria-label="Section link" href="#reproduce-the-checks">#</a></h3>
 <p>Prepare the Linux <a href="../../docs/quickstart/">quickstart tools</a> and Python <code>jsonschema</code> with Draft 2020-12 support. Run from the <code>v1.1.1</code> source root. Supply absolute paths to compatible executables, including <code>etcdutl</code> matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -393,7 +485,7 @@ python3 <span class="hljs-built_in">test</span>/e2e/session_size.py catalog
 python3 <span class="hljs-built_in">test</span>/e2e/session_size.py shipping
 python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span class="hljs-attr">--clients</span> 8 <span class="hljs-attr">--rounds</span> 30
 </code></pre>
-  </div><h2 id="interpreting-the-results" data-alternate="如何解读结果">Interpreting the results<a class="anchor" aria-label="Section link" href="#interpreting-the-results">#</a></h2>
+  </div><h3 id="interpreting-the-results" data-alternate="如何解读结果">Interpreting the results<a class="anchor" aria-label="Section link" href="#interpreting-the-results">#</a></h3>
 <p>The HTTP entry point, independent Prometheus and local HTTPS receivers ran against simulated business data. Automated external clients made decisions. These tests did not exercise autonomous language models, live Feishu delivery, cloud load balancer data planes or sustained production load. HTTP samples cannot establish uninterrupted traffic during cutover. Before rollout, validate capacity, recovery time, Gateway, registry, identities and external monitoring in your target environment.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/resilience/">
@@ -415,16 +507,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#coverage">Coverage</a><a class="h2" href="#stability-results-in-kind">Stability results in Kind</a><a class="h2" href="#reproduce-the-checks">Reproduce the checks</a><a class="h2" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-checks-and-reproduction">1.1.2 checks and reproduction</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

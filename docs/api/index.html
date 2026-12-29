@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent API reference · AgentCD Docs</title>
-  <meta name="description" content="Run agentctl schema for the 15 default MCP tools, agentctl schema --all for all 40, or agentctl schema run_decide to inspect one input and outpu">
+  <meta name="description" content="In AgentCD 1.1.2, agentctl schema lists the 15 default MCP tools. agentctl schema --all includes 26 role extensions for 41 tools in total. Run a">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../docs/api/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,7 +222,8 @@ Operation lookup</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>Run <code>agentctl schema</code> for the 15 default MCP tools, <code>agentctl schema --all</code> for all 40, or <code>agentctl schema run_decide</code> to inspect one input and output schema. <code>agentctl openapi</code> covers 39 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+  </nav><p>In AgentCD 1.1.2, <code>agentctl schema</code> lists the 15 default MCP tools. <code>agentctl schema --all</code> includes 26 role extensions for 41 tools in total. Run <code>agentctl schema run_decide</code> to inspect one input and output schema. <code>agentctl openapi</code> covers 40 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+<p>New in 1.1.2, <code>app_rebaseline</code> is available through the <code>onboarding</code> role. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> before granting the separate <code>rebaseline</code> permission.</p>
 <h2 id="operation-lookup" data-alternate="接口速查">Operation lookup<a class="anchor" aria-label="Section link" href="#operation-lookup">#</a></h2>
 <p>The table lists unconditional requirements. Check the schema for alternatives, conditional fields, enums and limits. Pass the application as <code>namespace/app</code> on the CLI. With HTTP, substitute path variables, put the remaining GET fields in the query string and POST fields in the JSON body.</p>
 <div class="reference">
@@ -247,7 +248,7 @@ Operation lookup</a>
         <option value="">All methods</option>
         <option value="GET">GET</option><option value="LOCAL">Local</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">40 operations</output>
+      <output aria-live="polite">41 operations</output>
     </div>
     <table aria-label="MCP tools, HTTP endpoints, and CLI commands">
       <thead><tr><th>MCP tool</th><th>HTTP endpoint</th><th>CLI command</th></tr></thead>
@@ -331,6 +332,11 @@ Operation lookup</a>
       <th scope="row"><a href="#app_adopt">app_adopt</a> <small>onboarding</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/adopt</code></td>
       <td><code>agentctl app adopt</code><small>Required · target, mode</small></td>
+    </tr>
+    <tr id="app_rebaseline" data-method="POST">
+      <th scope="row"><a href="#app_rebaseline">app_rebaseline</a> <small>onboarding</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/rebaseline</code></td>
+      <td><code>agentctl app rebaseline</code><small>Required · target, mode, releaseVersion, evidenceRefs</small></td>
     </tr>
     <tr id="app_control" data-method="POST">
       <th scope="row"><a href="#app_control">app_control</a> <small>management</small></th>
@@ -474,6 +480,13 @@ Operation lookup</a>
 <li>Read <code>resourceVerification</code> separately from <code>businessVerdict</code> and <code>verdictSource</code>. Only an external statement sets the business result. An earlier stage or an independent vote cannot imply final success. Without a final verdict expect <code>NotEvaluated</code>. Restoration preserves the rejection.</li>
 <li>Check <code>recovery</code>, <code>requiresAction</code>, <code>circuit</code> and <code>rollbackScope</code>. Review <code>rollbackLimits</code> and <code>externalReviewRequired</code> before assuming a database or other external effect was undone.</li>
 </ul>
+<h3 id="rebaseline-after-an-emergency-update" data-alternate="紧急更新后重新确认基线">Rebaseline after an emergency update<a class="anchor" aria-label="Section link" href="#rebaseline-after-an-emergency-update">#</a></h3>
+<p>Use <a href="../../docs/onboarding/#rebaseline-an-adopted-application">the rebaseline procedure</a> after independently verifying the new version on every backend of an adopted application. Check <code>app_inspect(view=permissions).canRebaselinePlan</code> first. The preview checks resource permissions and live state.</p>
+<ol>
+<li>For <code>mode=preview</code>, send only <code>target</code>, <code>mode</code>, <code>releaseVersion</code> and 1–8 <code>evidenceRefs</code>. Omit the HTTP <code>Idempotency-Key</code>. Compare <code>previous</code>, <code>proposed</code>, <code>differences</code>, <code>backends</code> and <code>liveDigest</code>. Rebaselining provides no rollback to the previous version (<code>rollbackAvailable=false</code>).</li>
+<li>For <code>mode=apply</code>, keep the same target, version and ordered references. Add the <code>previewDigest</code> from an allowed preview and a nonempty <code>reason</code>. If <a href="../../docs/autonomy/#from-preview-to-execution">approval</a> is required, first request it with <code>mode=rebaseline</code> and include the approved <code>approvalDigest</code> when applying. Send one HTTP <code>Idempotency-Key</code> per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.</li>
+<li>A successful run returns <code>outcome.deliveryOutcome=Rebaselined</code> and <code>outcome.driftStatus=Healthy</code>. See <code>run_context(view=full).run.release.rebaseline</code> for the audit record and <code>release_history</code> for the previous version in <code>from</code>. Check the live application again.</li>
+</ol>
 <h3 id="rollback" data-alternate="回退">Rollback<a class="anchor" aria-label="Section link" href="#rollback">#</a></h3>
 <p>Choose one form of <code>release_rollback</code>. Recover a lost response with the original business request ID.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
@@ -531,7 +544,7 @@ Operation lookup</a>
 <h2 id="role-extensions" data-alternate="按角色扩展">Role extensions<a class="anchor" aria-label="Section link" href="#role-extensions">#</a></h2>
 <p>Use <code>agentctl mcp --roles approval,collaboration</code> or <code>AGENTCD_MCP_ROLES</code>. <code>all</code> selects all eligible roles. Use <code>identity_get(view=permissions)</code> and refresh <code>tools/list</code> when grants change. The client filters extensions and rechecks eligibility at call time. The server authorizes each target, action and resource independently of tool visibility.</p>
 <ul>
-<li><code>onboarding</code>, <code>management</code>, <code>artifacts</code> and <code>governance</code> cover adoption, lifecycle changes, registration and drift repair respectively.</li>
+<li><code>onboarding</code> covers adoption and rebaselining with separate <code>adopt</code> and <code>rebaseline</code> grants. <code>management</code>, <code>artifacts</code> and <code>governance</code> cover lifecycle changes, registration and drift repair respectively.</li>
 <li><code>approval</code> enables independent change and gate reviews. <code>collaboration</code> covers claims, transfers and leases. See <a href="../../docs/autonomy/">coordination</a>.</li>
 <li><code>operations</code> covers subscriptions, <code>NotificationPolicy</code> preview/status/per-destination recovery (<code>notification_preview</code>, <code>notification_status</code>, <code>notification_control</code>), legacy Webhook delivery, archives, capacity and rollback readiness. <code>diagnostics</code> exposes run deltas, revisions, targets and request records.</li>
 </ul>
@@ -974,6 +987,16 @@ Wrap</button>
 </tr>
 <tr>
 <td>409</td>
+<td><code>REBASELINE_CONFLICT</code>, <code>AMBIGUOUS_VERSION</code>, <code>ARTIFACT_MISMATCH</code></td>
+<td>Compare the adopted fingerprint and declared version with the live image, version pin and other template fields. Investigate any additional change.</td>
+</tr>
+<tr>
+<td>409</td>
+<td><code>BACKENDS_CONVERGING</code></td>
+<td>Wait for every Service to select the same ready Pods. Verify all backends again before previewing.</td>
+</tr>
+<tr>
+<td>409</td>
 <td><code>APP_INACTIVE</code>, <code>RECOVERY_REQUIRED</code>, <code>CIRCUIT_OPEN</code></td>
 <td>Resolve lifecycle or recovery work before starting another release.</td>
 </tr>
@@ -1096,16 +1119,16 @@ Wrap</button>
 </small>
     <strong>Architecture</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#rebaseline-after-an-emergency-update">Rebaseline after an emergency update</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

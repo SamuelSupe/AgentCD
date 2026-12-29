@@ -817,6 +817,7 @@ Wrap</button>
 <li>Grant the confirmer <code>read</code>, <code>repair</code> and the relevant resource actions. Grant <code>system:agentcd:repair</code> separately for automatic repairs. Limit it to the intended application and resources.</li>
 <li>A preview digest binds the caller, grants, declaration, stable generation and differences. Use a fresh preview for this identity. <code>lastInspection</code> is diagnostic only. Execution rechecks leadership and permissions and reads back ambiguous writes. Repair runs have a five-minute limit.</li>
 </ul>
+<p>Patrol never accepts a changed adoption fingerprint as the new baseline. For this drift, an explicit repair preview reports <code>POLICY_READ_ONLY</code> in <code>notify</code> or <code>ignore</code> mode and <code>MANUAL_INTERVENTION</code> in <code>approval</code> or <code>auto</code> mode. If a loader downloads the application at startup, <code>observedVersion</code> alone cannot verify the running binary. To keep an intentional emergency update, independently verify each backend and <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline the adopted application</a>. Leave the patrol policy in place.</p>
 <p>In approval mode <code>CONFIRMATION_REQUIRED</code> prompts a caller-specific preview. The patrol subject needs no automatic write permission for this mode. Respect any additional <a href="../../docs/autonomy/">approval policy</a>. Set <code>preview</code> to the reviewed digest.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -917,12 +918,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.1</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
