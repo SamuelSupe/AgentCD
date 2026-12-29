@@ -578,7 +578,7 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
   </div><p>若已经从同一次预览核实了版本与摘要，也可用 <code>agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest &quot;$DIGEST&quot; --reason &quot;$REASON&quot;</code> 提交。文件和命令行参数中的目标必须一致。</p>
 <ol start="6">
-<li>确认 <code>stableVerified=true</code>，再为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 <code>LoadBalancer</code> Service 仅原地更新 <code>spec.selector</code>，完整保留 <code>type</code>、<code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code>、<code>externalTrafficPolicy</code>、<code>allocateLoadBalancerNodePorts</code> 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。</li>
+<li>确认 <code>stableVerified=true</code>。若<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">与初始化容器共享制品版本</a>，请在外部同步更新两处版本，核验后再确认基线。普通发布须为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 <code>LoadBalancer</code> Service 仅原地更新 <code>spec.selector</code>，完整保留 <code>type</code>、<code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code>、<code>externalTrafficPolicy</code>、<code>allocateLoadBalancerNodePorts</code> 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。</li>
 </ol>
 <h3 id="多端口与-loadbalancer-蓝绿接管" data-alternate="multi-port-and-loadbalancer-blue-green-adoption">多端口与 LoadBalancer 蓝绿接管<a class="anchor" aria-label="本节链接" href="#多端口与-loadbalancer-蓝绿接管">#</a></h3>
 <p>蓝绿应用可用 <code>spec.ports</code>（1 至 8 个命名 TCP 端口，含 <code>name</code>、<code>port</code>、<code>containerPort</code> 与可选 <code>targetPortName</code>）替代单个 <code>port</code>/<code>servicePort</code>，并用 <code>spec.services</code>（1 至 8 项，按端口名引用子集）替代单个 <code>service</code>。参见 <a href="../../../files/examples/onboarding/rgnix.yaml">rgnix.yaml</a>。</p>
@@ -602,15 +602,17 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 <li>接管提交前中断会清理未确认的占用并重新校验。提交后中断会从管理记录补齐原 UID 的绑定。新建同名对象不会继承原资源身份。接管现场没有跨 Kubernetes 对象的事务锁，接管后仍需校验稳定状态。</li>
 </ul>
 <h2 id="重新确认已接管应用的基线" data-alternate="rebaseline-an-adopted-application">重新确认已接管应用的基线<a class="anchor" aria-label="本节链接" href="#重新确认已接管应用的基线">#</a></h2>
-<p>当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 <code>app_rebaseline</code> 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 <code>notify</code> 巡检策略。首次接管仍用 <code>app_adopt</code>。如果打算把现场恢复到原基线，请参阅<a href="../../../zh/docs/maintenance/">漂移与修复</a>。</p>
-<p><a href="../../../zh/docs/operations/#主备切换和维护">升级到 AgentCD 1.1.2</a> 时，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 <code>ReleasePolicy</code> 中单独授予执行者 <code>rebaseline</code>。还需要 <code>read</code>、<code>deploy</code>、<code>service</code>、<code>endpoints</code> 和相应的镜像、副本、配置与路由权限。仅有 <code>adopt</code> 或 <code>repair</code> 无法确认新基线。按需另授 <code>propose</code> 和独立评审权限。</p>
+<p>当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 <code>app_rebaseline</code> 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 <code>notify</code> 巡检策略。首次接管仍用 <code>app_adopt</code>。若模板还包含制品以外的变更，请参阅<a href="../../../zh/docs/maintenance/#恢复已接管应用的模板">恢复已接管应用的模板</a>。</p>
+<p><a href="../../../zh/docs/operations/#主备切换和维护">升级时</a>，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 <code>ReleasePolicy</code> 中单独授予执行者 <code>rebaseline</code>。还需要 <code>read</code>、<code>deploy</code>、<code>service</code>、<code>endpoints</code> 和相应的镜像、副本、配置与路由权限。仅有 <code>adopt</code> 或 <code>repair</code> 无法确认新基线。按需另授 <code>propose</code> 和独立评审权限。</p>
 <h3 id="核对现场和制品" data-alternate="verify-the-live-artifact">核对现场和制品<a class="anchor" aria-label="本节链接" href="#核对现场和制品">#</a></h3>
 <ol>
 <li>暂停其他写入方。当前稳定版本必须来自接管或上一次重新确认，应用须为 <code>active</code>，没有正在执行的发布、未决操作或恢复锁。新版本须已登记。只有原槽位可以运行，Deployment、Service 等对象须保留原 UID、绑定和选择器。每个正式 Service 都要指向相同的一组就绪 Pod。</li>
 <li>独立验证每个实际后端的制品。例如，若镜像仅负责下载程序，逐个核对运行中可执行文件的 SHA-256 与可信构建记录。将验收记录或摘要作为 <code>evidenceRefs</code> 提交，最多 8 条。AgentCD 核对 Kubernetes 现场并保存引用，不会下载证据或读取容器内的程序。不要填写密钥。</li>
-<li>控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。</li>
+<li>控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。默认只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。</li>
 </ol>
-<p>默认按旧、新版本名定位唯一的字面量，例如 <code>BINARY_VERSION</code> 从 <code>v1</code> 变为 <code>v2</code>。若版本名与制品标识不同，在 <code>DeliveryApplication</code> 中声明公开的映射。指定 <code>pins</code> 时须包含这两个版本，值必须唯一，不接受 <code>valueFrom</code> 或含 <code>$</code> 的值。已确认的变量名和值会随稳定记录保留，后续巡检也核对实际 Pod。</p>
+<p>默认按旧、新版本名定位唯一的字面量，例如 <code>BINARY_VERSION</code> 从 <code>v1</code> 变为 <code>v2</code>。也可用 <code>DeliveryApplication.spec.rebaseline.versionEnv</code> 明确指定变量名。若版本名与制品标识不同，在 <code>pins</code> 中声明两个版本的公开映射，值必须唯一，不接受 <code>valueFrom</code> 或含 <code>$</code> 的值。新制品要登记新版本。</p>
+<h3 id="与初始化容器共享制品版本" data-alternate="share-a-pin-with-an-init-container">与初始化容器共享制品版本<a class="anchor" aria-label="本节链接" href="#与初始化容器共享制品版本">#</a></h3>
+<p>从 1.1.3 起，若初始化容器负责下载程序，主容器负责校验程序，可按名称指定初始化容器。下面的例子让 <code>fetch</code> 和主容器 <code>app</code> 共用 <code>ARTIFACT</code> 变量。只需核对主容器时省略 <code>initContainer</code>。</p>
 <div class="code-block">
     <div class="code-label">yaml
       
@@ -646,13 +648,27 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 <span aria-live="polite">复制</span></button>
     </div>
     <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">container:</span> <span class="hljs-string">app</span>
   <span class="hljs-attr">rebaseline:</span>
-    <span class="hljs-attr">versionEnv:</span> <span class="hljs-string">BINARY_VERSION</span>
+    <span class="hljs-attr">initContainer:</span> <span class="hljs-string">fetch</span>
+    <span class="hljs-attr">versionEnv:</span> <span class="hljs-string">ARTIFACT</span>
     <span class="hljs-attr">pins:</span>
-      <span class="hljs-attr">v1:</span> <span class="hljs-string">build-100</span>
-      <span class="hljs-attr">v2:</span> <span class="hljs-string">build-105</span>
+      <span class="hljs-attr">v1:</span> <span class="hljs-string">build-41</span>
+      <span class="hljs-attr">v2:</span> <span class="hljs-string">build-42</span>
 </code></pre>
-  </div><h3 id="预览审批与确认" data-alternate="preview-review-and-apply">预览、审批与确认<a class="anchor" aria-label="本节链接" href="#预览审批与确认">#</a></h3>
+  </div><p>在版本目录中为 <code>v1</code> 和 <code>v2</code> 登记相同的主镜像和副本数。若在首次接管前声明初始化容器，接管时需明确指定当前版本（本例为 <code>--release-version v1</code>），AgentCD 会核验并记录绑定。已接管的应用也可在第一次确认共享版本前启用此配置。</p>
+<p>确认 <code>v2</code> 时，原模板两处都必须是 <code>build-41</code>，现场两处都必须是 <code>build-42</code>。只允许这两处值变化，两个镜像均须保持不变。等外部滚动更新完成后，逐个检查就绪 Pod。</p>
+<ul>
+<li>指定的初始化容器必须已执行完毕，退出码为 0。常驻的可重启 Sidecar 不能充当这个一次性初始化容器。建议用摘要固定加载镜像。若使用标签，所选 Pod 上初始化容器的运行时镜像 ID 必须非空且一致。</li>
+<li>两个容器中分别有且仅有一个字面量 <code>ARTIFACT</code>。其他容器不能声明这个变量，即使其值保持不变。</li>
+</ul>
+<p>审批前应核对 <code>proposed.initContainer=fetch</code>，并确认 <code>differences</code> 中两处变化的旧值和新值分别一致。</p>
+<ul>
+<li><code>spec.template.spec.containers[app].env[ARTIFACT].value</code></li>
+<li><code>spec.template.spec.initContainers[fetch].env[ARTIFACT].value</code></li>
+</ul>
+<p>如果原模板两处制品版本不同，按同一个旧值还原后，指纹将无法匹配。请停止确认并<a href="../../../zh/docs/maintenance/#恢复已接管应用的模板">核对已接管的模板</a>。仅修改主容器无法建立共享基线。</p>
+<h3 id="预览审批与确认" data-alternate="preview-review-and-apply">预览、审批与确认<a class="anchor" aria-label="本节链接" href="#预览审批与确认">#</a></h3>
 <p>将 <code>EVIDENCE</code> 设为本次独立验收记录的引用。预览只读，不传请求 ID。逐项核对版本、差异、资源 UID、后端数量及回退限制。每个 Service 最多展示 32 个 Pod UID，<code>liveDigest</code> 覆盖所有后端。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -826,8 +842,12 @@ agentctl approval get shop/shipping
 agentctl app inspect shop/shipping <span class="hljs-attr">--view</span> live
 agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
-  </div><p>成功时 <code>deliveryOutcome=Rebaselined</code>、<code>driftStatus=Healthy</code>、<code>stableVerified=true</code>。业务结果仍为 <code>NotEvaluated</code>。在 <code>run.release.rebaseline</code> 查完整预览，在历史记录中查 <code>from</code> 和前序发布。旧版本只留作审计，不能直接回退。以后正常发布成功后，才可从那次发布回退到本次确认的基线。</p>
-<p>普通发布会沿用原模板的环境变量。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 <code>pins</code> 明确列出的版本，会返回 <code>EXTERNAL_PIN_REQUIRED</code>。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。已确认的历史版本不能改指其他制品，新制品要登记新版本。后续回退时，若原槽位再次漂移，控制器会先阻止切流，修正后可继续回退。</p>
+  </div><p>成功时 <code>deliveryOutcome=Rebaselined</code>、<code>driftStatus=Healthy</code>、<code>stableVerified=true</code>。业务结果仍为 <code>NotEvaluated</code>。在 <code>run.release.rebaseline</code> 查完整预览，在历史记录中查 <code>from</code> 和前序发布。旧版本只留作审计，不能直接回退。即使后来修改或删除声明，巡检与回退仍按已记录的版本变量和初始化容器核对实际 Pod。原槽位再次漂移时，控制器会阻止切流回该槽位。</p>
+<p>普通发布会沿用原 Pod 模板。为避免新版本误用旧制品，控制器按以下规则检查。</p>
+<ul>
+<li><strong>共享版本</strong>。已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 <code>EXTERNAL_PIN_REQUIRED</code>。后续须显式保留同一绑定，在外部同步更新两处版本，逐个核验后端，再重新确认基线。</li>
+<li><strong>仅主容器</strong>。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 <code>pins</code> 明确列出的版本，会返回 <code>EXTERNAL_PIN_REQUIRED</code>。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。</li>
+</ul>
 <p><a href="../../../zh/docs/api/">API 契约</a>包含 HTTP、CLI 与 MCP 的等价调用。<a href="../../../zh/docs/observability/">平台可观测性</a>列出同步、任务、熔断和回退相关指标。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/operations/">
@@ -866,16 +886,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>应用与版本发布</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#多端口与-loadbalancer-蓝绿接管">多端口与 LoadBalancer 蓝绿接管</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a><a class="h2" href="#重新确认已接管应用的基线">重新确认已接管应用的基线</a><a class="h3" href="#核对现场和制品">核对现场和制品</a><a class="h3" href="#预览审批与确认">预览、审批与确认</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#多端口与-loadbalancer-蓝绿接管">多端口与 LoadBalancer 蓝绿接管</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a><a class="h2" href="#重新确认已接管应用的基线">重新确认已接管应用的基线</a><a class="h3" href="#核对现场和制品">核对现场和制品</a><a class="h3" href="#与初始化容器共享制品版本">与初始化容器共享制品版本</a><a class="h3" href="#预览审批与确认">预览、审批与确认</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.2</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.3</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

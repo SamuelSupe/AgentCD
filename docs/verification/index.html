@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.2 verification · AgentCD Docs</title>
-  <meta name="description" content="This release supports rebaselining an adopted application. To verify issue #4, we exercised an external emergency update on actual Kubernetes re">
+  <title>AgentCD 1.1.3 verification · AgentCD Docs</title>
+  <meta name="description" content="For issue #5, we tested the shared pin on single-node Kind 0.30.0 clusters running Kubernetes 1.34.0 in OrbStack on Linu">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,39 +182,18 @@
   <path d="m9 18 6-6-6-6" />
 </svg>
  Release</div>
-        <article><h1>AgentCD 1.1.2 verification</h1>
-<p>This release supports <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaselining an adopted application</a>. To verify <a href="https://github.com/SamuelSupe/AgentCD/issues/4">issue #4</a>, we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.</p>
-<h2 id="112-rebaselining-and-rollback" data-alternate="112-基线确认与回退">1.1.2 rebaselining and rollback<a class="anchor" aria-label="Section link" href="#112-rebaselining-and-rollback">#</a></h2>
-<p>Two controller replicas and two application Pods ran on a single Kind 0.30.0 node with Kubernetes 1.34.0. The same digest-pinned image downloaded different executables. The test compared the SHA-256 of each Pod's <code>/proc/1/exe</code> with the local build. The results below come from a single run of <code>test/e2e/rebaseline.py</code>. The harness prints the evidence directory containing <code>results.jsonl</code>.</p>
-<div class="table-scroll" tabindex="0"><table><thead>
-<tr>
-<th>Scenario</th>
-<th>Observed result</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Reproduce and confirm</td>
-<td>An external v1 to v2 variable change replaced the Pods and triggered drift. Notify-only repair and repeat adoption were blocked. Independent approval and confirmation established a healthy v2 baseline. Deployment and Service UIDs and specs and both Pod UIDs stayed unchanged during confirmation. All 12 HTTP samples returned v2.</td>
-</tr>
-<tr>
-<td>Reject and replay</td>
-<td>Missing authorization, changed ownership, a mismatched artifact, a foreign EndpointSlice, a stale preview and substituted evidence left the old baseline intact. After a leader change, the original request ID returned the same run. A conflicting payload was rejected.</td>
-</tr>
-<tr>
-<td>Promote and roll back</td>
-<td>Direct rollback to v1 was unavailable. Normal releases using the loader or an explicitly mapped pin were rejected. After promoting a self-contained v3 image, drift in the original slot stopped rollback before any traffic switch. v3 kept serving. Recovery blocked rebaselining. After correcting and verifying the slot, the same rollback completed to v2.</td>
-</tr>
-<tr>
-<td>Confirm again</td>
-<td>A declared mapping identified binary v4 as <code>hotfix-4</code> and retained the rollback as the preceding history entry. Reassigning the previously confirmed v2 was rejected.</td>
-</tr>
-</tbody>
-</table></div><p>This test used in-cluster HTTP. It did not cover cloud load balancers or cross-node failure. The HTTP samples apply only to the sampled requests.</p>
-<h2 id="112-checks-and-reproduction" data-alternate="112-验证与复现">1.1.2 checks and reproduction<a class="anchor" aria-label="Section link" href="#112-checks-and-reproduction">#</a></h2>
-<p>In a separate rolling upgrade, the 1.1.1 controller and CLI adopted v1. After the external change to v2, we upgraded the CRDs and both controller replicas to 1.1.2. The Deployment UID, prior release and drift report survived the leadership change. The new CLI received <code>FORBIDDEN</code> until the operator received the explicit grant. Confirmation then retained the original release link and reported <code>Healthy</code>. The application Pods and Service stayed unchanged throughout the upgrade and confirmation.</p>
-<p>The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. The upgrade exercise was separate from the fresh-cluster test below. To repeat it, <a href="../../docs/operations/">upgrade an adopted application</a> after verifying external drift and follow the <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline procedure</a>.</p>
-<p>Run these commands from the <code>v1.1.2</code> source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the <a href="../../docs/quickstart/">quickstart tools</a> and Python <code>jsonschema</code>. Supply absolute paths to the registry and collector executables. Each cluster suite creates and cleans up its own Kind cluster.</p>
+        <article><h1>AgentCD 1.1.3 verification</h1>
+<h2 id="113-shared-artifact-pins" data-alternate="113-共享制品版本验收">1.1.3 shared artifact pins<a class="anchor" aria-label="Section link" href="#113-shared-artifact-pins">#</a></h2>
+<p>For <a href="https://github.com/SamuelSupe/AgentCD/issues/5">issue #5</a>, we tested the <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin</a> on single-node Kind 0.30.0 clusters running Kubernetes 1.34.0 in OrbStack on Linux ARM64.</p>
+<ul>
+<li>The <code>fetch</code> init container downloaded a binary to a shared volume. The test checked the SHA-256 of the executable in each of two ready Pods. Moving both pins from <code>build-41</code> to <code>build-42</code> produced two changes. Confirmation preserved the Deployment and Service specs and UIDs, both Pod UIDs and the release chain. Sampled in-cluster requests returned v2.</li>
+<li>Changing only one pin, adding a read-only mount alongside the pin changes or applying a stale preview left the original baseline intact. Removing the binding after confirmation still blocked an ordinary release with a different main image.</li>
+<li>In a separate rolling upgrade, the 1.1.2 controller accepted a main-only preview and rejected a synchronized change. After upgrading the CRDs, controller and CLI to 1.1.3, an independent reviewer approved both changes. Replaying the request after a controller restart returned the original run. The recorded binding detected init-only drift after policy removal. Restoring the declaration allowed a second shared confirmation.</li>
+</ul>
+<p>Executor tests cover individual Pod differences, including conflicting tags, missing or duplicate entries and drift before Service or HTTPRoute rollback. The cluster runs used in-cluster traffic and did not test cloud load balancers or node failure.</p>
+<h2 id="reproduce-the-113-checks" data-alternate="复现-113-验收">Reproduce the 1.1.3 checks<a class="anchor" aria-label="Section link" href="#reproduce-the-113-checks">#</a></h2>
+<p>The rebaseline and platform suites each start a fresh cluster. To reproduce the separate upgrade, adopt an application with 1.1.2 and update both pins externally. Then <a href="../../docs/operations/#failover-and-maintenance">upgrade AgentCD</a>, declare the init container and <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">confirm the shared pin</a>.</p>
+<p>Run these commands from the <code>v1.1.3</code> source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the <a href="../../docs/quickstart/">quickstart tools</a> and Python <code>jsonschema</code>. Supply absolute paths to the registry and collector executables.</p>
 <div class="code-block">
     <div class="code-label">bash
       <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
@@ -271,9 +250,40 @@ go <span class="hljs-built_in">test</span> <span class="hljs-attr">-count</span>
 make e2e-rebaseline
 AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
 make package-all
-(<span class="hljs-built_in">cd</span> dist &amp;&amp; <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> agentcd-1.1.2-SHA256SUMS)
+(<span class="hljs-built_in">cd</span> dist &amp;&amp; <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> agentcd-1.1.3-SHA256SUMS)
 </code></pre>
-  </div><h2 id="historical-verification-for-111" data-alternate="111-历史验收记录">Historical verification for 1.1.1<a class="anchor" aria-label="Section link" href="#historical-verification-for-111">#</a></h2>
+  </div><h2 id="112-rebaselining-and-rollback" data-alternate="112-基线确认与回退">1.1.2 rebaselining and rollback<a class="anchor" aria-label="Section link" href="#112-rebaselining-and-rollback">#</a></h2>
+<p>Version 1.1.2 added <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaselining an adopted application</a>. To verify <a href="https://github.com/SamuelSupe/AgentCD/issues/4">issue #4</a>, we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.</p>
+<p>Two controller replicas and two application Pods ran on a single Kind 0.30.0 node with Kubernetes 1.34.0. The same digest-pinned image downloaded different executables. The test compared the SHA-256 of each Pod's <code>/proc/1/exe</code> with the local build. The results below come from a single run of <code>test/e2e/rebaseline.py</code>. The harness prints the evidence directory containing <code>results.jsonl</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Scenario</th>
+<th>Observed result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reproduce and confirm</td>
+<td>An external v1 to v2 variable change replaced the Pods and triggered drift. Notify-only repair and repeat adoption were blocked. Independent approval and confirmation established a healthy v2 baseline. Deployment and Service UIDs and specs and both Pod UIDs stayed unchanged during confirmation. All 12 HTTP samples returned v2.</td>
+</tr>
+<tr>
+<td>Reject and replay</td>
+<td>Missing authorization, changed ownership, a mismatched artifact, a foreign EndpointSlice, a stale preview and substituted evidence left the old baseline intact. After a leader change, the original request ID returned the same run. A conflicting payload was rejected.</td>
+</tr>
+<tr>
+<td>Promote and roll back</td>
+<td>Direct rollback to v1 was unavailable. Normal releases using the loader or an explicitly mapped pin were rejected. After promoting a self-contained v3 image, drift in the original slot stopped rollback before any traffic switch. v3 kept serving. Recovery blocked rebaselining. After correcting and verifying the slot, the same rollback completed to v2.</td>
+</tr>
+<tr>
+<td>Confirm again</td>
+<td>A declared mapping identified binary v4 as <code>hotfix-4</code> and retained the rollback as the preceding history entry. Reassigning the previously confirmed v2 was rejected.</td>
+</tr>
+</tbody>
+</table></div><p>This test used in-cluster HTTP. It did not cover cloud load balancers or cross-node failure. The HTTP samples apply only to the sampled requests.</p>
+<h2 id="112-upgrade-checks" data-alternate="112-升级验证">1.1.2 upgrade checks<a class="anchor" aria-label="Section link" href="#112-upgrade-checks">#</a></h2>
+<p>In a separate rolling upgrade, the 1.1.1 controller and CLI adopted v1. After the external change to v2, we upgraded the CRDs and both controller replicas to 1.1.2. The Deployment UID, prior release and drift report survived the leadership change. The new CLI received <code>FORBIDDEN</code> until the operator received the explicit grant. Confirmation then retained the original release link and reported <code>Healthy</code>. The application Pods and Service stayed unchanged throughout the upgrade and confirmation.</p>
+<p>The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. To repeat it, <a href="../../docs/operations/">upgrade an adopted application</a> after verifying external drift and follow the <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline procedure</a>.</p>
+<h2 id="historical-verification-for-111" data-alternate="111-历史验收记录">Historical verification for 1.1.1<a class="anchor" aria-label="Section link" href="#historical-verification-for-111">#</a></h2>
 <p>The results below apply only to 1.1.1.</p>
 <p>The stability checks passed for the fixes included in 1.1.1. Testing started from <code>v1.1.0</code> (<code>cc992d5</code>), where the MCP inbox could return <code>503 INVALID_RESPONSE</code> and a suspended leader could leave the replica pair unable to regain readiness. We reran affected suites in batches as fixes landed. The results below span several builds. No single release binary ran every scenario.</p>
 <h3 id="coverage" data-alternate="验收范围">Coverage<a class="anchor" aria-label="Section link" href="#coverage">#</a></h3>
@@ -507,16 +517,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-checks-and-reproduction">1.1.2 checks and reproduction</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

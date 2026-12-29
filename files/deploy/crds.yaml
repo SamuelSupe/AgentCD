@@ -401,6 +401,8 @@ spec:
               message: specify either port or ports
             - rule: "!has(self.servicePort) || has(self.port)"
               message: servicePort is only valid with single port
+            - rule: "!has(self.rebaseline) || !has(self.rebaseline.initContainer) || self.rebaseline.initContainer != self.container"
+              message: rebaseline initContainer must differ from the main container
             - rule: "!has(self.services) || self.strategy == 'blueGreen'"
               message: multiple services require blueGreen strategy
             - rule: "!has(self.ports) || size(self.ports) == 1 || self.strategy == 'blueGreen'"
@@ -458,6 +460,7 @@ spec:
                 required: [versionEnv]
                 properties:
                   versionEnv: {type: string, maxLength: 128, pattern: '^[A-Za-z_][A-Za-z0-9_]*$'}
+                  initContainer: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
                   pins:
                     type: object
                     minProperties: 1

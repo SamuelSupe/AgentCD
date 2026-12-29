@@ -875,7 +875,15 @@ agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable"
 agentctl app repair shop/catalog <span class="hljs-attr">--mode</span> preview
 agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </code></pre>
-  </div><h2 id="verification" data-alternate="验收">Verification<a class="anchor" aria-label="Section link" href="#verification">#</a></h2>
+  </div><h3 id="recover-an-adopted-template" data-alternate="恢复已接管应用的模板">Recover an adopted template<a class="anchor" aria-label="Section link" href="#recover-an-adopted-template">#</a></h3>
+<p>An added <code>volume</code> or <code>volumeMount</code> changes the adopted fingerprint, even for a reviewed, read-only telemetry mount. The recorded UID and digest cannot reconstruct the original template. A <code>rebaseline</code> grant covers artifact changes only.</p>
+<ol>
+<li>Pause competing writers. Compare the live Deployment with the last confirmed manifest from your deployment system. Review the volume source, mount path and affected containers. Obtain separate authorization for the workload change.</li>
+<li>If you can remove the mount, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.</li>
+<li>Wait for every backend to become ready and check <code>agentctl app inspect shop/shipping --view live</code> with your target. If only the artifact still differs, verify every backend again, then obtain a fresh <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline preview and any required approvals</a>.</li>
+</ol>
+<p>If the mount must stay, AgentCD cannot currently accept that template in place while preserving the existing release chain. Keep the drift visible and escalate to the workload owner. Do not edit management records or repeat adoption to clear it.</p>
+<h2 id="verification" data-alternate="验收">Verification<a class="anchor" aria-label="Section link" href="#verification">#</a></h2>
 <p>Prepare the <a href="../../docs/quickstart/">local tools</a> and a Distribution registry binary, then run <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance</code>. It uses an isolated Kind cluster. See the <a href="../../docs/verification/">verification results</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/architecture/">
@@ -914,16 +922,16 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </small>
     <strong>Observability</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#retention-policy">Retention policy</a><a class="h2" href="#configuration-and-bindings">Configuration and bindings</a><a class="h2" href="#subscribe-and-acknowledge">Subscribe and acknowledge</a><a class="h3" href="#acknowledged-events-and-open-work">Acknowledged events and open work</a><a class="h2" href="#notification-policies-and-feishu">Notification policies and Feishu</a><a class="h2" href="#webhook-delivery">Webhook delivery</a><a class="h2" href="#patrol-and-repair">Patrol and repair</a><a class="h2" href="#verification">Verification</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#retention-policy">Retention policy</a><a class="h2" href="#configuration-and-bindings">Configuration and bindings</a><a class="h2" href="#subscribe-and-acknowledge">Subscribe and acknowledge</a><a class="h3" href="#acknowledged-events-and-open-work">Acknowledged events and open work</a><a class="h2" href="#notification-policies-and-feishu">Notification policies and Feishu</a><a class="h2" href="#webhook-delivery">Webhook delivery</a><a class="h2" href="#patrol-and-repair">Patrol and repair</a><a class="h3" href="#recover-an-adopted-template">Recover an adopted template</a><a class="h2" href="#verification">Verification</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.2</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
