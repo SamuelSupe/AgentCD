@@ -185,6 +185,12 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 	if !r.act.has(at) || at == "job" && r.jobFor(*t, a.Template) == nil {
 		return false
 	}
+	// Existing wildcard grants must not silently opt into template reconciliation.
+	if at == "reconcileTemplate" {
+		return slices.Contains(r.Actions, at) &&
+			(a.Name == "" || slices.Contains(r.Resources["Deployment"], a.Name)) &&
+			(a.Secret == "" || slices.Contains(r.Resources["Secret"], a.Secret))
+	}
 	dep := at == "observe" || at == "deploy" || at == "ready" || at == "scale" || at == "image" || at == "configure" || at == "restart"
 	if dep && !r.res[kDep].has(a.Name) || !dep && ((at == "service" || at == "endpoints") && !r.res[kSvc].has(a.Name) || (at == "traffic" || at == "routeReady") && !r.res[kRt].has(a.Name) || at == "config" && !r.res[kCfg].has(a.Name) || at == "ingress" && !r.res[kIng].has(a.Name)) {
 		return false

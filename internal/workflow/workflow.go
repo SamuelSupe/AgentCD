@@ -509,6 +509,9 @@ func validateStrategy(app v.Application) error {
 	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })(), validateHooks(app))
 }
 func Application(app v.Application) error {
+	if err := ValidateTemplatePolicy(app); err != nil {
+		return err
+	}
 	if p := app.Rebaseline; p != nil {
 		if p.InitContainer != "" && (!Name(p.InitContainer) || p.InitContainer == app.Container) {
 			return v.Err(422, "INVALID_PLAN", "rebaseline initContainer must name a distinct init container")

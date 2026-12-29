@@ -18,8 +18,8 @@ export function home({ version, report, locale }) {
       t('蓝绿一次切换，灰度逐档放量。Agent 核对每档指标后再做决定。', 'Switch traffic in one step or have the agent review each canary stage.')],
     ['/docs/maintenance/#保留策略', t('制品与历史归档', 'Artifact retention'),
       t('按策略归档旧版本和任务，保留稳定版与回退所需的制品。', 'Archive older versions and runs while protecting the artifacts needed for rollback.')],
-    ['/docs/onboarding/#与初始化容器共享制品版本', t('共享制品版本', 'Shared artifact pins'),
-      t('核对主容器和 initContainer 的制品版本。确认新基线后，审计记录会列出两处变更。', 'Verify the same pin in the app and init container. Rebaselining records both changes in the audit trail.')]
+    ['/docs/onboarding/#确认已接管应用的模板变更', t('确认模板变更', 'Review template changes'),
+      t('独立审批新增的启动探针或只读遥测挂载，保留发布历史，确认时无需重启 Pod。', 'Approve a new startup probe or read-only telemetry mount. Keep release history and leave running Pods in place.')]
   ]
   const title = t('面向 AI Agent 的持续交付系统', 'Continuous delivery for AI agents')
   const description = t('AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上发布无状态应用，支持渐进式发布、自动回退、事件订阅和漂移修复。', 'AgentCD lets AI agents deploy stateless apps on Kubernetes through the CLI, MCP, or HTTP, with staged rollouts, automatic rollback, application events, and drift repair.')

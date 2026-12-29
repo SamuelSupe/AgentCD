@@ -1,4 +1,28 @@
-# AgentCD 1.1.3 verification
+# AgentCD verification
+
+## 1.1.4 template reconciliation
+
+Use the [template reconciliation guide](onboarding.md#reconcile-an-adopted-template) with the 1.1.4 controller, CLI and CRDs. The [issue #6](https://github.com/SamuelSupe/AgentCD/issues/6) suite uses a disposable Kind cluster, two controller replicas and two ready Pods per application. For the upgrade run, unpack the 1.1.3 release into a separate directory containing `bin/agentctl` and `deploy/install.sh`. Load the old image locally. Build the new image under a different tag.
+
+```bash
+make verify
+make e2e-reconcile-template IMAGE=agentcd:template-check
+AGENTCD_OLD_ROOT=/absolute/path/to/unpacked-agentcd-1.1.3 \
+AGENTCD_OLD_IMAGE=agentcd:1.1.3 \
+  make e2e-reconcile-template IMAGE=agentcd:template-check
+make e2e-rebaseline IMAGE=agentcd:template-check
+```
+
+The harness prints the location of `results.jsonl`. Check these outcomes on both a fresh installation and an in-place upgrade.
+
+- Ordinary rebaseline accepts a single pin or synchronized pins. It rejects all four variants with template additions. The upgrade test runs this matrix on 1.1.3, then checks that the controller upgrade retained the drift report, workload identities and original release.
+- An extra Deployment change, a missing grant, a Pod revision change after review or substituted evidence leaves the old baseline in place. The fresh installation also tests each addition separately and checks that the controller needs a named Secret grant for the mount.
+- Confirm both safeguards at the same version and alongside a shared pin update. Compare the exact field list, template hashes, approval, release parent, Deployment and Service specs and UIDs, both Pod UIDs and in-cluster HTTP responses. Replaying after a leader change returns the same run.
+- Check restore permissions before publishing v3. Verify that v3 inherits the safeguards and rollback restores the original v1 Pods. Removing the declaration must not hide a subsequent change in Secret UID.
+
+On single-node Kind 0.30.0 clusters with Kubernetes 1.34.0 in OrbStack (Linux ARM64), both confirmations preserved the Deployment, Service and Pod identities in each run. All 18 fresh-install and 21 upgrade HTTP samples returned the expected version. The controller rejected a missing restore grant during release planning.
+
+The tests use an empty synthetic Secret. They check the running binary in each Pod and sample Service traffic. They cannot establish the contents of a production mount, uninterrupted traffic between samples, cloud load balancer behavior or cross-node failover.
 
 ## 1.1.3 shared artifact pins
 

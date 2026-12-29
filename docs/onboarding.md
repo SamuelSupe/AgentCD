@@ -13,6 +13,7 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 | CI knows the exact build digest | Configure `artifactSource` and grant the CI identity `artifact register`. Polling is optional. |
 | Running Deployment and Service without a stable record | Inspect the live image. Use `app adopt --mode preview` then `app adopt --mode apply`. |
 | An external emergency update finished on an adopted app and you verified the new artifact | [Rebaseline an adopted application](#rebaseline-an-adopted-application). |
+| An external rollout added a startup probe or telemetry mount | [Reconcile an adopted template](#reconcile-an-adopted-template) in 1.1.4. |
 | Existing stable record, live release or recovery lock | Inspect and resume current work. |
 
 ## Administrator setup
@@ -138,13 +139,13 @@ Blue-green applications can declare `spec.ports` (1–8 named TCP ports with `na
 
 ## Rebaseline an adopted application
 
-Use `app_rebaseline` to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use `app_adopt` for initial adoption. For changes outside the artifact, follow the [template recovery procedure](maintenance.md#recover-an-adopted-template).
+Use `app_rebaseline` to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use `app_adopt` for initial adoption. For a new startup probe or read-only telemetry mount, see [template reconciliation](#reconcile-an-adopted-template). For other changes, follow the [template recovery procedure](maintenance.md#recover-an-adopted-template).
 
 [Update the CRDs](operations.md#failover-and-maintenance) before rolling out the controller and matching CLI. Grant the operator `rebaseline` explicitly in the target's `ReleasePolicy`, alongside `read`, `deploy`, `service`, `endpoints` and the applicable image, replica, configuration and route permissions. Neither `adopt` nor `repair` grants this permission. Grant `propose` and independent review rights separately as needed.
 
 ### Verify the live artifact
 
-1. Stop competing writers. The active stable record must come from adoption or a prior rebaseline. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.
+1. Stop competing writers. The active stable record must come from adoption, a prior rebaseline or a confirmed template change. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.
 2. Verify the actual artifact on every backend. For a loader image, compare each running executable's SHA-256 with the trusted build record. Supply up to eight non-secret references to your evidence. AgentCD verifies Kubernetes state and records the references. It does not fetch the evidence or read executables inside containers.
 3. The controller reverses the proposed changes on a private copy of the template and requires the original fingerprint. By default the main container can change one literal version variable, switch to a digest-pinned image, or do both. An image-only change must identify a unique version. Changes to replicas, probes, unrelated variables, configuration or routes block confirmation.
 
@@ -152,7 +153,7 @@ The controller can infer a single literal change from the old version name to th
 
 ### Share a pin with an init container
 
-In 1.1.3, an init container can download a binary and the main container can verify it using the same artifact pin. This example binds `fetch` and the main container `app` to the same `ARTIFACT` variable. Omit `initContainer` to check the main container alone.
+Starting with 1.1.3, an init container can download a binary and the main container can verify it using the same artifact pin. This example binds `fetch` and the main container `app` to the same `ARTIFACT` variable. Omit `initContainer` to check the main container alone.
 
 ```yaml
 spec:
@@ -216,5 +217,107 @@ Normal releases inherit the original Pod template. The following rules prevent a
 
 - **Shared pin.** For an adopted application with a declared or confirmed shared pin, an ordinary release returns `EXTERNAL_PIN_REQUIRED` even with a different main image. It would still inherit the loader. Keep the same explicit binding for subsequent rebaselines, update both pins externally and verify every backend again.
 - **Main container only.** After confirmation, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image for a normal release or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.
+
+## Reconcile an adopted template
+
+After an external rollout, use `app_reconcile_template` in 1.1.4 to accept a new HTTP startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
+
+### Declare the additions
+
+Upgrade the CRDs, both controller replicas and CLI together. Start with an idle, adopted application in its original slot. Stop competing writers and wait for all backends to become ready. Merge these fields into the existing `DeliveryApplication` for [shop/shipping](../examples/onboarding/shipping.yaml). Omit either addition if absent. The declaration describes what is already running.
+
+```yaml
+spec:
+  approval: {mode: independent}
+  templateReconciliation:
+    startupProbe: {path: /health, port: 8080}
+    telemetry:
+      volumeName: telemetry
+      secretName: shipping-telemetry
+      mountPath: /etc/telemetry
+```
+
+- The main container’s **startup probe** must use HTTP GET on a public, canonical path and a declared numeric container port. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts, query strings and other probe types are unsupported.
+- For **telemetry**, use one non-optional Secret volume with default mode `0644`, no `items`, and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret.
+- **At least one field must be new.** Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.
+- Use the **current catalog version** for a template-only change. To also confirm a new literal artifact pin, follow the [artifact checks](#verify-the-live-artifact) and grant `rebaseline` too. For a [shared pin](#share-a-pin-with-an-init-container), preserve the loader binding and verify both values on every backend.
+
+### Authorize the operation
+
+Add this rule to `ReleasePolicy.spec.rules` alongside the operator's existing `read`, `deploy`, `service`, `endpoints` and applicable image, replica, configuration and route permissions. Name the current Deployment and the telemetry Secret explicitly in the same rule as `reconcileTemplate`. Wildcards do not opt in. Give each [independent reviewer](autonomy.md#from-preview-to-execution) a separate identity with `read` and `approve` for this application. Use `independent` for one vote or `dual` for two.
+
+```yaml
+- subjects: ["system:serviceaccount:shop:shipping-agent"]
+  namespaces: [shop]
+  apps: [shipping]
+  actions: [propose, reconcileTemplate]
+  resources:
+    Deployment: [shipping]
+    Secret: [shipping-telemetry]
+```
+
+If the baseline has no telemetry binding and you add only a probe, omit the Secret grant and the following Kubernetes objects. By default the controller has no access to workload Secrets. For telemetry, grant only `get` on the named Secret in the workload namespace. Kubernetes returns the full Secret to the controller. AgentCD checks its identity and immutability without recording its data. Initial verification rejects a Secret whose `creationTimestamp` is later than that of any backend Pod. Same-second timestamps cannot establish ordering. Keep this grant for subsequent verification.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {namespace: shop, name: shipping-telemetry-reader}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [shipping-telemetry]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {namespace: shop, name: shipping-telemetry-reader}
+subjects:
+  - {kind: ServiceAccount, namespace: agentcd, name: agentcd}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shipping-telemetry-reader
+```
+
+### Preview, review and confirm
+
+Collect before-and-after evidence. Independently verify the running executable, startup health and mounted contents on **every** backend. AgentCD checks the Kubernetes declaration and Secret identity, so a matching UID alone cannot prove what the process read. Keep the report outside AgentCD. Set `EVIDENCE` to its content reference, `sha256:` followed by 64 lowercase hexadecimal characters. Use 1–8 distinct references in review order. AgentCD records the references without fetching the reports.
+
+```bash
+work=$(mktemp -d)
+agentctl app inspect shop/shipping --view live
+agentctl app reconcile-template shop/shipping --mode preview --release-version v1 \
+  --evidence-refs "$EVIDENCE" > "$work/preview.json"
+jq '{previous,proposed,templateChange,differences,backends,liveDigest,evidenceRefs,rollbackAvailable}' \
+  "$work/preview.json"
+```
+
+Check both template digests, the exact field paths, the Secret UID under `proposed.template.secretUid`, Service and Pod identities, and readiness. For the example, expect three differences (probe, volume and mount). A simultaneous shared pin update adds two more. Stop if these disagree with the report.
+
+```bash
+jq -e 'select(.allowed) | {target,mode:"reconcileTemplate",releaseVersion:.proposed.version,
+  previewDigest,evidenceRefs,reason:"Verified startup and read-only telemetry on every backend"}' \
+  "$work/preview.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+Each reviewer compares `proposal.templateReconciliation` with the report and [votes independently](autonomy.md#from-preview-to-execution). Within the approval window, the original proposer submits the same version, reason, ordered references and preview digest with the approved digest.
+
+```bash
+agentctl approval get shop/shipping > "$work/review.json"
+jq -e --slurpfile reviewed "$work/review.json" '
+  $reviewed[0] as $r | select($r.status == "Approved" and $r.windowOpen and
+    $r.proposal.templateReconciliation.previewDigest == .previewDigest) |
+  .mode = "apply" | .approvalDigest = $r.proposal.approvalDigest' \
+  "$work/proposal.json" > "$work/apply.json" &&
+  agentctl app reconcile-template -f "$work/apply.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+Expect `TemplateReconciled`, `stableVerified=true` and a healthy inspection. Inspect `run.release.templateReconciliation` for the retained preview. Even at the same version, the generation advances and history links to the prior run. That entry remains audit evidence with no direct rollback. For a lost response, reuse the original request ID and payload. If the preview goes stale, recheck live state, withdraw any pending or approved proposal, then preview and review again.
+
+Patrol and cutover checks keep verifying the confirmed fields even if the declaration is removed. Replacing a Secret under the same name changes its UID and causes drift. A later eligible self-contained release inherits the confirmed fields. Include the telemetry Secret in the `deploy` rules for the candidate and the rollback destination. An existing slot must already have those fields. A later promotion can roll back to this verified baseline. [Shared pin restrictions](#share-a-pin-with-an-init-container) still apply.
 
 See the [API reference](api.md) and [platform observability](observability.md).

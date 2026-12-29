@@ -140,8 +140,8 @@ rules:
 ---
 # Optional. Bind in the agentcd control-plane namespace only when using
 # dynamic NotificationPolicy Secret resolution (AGENTCD_NOTIFICATION_SECRETS=1).
-# Grants get-only access within namespace agentcd; never grant Secret permissions
-# in workload namespaces.
+# Keep this role in the control plane. Template reconciliation uses a separate
+# opt-in Role restricted by resourceNames in the workload namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

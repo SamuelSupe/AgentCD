@@ -381,6 +381,7 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 			dep := k.mustGet(ctx, t.Target, res("Deployment", t.Release.Candidate.Slot.Deployment))
 			t.legacyTargetName = containerPortName(dep, t.ApplicationContainer, cmp.Or(a.TargetPort, a.Port))
 		}
+		k.verifyDeploymentTemplate(ctx, t, o)
 		t.Op.Change = propose(t, r, o, missing)
 		k.checkRouting(ctx, t, t.Op.Change)
 		claim, state := binding(ctx, k.DB, t.Target, t.Op.Change, false, nil)
@@ -510,6 +511,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			before := o
 			c.DoIf(retryStatusOnly, func() { o = before.DeepCopy() })
 			apply(o, ch.Container, ch.After)
+			k.verifyDeploymentTemplate(ctx, t, o)
 			k.checkRouting(ctx, t, ch)
 			c.DoIf(t.Expected != nil && c.OneOf(ch.Resource.Kind, "Ingress", "Service", "HTTPRoute"), func() {
 				c.Pick(t.Expected.Restore != nil, func() { c.Check(k.Verify(ctx, t.Expected)) }, func() { k.verifyReadiness(ctx, t.Expected) })()
@@ -2221,6 +2223,11 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		c.Ensure(len(sel) > 0 && isSupportedService(svc, true) && matchServicePorts(svc, wantPorts, legacyNamed), adoptErr(sr, "Service selector, type or port does not match the application"))
 		pods, selected, owners := k.selectedPods(ctx, t, sel, uid(dep))
 		c.DoIf(report != nil && len(svcs) == 0, func() { report.runningPods(pods, selected) })
+		confirmed := ref
+		if proof != nil {
+			confirmed = proof.Proposed
+		}
+		k.verifyTemplate(ctx, t, confirmed, app.Container, dep, selected, report, proof)
 		verifyRunningPin(ref, app.Container, dep, selected, report)
 		c.Ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
 		if proof != nil {
@@ -2417,16 +2424,26 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 		return o
 	}
 	var legacyTargetName string
+	var dep *obj
 	for _, a := range workflow.StableActions(app, ref) {
 		if a.Type == "traffic" {
 			continue
 		}
 		o := load(a.Resource())
 		if a.Type == "deploy" {
+			dep = o
 			legacyTargetName = containerPortName(o, app.Container, app.Port)
 		}
 		compare(o, a.Container, desired(o, t, a, "", false, legacyTargetName))
-		c.Pick(a.Type == "deploy", func() { c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready")) }, func() { k.readyService(ctx, t, o, app.MinReady, a.EffectivePorts(), nil) })()
+		if a.Type == "deploy" {
+			c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready"))
+		} else if ref.Template == nil {
+			k.readyService(ctx, t, o, app.MinReady, a.EffectivePorts(), nil)
+		} else {
+			ready, selected, _ := k.selectedPods(ctx, t, mapAt(o, "spec", "selector"), uid(dep))
+			k.verifyTemplate(ctx, t, ref, app.Container, dep, selected, nil, nil)
+			k.verifyEndpoints(ctx, t, o, app.MinReady, ready, a.EffectivePorts(), nil)
+		}
 	}
 	c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
 	c.DoIf(app.Route != nil, func() { stableRoute(app, load(res("HTTPRoute", app.Route.Name))) })
@@ -2611,6 +2628,7 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 						podsReported = true
 						x.runningPods(pods, live)
 					}
+					x.k.verifyTemplate(ctx, app.Target, ref, app.Container, x.dep, live, &x, nil)
 					c.DoIf(len(changed) == 0, func() { x.k.verifyEndpoints(ctx, app.Target, o, app.MinReady, pods, a.EffectivePorts(), nil) })
 				})
 				c.Ensure(serr == nil || isFault(serr), serr)
@@ -2763,6 +2781,7 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 	}
 	task, live, missing := &Task{Target: p.Target, Release: p.Release, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
 	c.DoIf(missing, func() { o = x.k.newObject(ctx, task) })
+	x.k.verifyDeploymentTemplate(ctx, task, o)
 	if !missing && p.Release != nil && a.Type == "service" && a.Port != 0 {
 		if i := workflow.Index(p.Plan, "candidate"); i >= 0 {
 			candidate := p.Plan.Steps[i].Action

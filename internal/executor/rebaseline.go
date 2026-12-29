@@ -13,10 +13,18 @@ import (
 
 // Reuse the adoption reads so the digest, readiness checks and proposed
 // fingerprints all describe the same objects. No adoption claims are created.
-func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string) (out v.RebaselineObservation, err error) {
+func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string) (v.RebaselineObservation, error) {
+	return k.inspectBaseline(ctx, app, previous, version, false)
+}
+
+func (k *Kubernetes) InspectTemplateReconciliation(ctx context.Context, app v.Application, previous v.VersionRef, version string) (v.RebaselineObservation, error) {
+	return k.inspectBaseline(ctx, app, previous, version, true)
+}
+
+func (k *Kubernetes) inspectBaseline(ctx context.Context, app v.Application, previous v.VersionRef, version string, reconcile bool) (out v.RebaselineObservation, err error) {
 	defer c.Catch(&err)
-	c.Ensure(previous.Adopted != nil && version != "" && version != previous.Version, v.Err(409, "REBASELINE_CONFLICT", "choose a new version for an adopted stable application"))
-	proof := rebaselineCheck{previous: previous, revisions: map[string]string{}}
+	c.Ensure(previous.Adopted != nil && version != "" && (reconcile || version != previous.Version), v.Err(409, "REBASELINE_CONFLICT", "choose an eligible version for an adopted stable application"))
+	proof := rebaselineCheck{previous: previous, revisions: map[string]string{}, reconcile: reconcile}
 	ref := k.inspectAdoption(ctx, app, version, &proof)
 	c.Ensure(len(previous.Adopted.Resources) == len(ref.Adopted.Resources), v.Err(409, "REBASELINE_CONFLICT", "the adopted resource set changed"))
 	for _, b := range ref.Adopted.Resources {
@@ -38,6 +46,7 @@ func (k *Kubernetes) InspectRebaseline(ctx context.Context, app v.Application, p
 type rebaselineCheck struct {
 	v.RebaselineObservation
 	previous      v.VersionRef
+	reconcile     bool
 	revisions     map[string]string
 	deploymentUID string
 	imageID       string
@@ -67,32 +76,53 @@ func (p *rebaselineCheck) track(o *obj) {
 func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *obj) {
 	prev := p.previous
 	p.Proposed = ref
+	p.Proposed.Template = prev.Template
 	c.Ensure(ref.Slot == prev.Slot && ref.Replicas == prev.Replicas && ref.ConfigMap == prev.ConfigMap && ref.ConfigDigest == prev.ConfigDigest, v.Err(409, "REBASELINE_CONFLICT", "slot, replica count and configuration must match the adoption"))
 	p.deploymentUID = uid(dep)
 	r := res("Deployment", ref.Slot.Deployment)
 	old := p.original(r, uid(dep))
 	c.Ensure(baseline(r, dep) != old, v.Err(409, "NO_DRIFT", "the Deployment still matches its adopted baseline"))
-	mainPath := fmt.Sprintf("spec.template.spec.containers[%s].", app.Container)
-	add := func(field, before, after string) {
-		p.Differences = append(p.Differences, v.Difference{Resource: r, UID: uid(dep), Field: field, Expected: before, Actual: after, Fingerprint: v.Digest([]string{before, after})})
-	}
-
 	// Old adoptions only retain a fingerprint. Reverse exactly the proposed
 	// changes on a private copy and require the entire old fingerprint.
 	prior := dep.DeepCopy()
+	if p.reconcile {
+		c.Ensure(prev.Image == ref.Image, templateConflict("the application image must stay unchanged"))
+	}
+	p.artifact(app, prior, old)
+	if p.reconcile {
+		p.templateAdditions(app, prior, dep)
+		c.Ensure(baseline(r, prior) == old, templateConflict("the reviewed additions do not reproduce the original baseline"))
+		return
+	}
+	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
+}
+
+func (p *rebaselineCheck) add(field, before, after string) {
+	p.Differences = append(p.Differences, v.Difference{Resource: res("Deployment", p.Proposed.Slot.Deployment), UID: p.deploymentUID, Field: field, Expected: before, Actual: after, Fingerprint: v.Digest([]string{before, after})})
+}
+
+func (p *rebaselineCheck) artifact(app v.Application, prior *obj, old v.Baseline) {
+	prev, ref := p.previous, p.Proposed
+	mainPath := fmt.Sprintf("spec.template.spec.containers[%s].", app.Container)
 	ct := container(prior, app.Container, true)
 	cfg := app.Rebaseline
 	if cfg != nil {
 		p.Proposed.InitContainer, p.Proposed.VersionEnv = cfg.InitContainer, cfg.VersionEnv
 	}
 	c.Ensure(cfg.PreservesBinding(prev), v.Err(409, "REBASELINE_CONFLICT", "keep the confirmed version variable and init container binding"))
+	if prev.Version == ref.Version {
+		c.Ensure(prev.ArtifactDigest == ref.ArtifactDigest, templateConflict("the version must retain its catalog identity"))
+		if cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" {
+			return
+		}
+	}
 	if prev.Image != ref.Image {
 		c.Ensure(p.Proposed.InitContainer == "", v.Err(409, "REBASELINE_CONFLICT", "shared pin confirmation requires unchanged images"))
 		c.Ensure(policy.PinnedImage(ref.Image), v.Err(409, "ARTIFACT_MISMATCH", "a changed image must be pinned by digest"))
-		add(mainPath+"image", prev.Image, ref.Image)
+		p.add(mainPath+"image", prev.Image, ref.Image)
 		ct["image"] = prev.Image
 	}
-	if cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" && baseline(r, prior) == old {
+	if !p.reconcile && cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" && baseline(old.Resource, prior) == old {
 		for _, art := range app.Versions {
 			c.Ensure(art.Version == ref.Version || art.Image != ref.Image || art.Replicas != ref.Replicas || art.ConfigMap != ref.ConfigMap, v.Err(409, "AMBIGUOUS_VERSION", "the new image matches more than one catalog version"))
 		}
@@ -104,7 +134,10 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 		c.Ensure(cfg == nil || len(cfg.Pins) == 0 || oldPin == prev.VersionPin, v.Err(409, "ARTIFACT_MISMATCH", "the previously accepted pin was redefined"))
 		p.Proposed.VersionEnv, oldPin = prev.VersionEnv, prev.VersionPin
 	}
-	c.Ensure(oldPin != "" && newPin != "" && oldPin != newPin, v.Err(409, "ARTIFACT_MISMATCH", "distinct pins must be declared for both versions"))
+	if prev.Version == ref.Version {
+		newPin = oldPin
+	}
+	c.Ensure(oldPin != "" && newPin != "" && (prev.Version == ref.Version || oldPin != newPin), v.Err(409, "ARTIFACT_MISMATCH", "distinct pins must be declared for different versions"))
 	p.Proposed.VersionPin = newPin
 	if p.Proposed.InitContainer != "" {
 		mainPin, initPin, image := sharedPins(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
@@ -115,11 +148,13 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 		pin["value"] = oldPin
 		p.Proposed.VersionEnv = at[string](pin, "name")
 	}
-	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
+	if prev.Version == ref.Version {
+		return
+	}
 	field := "env[" + p.Proposed.VersionEnv + "].value"
-	add(mainPath+field, oldPin, newPin)
+	p.add(mainPath+field, oldPin, newPin)
 	if p.Proposed.InitContainer != "" {
-		add("spec.template.spec.initContainers["+p.Proposed.InitContainer+"]."+field, oldPin, newPin)
+		p.add("spec.template.spec.initContainers["+p.Proposed.InitContainer+"]."+field, oldPin, newPin)
 	}
 }
 
@@ -249,10 +284,26 @@ func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []o
 // full CheckStable cannot run yet. Check the intended backend before preparing
 // the undo and again before each Service or HTTPRoute write.
 func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resource, id string, selector M) map[string]string {
-	if t.Undo == nil || !t.Protect.Contains(service.Name) || t.Release == nil || t.Release.Stable == nil || t.Release.Stable.Adopted == nil {
+	if t.Release == nil || t.Release.Stable == nil {
 		return k.servicePods(ctx, t.Target, service, id, selector)
 	}
 	ref := t.Release.Stable
+	restoring := t.Undo != nil && t.Protect.Contains(service.Name)
+	if ref.Adopted == nil || !restoring && (ref.Template == nil || ref.Adopted.SelectorDigestFor(service.Name) != v.Digest(selector)) {
+		if ref.Template == nil && t.Release.Candidate.Template == nil {
+			return k.servicePods(ctx, t.Target, service, id, selector)
+		}
+		if selector[trackLabel] == t.Release.Candidate.Slot.Track && !restoring {
+			ref = &t.Release.Candidate
+		}
+		r := res("Deployment", ref.Slot.Deployment)
+		c.Ensure(ref.Template != nil && selector[appLabel] == t.Target.App && selector[trackLabel] == ref.Slot.Track, drift(service, "unrecognized template destination"))
+		dep := k.getOpt(ctx, t.Target, r)
+		k.owned(ctx, t.Target, r, dep)
+		ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
+		k.verifyTemplate(ctx, t.Target, *ref, t.ApplicationContainer, dep, pods, nil, nil)
+		return ready
+	}
 	r := res("Deployment", ref.Slot.Deployment)
 	dep := k.getOpt(ctx, t.Target, r)
 	c.Ensure(unowned(dep, t.Target.App) && slices.Contains(ref.Adopted.Resources, baseline(r, dep)) && depReady(dep),
@@ -265,6 +316,7 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 		return b.Resource == service && b.UID == id
 	}), drift(service, "the original Service binding or selector changed"))
 	ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
+	k.verifyTemplate(ctx, t.Target, *ref, t.ApplicationContainer, dep, pods, nil, nil)
 	verifyRunningPin(*ref, t.ApplicationContainer, dep, pods, nil)
 	return ready
 }

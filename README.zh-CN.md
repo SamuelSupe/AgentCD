@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">下载 v1.1.3</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">下载 v1.1.4</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.1.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.4 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -44,7 +44,7 @@ agentctl release plan shop/catalog --release-version v1
 
 > 将 shop/catalog 发布到 v2。每次放量时，在我们的观测平台对比候选版和稳定版。订单受理率至少要达到 98%，确认不达标就回退。最后报告实际稳定版本和证据引用。
 
-默认 MCP 会话提供 **15 个工具**。启用全部 26 个角色扩展后，共有 **41 个工具**，支持应用接管、重新确认基线、制品登记、审批、协作、运维、诊断和修复。执行变更前，服务端还会复核权限。
+默认 MCP 会话提供 **15 个工具**。启用全部 27 个角色扩展后，共有 **42 个工具**，支持应用接管、重新确认基线、确认模板变更、制品登记、审批、协作、运维、诊断和修复。执行变更前，服务端还会复核权限。
 
 | 步骤 | 工具 | 要核对的内容 |
 | --- | --- | --- |
@@ -67,6 +67,7 @@ agentctl openapi
 
 - **已有应用**。按[现场基线接管](docs/zh/onboarding.md)，无需重启 Pod——支持多端口与已有 `LoadBalancer` 蓝绿入口、`externalTrafficPolicy: Local` 节点覆盖校验以及 Sidecar 容器保留。可以从 CI 登记绑定摘要的制品，也可轮询 OCI 仓库。
 - **紧急更新后**。逐个独立核实后端实际运行的版本，再用 [`app_rebaseline`](docs/zh/onboarding.md#重新确认已接管应用的基线) 确认新基线，无需重启 Pod 或切换流量。旧基线保留在审计记录中，不能直接回退。
+- **外部变更模板后**。经独立审批，用 [`app_reconcile_template`](docs/zh/onboarding.md#确认已接管应用的模板变更) 记录新增的 HTTP 启动探针或只读遥测 Secret 挂载。可保留当前版本，也可同时确认一致的制品版本变更。
 - **每次流量切换与生命周期钩子**。蓝绿切换和灰度阶段都要求显式决策，流量到达 100% 后仍要确认。支持基于管理员审批 Kubernetes Job 的[发布生命周期钩子](docs/zh/applications.md#发布生命周期钩子)（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`），具备锚定切流截止时间、fail-closed 判定和防循环回退验证。查看 [v1 → v2 → v3 → 回退 v2 → v4](docs/zh/applications.md) 的连续发布过程。
 - **跨会话执行与多通道通知**。[交接任务](docs/zh/autonomy.md)保留原截止时间。Agent 可以按请求 ID 找回结果，消费持久化事件，通过声明式 [`NotificationPolicy`](docs/zh/maintenance.md#通知策略与飞书投递) 向加签飞书自定义机器人及多路 HTTPS Webhook 扇出通知（内置 SSRF 防护），并查看[漂移修复预览](docs/zh/maintenance.md)。
 - **恢复边界**。[回退](docs/zh/workflows.md#回退)恢复单 Service 或多 Service 受管 Kubernetes 资源。数据库迁移等外部效果需要单独核验，必要时执行补偿。
@@ -82,12 +83,13 @@ agentctl openapi
 | `make e2e` | 在两个隔离的 Kind 集群验证发布与恢复 |
 | `make e2e-hooks` | 在 Kind 集群验证预览入口、钩子证据丢失及回退 |
 | `make e2e-rebaseline` | 在 Kind 集群验证紧急更新后的基线确认，覆盖主容器独用和双容器共享版本两种情况 |
+| `make e2e-reconcile-template` | 在 Kind 验证模板审批、流量保持、漂移检测及后续发布和回退 |
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.1.3** 在 1.1.2 引入的[基线确认与审计](docs/zh/onboarding.md#重新确认已接管应用的基线)（[#4](https://github.com/SamuelSupe/AgentCD/issues/4)）基础上，支持[与初始化容器共享制品版本](docs/zh/onboarding.md#与初始化容器共享制品版本)（[#5](https://github.com/SamuelSupe/AgentCD/issues/5)）。在 `spec.rebaseline.initContainer` 中指定下载制品的初始化容器，AgentCD 会在每个就绪后端核对两个容器的版本是否一致。
+**1.1.4** 支持[确认已接管应用的模板变更](docs/zh/onboarding.md#确认已接管应用的模板变更)（[#6](https://github.com/SamuelSupe/AgentCD/issues/6)）。核对新增字段、变更前后的模板摘要和证据后，即可确认新基线。确认时保留原发布历史，工作负载和流量保持不变。
 
-配置该字段前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。已有接管记录和 `rebaseline` 授权继续有效。详见[验收记录](docs/zh/verification.md)。
+配置 `spec.templateReconciliation` 前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)，显式授予 `reconcileTemplate` 权限并启用独立审批或双人审批。已有的 `app_rebaseline` 授权仍仅适用于制品变更，包括[共享制品版本](docs/zh/onboarding.md#与初始化容器共享制品版本)。详见[验收记录](docs/zh/verification.md)。
 
 每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。另见[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。
 

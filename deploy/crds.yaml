@@ -455,6 +455,27 @@ spec:
                   message: Set both UTC window bounds and use distinct times
                 - rule: "self.mode != 'dual' || has(self.startUTC)"
                   message: Dual review requires a change window
+              templateReconciliation:
+                type: object
+                minProperties: 1
+                properties:
+                  startupProbe:
+                    type: object
+                    required: [path, port]
+                    properties:
+                      path: {type: string, maxLength: 256, pattern: '^/[A-Za-z0-9_./-]*$'}
+                      port: {type: integer, minimum: 1, maximum: 65535}
+                      initialDelaySeconds: {type: integer, minimum: 0, maximum: 86400}
+                      timeoutSeconds: {type: integer, minimum: 1, maximum: 86400}
+                      periodSeconds: {type: integer, minimum: 1, maximum: 86400}
+                      failureThreshold: {type: integer, minimum: 1, maximum: 86400}
+                  telemetry:
+                    type: object
+                    required: [volumeName, secretName, mountPath]
+                    properties:
+                      volumeName: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                      secretName: {type: string, maxLength: 253, pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'}
+                      mountPath: {type: string, maxLength: 256, pattern: '^/[A-Za-z0-9_./-]+$'}
               rebaseline:
                 type: object
                 required: [versionEnv]

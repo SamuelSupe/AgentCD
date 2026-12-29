@@ -1,4 +1,28 @@
-# AgentCD 1.1.3 验收记录
+# AgentCD 验收记录
+
+## 1.1.4 模板确认验收
+
+使用 1.1.4 控制器、CLI 和 CRD，按[确认已接管应用的模板变更](onboarding.md#确认已接管应用的模板变更)操作。[Issue #6](https://github.com/SamuelSupe/AgentCD/issues/6) 的测试会创建临时 Kind 集群，运行两个控制器副本和每个应用的两个就绪 Pod。升级测试需要先单独解压 1.1.3 发行包，确保目录包含 `bin/agentctl` 和 `deploy/install.sh`，并在本地加载旧镜像。新镜像使用不同的标签。
+
+```bash
+make verify
+make e2e-reconcile-template IMAGE=agentcd:template-check
+AGENTCD_OLD_ROOT=/absolute/path/to/unpacked-agentcd-1.1.3 \
+AGENTCD_OLD_IMAGE=agentcd:1.1.3 \
+  make e2e-reconcile-template IMAGE=agentcd:template-check
+make e2e-rebaseline IMAGE=agentcd:template-check
+```
+
+脚本会输出 `results.jsonl` 的位置。分别在全新安装和原地升级时核对以下行为。
+
+- 普通基线确认接受单处或两处同步的制品版本变化，拒绝同时新增模板字段的四种组合。升级测试在 1.1.3 上运行这六种场景，再检查控制器升级后是否保留漂移报告、工作负载身份和原发布记录。
+- 额外修改 Deployment、缺少授权、评审后 Pod 修订发生变化或替换证据时，原基线保持不变。全新安装还分别验证单独新增探针和单独新增挂载，确认控制器读取挂载引用的 Secret 需要按名授权。
+- 分别在版本不变和同步更新共享版本时确认两项新增配置。核对字段清单、模板摘要、审批记录、前序发布、Deployment 与 Service 的规格和 UID、两个 Pod 的 UID 以及集群内 HTTP 响应。控制器切主后重放请求仍返回原任务。
+- 发布 v3 前检查恢复权限，确认 v3 继承探针和挂载，回退后仍由原 v1 Pod 提供服务。删除声明后，同名 Secret 的 UID 变化仍须触发漂移。
+
+实测环境为 OrbStack 的 Linux ARM64 虚拟机，使用 Kind 0.30.0 创建单节点 Kubernetes 1.34.0 集群。全新安装和原地升级各完成两次确认，Deployment、Service 和 Pod 的 UID 均保持不变。两轮分别抽样 18 次和 21 次 HTTP 请求，均返回预期版本。缺少恢复权限时，控制器在发布预览阶段就阻止了发布。
+
+测试使用空的模拟 Secret，逐 Pod 校验运行中程序并对 Service 流量抽样。测试无法证明生产挂载的内容或抽样间隔内流量始终正常，也未覆盖云负载均衡和跨节点故障切换。
 
 ## 1.1.3 共享制品版本验收
 

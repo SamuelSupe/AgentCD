@@ -4,9 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/docker.sh
 export PATH="$PWD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-: "${VERSION:=1.1.3}"
+: "${VERSION:=1.1.4}"
 : "${IMAGE:=agentcd:$VERSION}"
 export VERSION IMAGE
+artifact_case=
+installer=deploy/install.sh
+initial_image=$IMAGE
+if [[ ${AGENTCD_TEMPLATE_RECONCILE:-0} == 1 ]]; then
+  artifact_case=reconcile_template
+  if [[ -n ${AGENTCD_OLD_ROOT:-} || -n ${AGENTCD_OLD_IMAGE:-} ]]; then
+    installer="${AGENTCD_OLD_ROOT:?Set the unpacked v1.1.3 release directory}/deploy/install.sh"
+    initial_image=${AGENTCD_OLD_IMAGE:?Set the v1.1.3 controller image}
+    [[ $installer == /* && -f $installer && $initial_image != "$IMAGE" ]]
+    [[ $("$AGENTCD_OLD_ROOT/bin/agentctl" version) == 1.1.3 ]]
+    docker_local image inspect "$initial_image" >/dev/null
+  fi
+elif [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then
+  artifact_case=rebaseline
+fi
 if [[ ${AGENTCD_PLATFORM:-0} == 1 || ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
   for binary in "${AGENTCD_OTELCOL_BIN:?Set path to otelcol}" "${AGENTCD_REGISTRY_BIN:?Set path to distribution registry}"; do
     [[ "$binary" == /* && -x "$binary" ]] || { echo "An absolute executable path is required for $binary" >&2; exit 1; }
@@ -89,11 +104,12 @@ start_cluster(){
   export NO_PROXY="$ip,localhost,127.0.0.1,${NO_PROXY:-}" no_proxy="$ip,localhost,127.0.0.1,${no_proxy:-}"
   select_cluster "$name"
   load_image "$name" "$IMAGE"
+  if [[ $initial_image != "$IMAGE" ]]; then load_image "$name" "$initial_image"; fi
   (umask 077
     openssl req -x509 -nodes -newkey rsa:2048 -keyout "$dir/server.key" -out "$dir/server.crt" -days 7 \
       -subj /CN=agentcd.agentcd.svc -addext "subjectAltName=DNS:agentcd,DNS:agentcd.agentcd.svc,DNS:localhost,IP:127.0.0.1,IP:$ip" 2>/dev/null)
   AGENTCD_TLS_CERT="$dir/server.crt" AGENTCD_TLS_KEY="$dir/server.key" AGENTCD_RETENTION="$retention" \
-    AGENTCD_CLUSTER_ID="$name" AGENTCD_IMAGE="$IMAGE" bash deploy/install.sh
+    AGENTCD_CLUSTER_ID="$name" AGENTCD_IMAGE="$initial_image" bash "$installer"
   kubectl apply -f test/e2e/endpoint.yaml
   kubectl apply -f examples/shop/access.yaml
   (umask 077
@@ -106,7 +122,7 @@ start_cluster(){
 }
 run_case(){ python3 "test/e2e/$1.py" "${@:2}" | tee -a "$work/results.jsonl"; }
 images=("$node_image")
-if [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then
+if [[ -n $artifact_case ]]; then
   images+=(busybox:1.36)
 elif [[ ${AGENTCD_NODE_FAILURE:-0} != 1 && ${AGENTCD_AUTONOMY:-0} != 1 ]]; then
   images+=(busybox:1.36 traefik:v3.5.4)
@@ -126,21 +142,22 @@ if [[ ${AGENTCD_NODE_FAILURE:-0} == 1 ]]; then
   exit 0
 fi
 mkdir -p "$work/orders" "$work/tool" "$work/upgrade"
-if [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then
+if [[ -n $artifact_case ]]; then
   # v1 and v2 are fetched by the same immutable loader. v3 is a regular image release.
   for v in v1 v2 v3 v4; do
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$work/orders/$v" ./examples/orders
   done
-  docker_local build -q -t agentcd-rebaseline:v3 -f - "$work/orders" <<'DOCKER'
+  next_image=agentcd-${artifact_case//_/-}:v3
+  docker_local build -q -t "$next_image" -f - "$work/orders" <<'DOCKER'
 FROM busybox:1.36
 COPY --chmod=0555 v3 /orders
 DOCKER
   load_image "$main" busybox:1.36
-  load_image "$main" agentcd-rebaseline:v3
+  load_image "$main" "$next_image"
   export AGENTCD_RECOVERY_UID
   AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
-  run_case rebaseline "$work/orders" "$(pin_image "$main" busybox:1.36)" "$(pin_image "$main" agentcd-rebaseline:v3)"
-  echo "Rebaseline acceptance completed. Evidence $work/results.jsonl"
+  run_case "$artifact_case" "$work/orders" "$(pin_image "$main" busybox:1.36)" "$(pin_image "$main" "$next_image")"
+  echo "${artifact_case^} acceptance completed. Evidence $work/results.jsonl"
   exit 0
 fi
 versions=(v1 v2)

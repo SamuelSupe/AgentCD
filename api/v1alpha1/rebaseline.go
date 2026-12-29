@@ -40,10 +40,11 @@ type BackendReadiness struct {
 }
 
 type RebaselineObservation struct {
-	Proposed    VersionRef         `json:"proposed"`
-	Differences []Difference       `json:"differences"`
-	Backends    []BackendReadiness `json:"backends"`
-	LiveDigest  string             `json:"liveDigest"`
+	TemplateChange *TemplateChange    `json:"templateChange,omitempty"`
+	Proposed       VersionRef         `json:"proposed"`
+	Differences    []Difference       `json:"differences"`
+	Backends       []BackendReadiness `json:"backends"`
+	LiveDigest     string             `json:"liveDigest"`
 }
 
 // RebaselinePlan is also the immutable audit snapshot. Previous is evidence

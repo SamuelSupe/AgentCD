@@ -167,6 +167,8 @@ func TestProperty_OpenAPIAndOperationSchemaConsistency(t *testing.T) {
 		"request_list":         {View: "recent", Limit: 10},
 		"request_local":        {Limit: 10},
 		"identity_get":         {View: "permissions"},
+
+		"app_reconcile_template": {Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v1", PreviewDigest: hex64, ApprovalDigest: hex64b, Reason: "accept reviewed startup probe", EvidenceRefs: []string{"sha256:" + hex64}}},
 	}
 
 	for _, op := range Operations {

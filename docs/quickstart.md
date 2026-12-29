@@ -7,7 +7,7 @@ Try the [interactive demo](https://samuelsupe.github.io/AgentCD/#demo) without a
 Use Linux with Git, Go 1.27.5 or later, GNU Make, Bash, Docker, Kind, kubectl, OpenSSL, curl, jq and Python 3.9+. On macOS you can enter an OrbStack Ubuntu machine with `orb -m ubuntu`. Initial setup downloads Go modules, Gateway API manifests and container images. For an existing cluster, see [installation](operations.md).
 
 ```bash
-git clone --branch v1.1.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.4 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```

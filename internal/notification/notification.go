@@ -1030,6 +1030,8 @@ func eventVerificationBanner(ev v.DeliveryEvent) (badge, detail string) {
 		return "Managed Release Restored", fmt.Sprintf("Managed Release Restored — Resource Verification: %s", resVer)
 	case ev.Type == "release.completed" && ev.Status == "Adopted":
 		return "Managed Baseline Adopted", fmt.Sprintf("Managed Baseline Adopted — Resource Verification: %s", resVer)
+	case ev.Type == "release.completed" && ev.Status == "TemplateReconciled":
+		return "Adopted Template Confirmed", fmt.Sprintf("Template verified without rollout — Resource verification %s", resVer)
 	case ev.Type == "release.completed" && ev.Status == "Rebaselined":
 		return "Managed Baseline Updated", fmt.Sprintf("Live version accepted without rollout — Resource verification %s", resVer)
 	case ev.Type == "release.started":
@@ -1062,7 +1064,7 @@ func cardHeaderColor(ev v.DeliveryEvent) string {
 		return "green"
 	case "release.completed":
 		switch ev.Status {
-		case "Promoted", "Adopted", "Rebaselined":
+		case "Promoted", "Adopted", "Rebaselined", "TemplateReconciled":
 			return "green"
 		case "Restored":
 			return "purple"

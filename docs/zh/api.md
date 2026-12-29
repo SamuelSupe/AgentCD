@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-在 AgentCD 1.1.3 中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 26 个角色扩展（共 41 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 40 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+1.1.4 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
@@ -27,6 +27,7 @@
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
+| `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -88,6 +89,14 @@
 2. `mode=apply` 保留同一目标、版本和原顺序的证据引用，补上获准预览的 `previewDigest` 和非空 `reason`。若需[独立审批](autonomy.md#从预览到执行)，先以 `mode=rebaseline` 提案，通过后在确认请求中加入 `approvalDigest`。每个 HTTP 变更请求携带一个 `Idempotency-Key`。预览失效后重新检查现场、预览并按策略重新审批。
 3. 成功时返回 `outcome.deliveryOutcome=Rebaselined` 和 `outcome.driftStatus=Healthy`。在 `run_context(view=full).run.release.rebaseline` 查看审计记录，在 `release_history` 的 `from` 查看先前版本。完成后再次核对应用现场。
 
+### 确认模板新增项
+
+1.1.4 支持[确认已接管应用的模板变更](onboarding.md#确认已接管应用的模板变更)。先查看 `app_inspect(view=permissions).canReconcileTemplatePlan`，预览仍会核验全部授权和现场资源。要通过 MCP 完成全流程，启用 `onboarding,approval` 角色。
+
+1. 以 `mode=preview` 调用 `app_reconcile_template`，不带请求 ID。传入 `target`、`releaseVersion`（可为当前版本）和 1 至 8 条符合 `^sha256:[0-9a-f]{64}$` 的不重复 `evidenceRefs`。对照现场核验结果检查 `templateChange.previousDigest` 和 `proposedDigest`、`proposed.template.policy`、适用时的 `secretUid`、`differences`、`backends` 与 `liveDigest`。
+2. 以 `approval_request(mode=reconcileTemplate)` 提案，沿用同一目标、版本及原顺序的引用，加上 `previewDigest` 和 `reason`。必须采用独立或双人审批。审批人核对 `approval_get.proposal.templateReconciliation` 后用 `approval_review` 投票。
+3. 原提案人以 `mode=apply` 调用 `app_reconcile_template`，提交获批的参数和 `approvalDigest`。缺少审批摘要时返回 HTTP 400 `INVALID_ARGUMENT`。每次 HTTP 变更各用一个 `Idempotency-Key`。成功后检查 `outcome.deliveryOutcome=TemplateReconciled`，在 `run_context(view=full).run.release.templateReconciliation` 查预览，在 `release_history` 查前序基线和 `rollbackAvailable=false`。
+
 ### 回退
 
 `release_rollback` 只选择下表中的一种形式。三种形式保留各自的授权检查和目标约束。响应丢失后，按最初的业务请求 ID 查询。
@@ -116,7 +125,7 @@
 
 `agentctl mcp --roles approval,collaboration` 或 `AGENTCD_MCP_ROLES` 选择角色。`all` 选择全部角色。`identity_get(view=permissions)` 查看身份可用的扩展。授权变化后重新请求 `tools/list`。客户端按当前授权过滤扩展，并在调用时复核。服务端继续对每个目标、动作和资源授权。默认工具的可见性也不代表拥有对应权限。
 
-- `onboarding` 用于接管已有应用和重新确认基线，分别需要 `adopt` 和 `rebaseline` 授权。`management`、`artifacts`、`governance` 分别用于管理生命周期、登记制品和修复漂移。
+- `onboarding` 用于接管已有应用、重新确认基线和确认模板变更，分别需要 `adopt`、`rebaseline` 和 `reconcileTemplate` 授权。`management`、`artifacts`、`governance` 分别用于管理生命周期、登记制品和修复漂移。
 - `approval` 负责变更审批与独立门禁评审，`collaboration` 用于认领、转交和续租。参见[协作与审批](autonomy.md)。
 - `operations` 负责订阅、`NotificationPolicy` 路由预览/状态诊断与单目标投递恢复（`notification_preview`、`notification_status`、`notification_control`）、旧版 Webhook 投递、归档、容量与回退检查。`diagnostics` 可读取现场、运行增量、计划版本及请求记录。
 
@@ -249,6 +258,7 @@ macOS 上的 MCP 宿主可以使用 `orb` 启动 Ubuntu 内的客户端。先在
 | 404 | `APP_NOT_FOUND`、`VERSION_NOT_FOUND` | 重新读取可见应用与版本目录 |
 | 409 | `APP_STALE`、`PREVIEW_STALE`、`STALE_RELEASE` | 使用新的应用快照和计划，核对稳定版来源 |
 | 409 | `REBASELINE_CONFLICT`、`AMBIGUOUS_VERSION`、`ARTIFACT_MISMATCH` | 对照接管指纹和版本声明，核对现场镜像、版本变量和模板其他字段，查清额外变更 |
+| 409 | `TEMPLATE_CONFLICT` | 核对声明的新增项、还原后的指纹、实际 Pod、不可变 Secret 的 UID 和按名读取权限。核验通过前保留原基线 |
 | 409 | `EXTERNAL_PIN_REQUIRED` | 普通发布可能沿用错误的制品。共享版本时，在外部同步更新两个值、核实每个后端，再重新确认基线。仅更换主镜像不会更新初始化容器 |
 | 409 | `BACKENDS_CONVERGING` | 等待所有 Service 指向同一组就绪 Pod，重新核实每个后端后再预览 |
 | 409 | `APP_INACTIVE`、`RECOVERY_REQUIRED`、`CIRCUIT_OPEN` | 查询生命周期和恢复任务，先恢复现场 |

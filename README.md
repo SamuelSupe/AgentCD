@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Download v1.1.3</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Download v1.1.4</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.1.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.4 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -44,7 +44,7 @@ Start `agentctl mcp` over stdio, use the [CLI skill](skills/agentcd-cli/SKILL.md
 
 > Deploy v2 of shop/catalog. At each stage, compare the candidate with the stable version in our observability platform. Require at least 98% order acceptance. Roll back on confirmed failure. Report the final stable version and evidence references.
 
-The default MCP session has **15 tools**. Enabling all 26 role extensions brings the total to **41 tools**. Roles cover adoption, rebaselining, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
+AgentCD has **15 default MCP tools** and 27 role extensions, for **42 tools** in total. Roles cover adoption, rebaselining, template reconciliation, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
 
 | Step | Tools | What to verify |
 | --- | --- | --- |
@@ -67,6 +67,7 @@ agentctl openapi
 
 - **An existing application.** [Adopt its live baseline](docs/onboarding.md) without restarting Pods—including multi-port and existing `LoadBalancer` blue-green frontends with `externalTrafficPolicy: Local` verification and sidecar preservation. Register digest-pinned builds from CI or poll an OCI registry.
 - **After an emergency update.** Independently verify the running version on each backend. Use [`app_rebaseline`](docs/onboarding.md#rebaseline-an-adopted-application) to accept that version without restarting Pods or switching traffic. The previous baseline stays in the audit trail and cannot be used for direct rollback.
+- **After an external template change.** Use [`app_reconcile_template`](docs/onboarding.md#reconcile-an-adopted-template) to record a new HTTP startup probe or read-only telemetry Secret mount after independent review. You can keep the current version or confirm matching artifact pins in the same operation.
 - **Every traffic change and lifecycle hook.** Blue-green switches and canary stages require explicit decisions, including the 100% gate. Policy-approved Kubernetes Job [lifecycle hooks](docs/applications.md#release-lifecycle-hooks) (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) run fail-closed checks with anchored cutover deadlines and zero-loop post-rollback verification. Inspect [a complete version chain](docs/applications.md) from v1 through v3, restore v2 and ship v4.
 - **The work between sessions and notifications.** [Transfer a run](docs/autonomy.md) with its original deadline. Recover by request ID, consume durable events, route alerts through declarative [`NotificationPolicy`](docs/maintenance.md#notification-policies-and-feishu) to signed Feishu custom bots and HTTPS webhooks with SSRF protection, and inspect [drift repair previews](docs/maintenance.md).
 - **The recovery boundary.** [Rollback](docs/workflows.md#rollback) restores managed Kubernetes resources across single or multiple Services. External effects such as a database migration require independent verification and, where necessary, compensation.
@@ -82,12 +83,13 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make e2e` | Exercise two isolated Kind clusters and release recovery |
 | `make e2e-hooks` | Test preview routing, lost hook evidence and rollback in Kind |
 | `make e2e-rebaseline` | Verify both main-only and shared artifact pins after an emergency update in Kind |
+| `make e2e-reconcile-template` | Verify template approvals, unchanged traffic, drift detection and a later release and rollback in Kind |
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.1.3** extends [audited rebaselining](docs/onboarding.md#rebaseline-an-adopted-application) from 1.1.2 ([#4](https://github.com/SamuelSupe/AgentCD/issues/4)) to [shared artifact pins](docs/onboarding.md#share-a-pin-with-an-init-container) ([#5](https://github.com/SamuelSupe/AgentCD/issues/5)). Set `spec.rebaseline.initContainer` to the loader name so AgentCD checks the same version in both containers on every ready backend.
+**1.1.4** adds [template reconciliation](docs/onboarding.md#reconcile-an-adopted-template) for adopted applications ([#6](https://github.com/SamuelSupe/AgentCD/issues/6)). Review the exact additions, template digests and evidence before recording a new baseline. Confirmation keeps the original release history and leaves the workload and traffic unchanged.
 
-[Upgrade the CRDs, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before setting the field. Existing adoptions and `rebaseline` grants remain valid. See the [verification results](docs/verification.md).
+[Upgrade the CRDs, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before setting `spec.templateReconciliation`. Grant `reconcileTemplate` explicitly and require independent or dual approval. Existing `app_rebaseline` permissions still cover artifact changes only, including [shared pins](docs/onboarding.md#share-a-pin-with-an-init-container). See the [verification results](docs/verification.md).
 
 The controller runs per cluster and delegates traffic weighting to your Gateway implementation. See [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md).
 

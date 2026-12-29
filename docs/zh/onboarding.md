@@ -13,6 +13,7 @@
 | CI 能提供构建产出的精确摘要 | 配置 `artifactSource`，由 CI 身份调用 `artifact register`。可单独使用，无需启用轮询 |
 | 已有线上 Deployment 和 Service，尚无稳定版本记录 | 先发现资源和当前镜像，再执行 `app adopt --mode preview` 和 `app adopt --mode apply` |
 | 已接管应用在外部完成了紧急升级，已独立核实新制品 | [重新确认已接管应用的基线](#重新确认已接管应用的基线) |
+| 已在外部新增启动探针或遥测挂载 | 1.1.4 可[确认已接管应用的模板变更](#确认已接管应用的模板变更) |
 | 已有稳定版本、执行中的发布或恢复锁 | 先查当前应用与运行记录，不重复认领 |
 
 ## 管理员配置
@@ -140,13 +141,13 @@ agentctl release history shop/shipping
 
 ## 重新确认已接管应用的基线
 
-当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 `app_rebaseline` 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 `notify` 巡检策略。首次接管仍用 `app_adopt`。若模板还包含制品以外的变更，请参阅[恢复已接管应用的模板](maintenance.md#恢复已接管应用的模板)。
+当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 `app_rebaseline` 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 `notify` 巡检策略。首次接管仍用 `app_adopt`。若新增启动探针或只读遥测挂载，请参阅[确认模板变更](#确认已接管应用的模板变更)。若还有其他变更，请参阅[恢复已接管应用的模板](maintenance.md#恢复已接管应用的模板)。
 
 [升级时](operations.md#主备切换和维护)，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 `ReleasePolicy` 中单独授予执行者 `rebaseline`。还需要 `read`、`deploy`、`service`、`endpoints` 和相应的镜像、副本、配置与路由权限。仅有 `adopt` 或 `repair` 无法确认新基线。按需另授 `propose` 和独立评审权限。
 
 ### 核对现场和制品
 
-1. 暂停其他写入方。当前稳定版本必须来自接管或上一次重新确认，应用须为 `active`，没有正在执行的发布、未决操作或恢复锁。新版本须已登记。只有原槽位可以运行，Deployment、Service 等对象须保留原 UID、绑定和选择器。每个正式 Service 都要指向相同的一组就绪 Pod。
+1. 暂停其他写入方。当前稳定版本必须来自接管、重新确认基线或确认模板变更，应用须为 `active`，没有正在执行的发布、未决操作或恢复锁。新版本须已登记。只有原槽位可以运行，Deployment、Service 等对象须保留原 UID、绑定和选择器。每个正式 Service 都要指向相同的一组就绪 Pod。
 2. 独立验证每个实际后端的制品。例如，若镜像仅负责下载程序，逐个核对运行中可执行文件的 SHA-256 与可信构建记录。将验收记录或摘要作为 `evidenceRefs` 提交，最多 8 条。AgentCD 核对 Kubernetes 现场并保存引用，不会下载证据或读取容器内的程序。不要填写密钥。
 3. 控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。默认只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。
 
@@ -218,5 +219,107 @@ agentctl release history shop/shipping
 
 - **共享版本**。已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 `EXTERNAL_PIN_REQUIRED`。后续须显式保留同一绑定，在外部同步更新两处版本，逐个核验后端，再重新确认基线。
 - **仅主容器**。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。
+
+## 确认已接管应用的模板变更
+
+外部滚动更新完成后，1.1.4 可通过 `app_reconcile_template` 确认新增的 HTTP 启动探针、只读遥测 Secret 挂载或两者。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
+
+### 声明新增项
+
+先升级 CRD、两个控制器副本和 CLI。应用须已接管且空闲，只有原槽位在用。暂停其他写入方，等所有后端就绪。以 [shop/shipping](../../examples/onboarding/shipping.yaml) 为例，将以下字段合并到已有的 `DeliveryApplication`。按现场已经生效的配置填写，可省略未新增的项。
+
+```yaml
+spec:
+  approval: {mode: independent}
+  templateReconciliation:
+    startupProbe: {path: /health, port: 8080}
+    telemetry:
+      volumeName: telemetry
+      secretName: shipping-telemetry
+      mountPath: /etc/telemetry
+```
+
+- 主容器的**启动探针**必须使用 HTTP GET，指定公开的规范路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机、查询参数或其他类型的探针。
+- **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷为必需，使用默认权限 `0644`，不设 `items`。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。
+- 探针和挂载中**至少有一项是新增的**。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。
+- 只改模板时，**制品版本**填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按[制品核验步骤](#核对现场和制品)检查并另授 `rebaseline` 权限。[与初始化容器共享制品版本](#与初始化容器共享制品版本)时须保持原绑定，逐个核实后端的两处版本值。
+
+### 授予操作权限
+
+保留操作人原有的 `read`、`deploy`、`service`、`endpoints` 及对应镜像、副本、配置和路由权限，在 `ReleasePolicy.spec.rules` 中追加以下规则。`reconcileTemplate` 所在规则必须明确列出当前 Deployment 和遥测 Secret 名称，通配符无法开启此能力。为[独立审批人](autonomy.md#从预览到执行)另授 `read` 和 `approve`，`independent` 需一人通过，`dual` 需两人通过。
+
+```yaml
+- subjects: ["system:serviceaccount:shop:shipping-agent"]
+  namespaces: [shop]
+  apps: [shipping]
+  actions: [propose, reconcileTemplate]
+  resources:
+    Deployment: [shipping]
+    Secret: [shipping-telemetry]
+```
+
+原基线没有遥测绑定且仅添加探针时，省略 Secret 授权及下面的 Kubernetes 对象。控制器默认无权读取工作负载的 Secret。需要遥测挂载时，在工作负载命名空间只授予对指定名称的 `get`。Kubernetes 会把完整 Secret 返回给控制器。AgentCD 核对身份与不可变属性，不记录其中的数据。首次确认时，若 Secret 的 `creationTimestamp` 晚于任一后端 Pod 的创建时间，则拒绝确认。同一秒的时间戳无法判断先后。后续核验仍需保留此权限。
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {namespace: shop, name: shipping-telemetry-reader}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [shipping-telemetry]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {namespace: shop, name: shipping-telemetry-reader}
+subjects:
+  - {kind: ServiceAccount, namespace: agentcd, name: agentcd}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shipping-telemetry-reader
+```
+
+### 预览、审批与确认模板
+
+保留变更前后的证据，独立核验**每个后端**的实际运行程序、启动健康和挂载内容。AgentCD 检查 Kubernetes 声明与 Secret 身份，仅凭 UID 无法证明进程读取了什么。报告保存在外部，将 `EVIDENCE` 设为报告的内容引用，格式为 `sha256:` 加 64 位小写十六进制字符。按评审顺序提供 1 至 8 条不重复的引用。AgentCD 记录引用，不下载报告。
+
+```bash
+work=$(mktemp -d)
+agentctl app inspect shop/shipping --view live
+agentctl app reconcile-template shop/shipping --mode preview --release-version v1 \
+  --evidence-refs "$EVIDENCE" > "$work/preview.json"
+jq '{previous,proposed,templateChange,differences,backends,liveDigest,evidenceRefs,rollbackAvailable}' \
+  "$work/preview.json"
+```
+
+核对新旧模板摘要、具体字段路径、`proposed.template.secretUid`、Service 和 Pod 身份及就绪情况。本例应显示探针、卷和挂载三处变化。若同时更新共享制品版本，还应多两处版本差异。任何一处与报告不一致都应停止。
+
+```bash
+jq -e 'select(.allowed) | {target,mode:"reconcileTemplate",releaseVersion:.proposed.version,
+  previewDigest,evidenceRefs,reason:"Verified startup and read-only telemetry on every backend"}' \
+  "$work/preview.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+每位审批人对照报告核实 `proposal.templateReconciliation` 后[独立投票](autonomy.md#从预览到执行)。通过后由原提案人在审批窗口内提交，保留原版本、理由、证据顺序和预览摘要，附上审批摘要。
+
+```bash
+agentctl approval get shop/shipping > "$work/review.json"
+jq -e --slurpfile reviewed "$work/review.json" '
+  $reviewed[0] as $r | select($r.status == "Approved" and $r.windowOpen and
+    $r.proposal.templateReconciliation.previewDigest == .previewDigest) |
+  .mode = "apply" | .approvalDigest = $r.proposal.approvalDigest' \
+  "$work/proposal.json" > "$work/apply.json" &&
+  agentctl app reconcile-template -f "$work/apply.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+检查 `TemplateReconciled`、`stableVerified=true` 和健康的巡检结果。在 `run.release.templateReconciliation` 查看完整预览。即使制品版本不变，代次也会递增，历史仍链接前序发布。旧基线只供审计，不能直接回退。响应丢失时用原请求 ID 和原内容重试。若预览失效，复查现场，撤回待审或已通过的旧提案，重新预览和审批。
+
+即使随后移除声明，巡检和切流检查仍会核验已确认的字段。同名重建 Secret 会改变 UID 并触发漂移。后续用符合条件的自包含镜像发布时，新槽位继承已确认的配置。候选槽和回退目标的 `deploy` 规则均须允许该遥测 Secret。已有槽位须预先具备相同配置。后续发布转正后可回退到本次确认的基线。[共享制品版本的限制](#与初始化容器共享制品版本)仍然适用。
 
 [API 契约](api.md)包含 HTTP、CLI 与 MCP 的等价调用。[平台可观测性](observability.md)列出同步、任务、熔断和回退相关指标。

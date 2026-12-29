@@ -18,7 +18,7 @@ export function prepareReference(tokens, doc, md, { t }) {
     const [role] = code(group)
     const [command] = code(cli)
     const [method, route = ''] = code(http)[0].split(' ')
-    if (!/^[a-z][a-z_0-9]*$/.test(name) || command !== name.replaceAll('_', ' ')) {
+    if (!/^[a-z][a-z_0-9]*$/.test(name) || command !== name.replace('_', ' ').replaceAll('_', '-')) {
       throw new Error(`${doc.url} invalid CLI command for ${name}`)
     }
     operations.push({ method, route, name, role, command: 'agentctl ' + command, required: code(inputs) })

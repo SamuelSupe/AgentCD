@@ -93,10 +93,10 @@ def serve(node, url, *, starting=False):
     return json.loads(docker("exec", node, "curl", "-fsS", "--max-time", "3", *retry, url))["version"]
 
 
-def sample_traffic(node, url, stop, started):
+def sample_traffic(node, url, stop, started, version):
     count = 0
     while not stop.is_set():
-        assert serve(node, url) == "v2", "wrong binary served during rebaseline"
+        assert serve(node, url) == version, "wrong binary served during confirmation"
         count += 1
         started.set()
         stop.wait(.05)
@@ -104,10 +104,10 @@ def sample_traffic(node, url, stop, started):
 
 
 @contextmanager
-def check_traffic(node, url):
+def check_traffic(node, url, version="v2"):
     stop, started = threading.Event(), threading.Event()
     with ThreadPoolExecutor(max_workers=1) as pool:
-        samples = pool.submit(sample_traffic, node, url, stop, started)
+        samples = pool.submit(sample_traffic, node, url, stop, started, version)
         try:
             assert started.wait(10)
             yield samples

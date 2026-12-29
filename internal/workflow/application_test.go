@@ -58,3 +58,31 @@ func TestCanaryRecoveryBeforeAndAfterRouteNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateReconciliationDeclaration(t *testing.T) {
+	app := hookTestBGApp(nil)
+	policy := func() *v.TemplatePolicy {
+		return &v.TemplatePolicy{StartupProbe: &v.HTTPStartupProbe{Path: "/health", Port: 8080},
+			Telemetry: &v.TelemetryMount{VolumeName: "telemetry", SecretName: "agent.conf", MountPath: "/etc/telemetry"}}
+	}
+	app.TemplateReconciliation = policy()
+	if err := Application(app); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*v.TemplatePolicy){
+		"empty":           func(p *v.TemplatePolicy) { *p = v.TemplatePolicy{} },
+		"query":           func(p *v.TemplatePolicy) { p.StartupProbe.Path = "/health?token=private" },
+		"unknown port":    func(p *v.TemplatePolicy) { p.StartupProbe.Port = 9001 },
+		"negative timing": func(p *v.TemplatePolicy) { p.StartupProbe.PeriodSeconds = -1 },
+		"root mount":      func(p *v.TemplatePolicy) { p.Telemetry.MountPath = "/" },
+		"noncanonical":    func(p *v.TemplatePolicy) { p.Telemetry.MountPath = "/etc/../tmp" },
+		"bad volume":      func(p *v.TemplatePolicy) { p.Telemetry.VolumeName = "a.b" },
+		"missing secret":  func(p *v.TemplatePolicy) { p.Telemetry.SecretName = "" },
+	} {
+		app.TemplateReconciliation = policy()
+		change(app.TemplateReconciliation)
+		if Application(app) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}

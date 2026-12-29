@@ -16,6 +16,8 @@ Use `spec.retention` for history and `spec.patrol` for drift. Inspect `app_inspe
 
 After an external emergency update to an adopted application, independently verify every backend before [rebaselining](onboarding.md#rebaseline-an-adopted-application). In release history, `Rebaselined` means the controller accepted the live version. The `from` field retains the prior baseline for audit. With `rollbackAvailable=false`, direct rollback to that baseline is unavailable.
 
+AgentCD 1.1.4 records [approved template additions](onboarding.md#reconcile-an-adopted-template) as `TemplateReconciled`. The version can stay the same. Compare the run IDs and `generation` to distinguish the two baselines. A later release can roll back to the verified template if the original slot and any bound Secret still verify.
+
 `app_control` supports `active`, `suspended` and `archived`. Suspend for maintenance or archive to retire releases. Both preserve resources and history, block new template Jobs and allow reactivation. Use `run_control` for unfinished work and resolve recovery locks first. To archive an idle demo, supply the latest digest and a reason.
 
 ```bash

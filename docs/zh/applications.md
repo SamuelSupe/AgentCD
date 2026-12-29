@@ -16,6 +16,8 @@ AgentCD 把稳定版、发布历史、保护期限和恢复状态保存在集群
 
 若已接管的应用在外部完成紧急更新，并已独立核实所有后端，可[重新确认基线](onboarding.md#重新确认已接管应用的基线)。历史记录中的 `Rebaselined` 表示已接受现场版本，`from` 保留旧基线用于审计，`rollbackAvailable=false` 表示不能直接回退到旧基线。
 
+1.1.4 将[经审批的模板新增项](onboarding.md#确认已接管应用的模板变更)记录为 `TemplateReconciled`。制品版本可能相同，可按运行 ID 和 `generation` 区分前后基线。后续发布可回退到已确认的模板，前提是原槽位和已绑定的 Secret 仍能通过核验。
+
 `app_control` 支持 `active`、`suspended` 和 `archived`。暂停适用于维护窗口，归档用于停止后续发布并保留现场，二者都允许重新启用和查询历史，均禁止发起新的模板 Job。模式切换不会删除集群资源。对存在未结束任务的应用，先通过 `run_control` 管理当前任务。存在恢复锁时先处理恢复。可按以下方式归档，使用最新的 `appDigest` 和明确原因。
 
 ```bash

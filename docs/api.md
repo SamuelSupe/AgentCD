@@ -1,8 +1,8 @@
 # Agent API reference
 
-In AgentCD 1.1.3, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 26 role extensions for 41 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 40 HTTP operations. `request_local` reads a private client directory.
+In AgentCD 1.1.4, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
 
-The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 adds [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
+The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 added [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
 ## Operation lookup
 
@@ -27,6 +27,7 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
+| `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -88,6 +89,14 @@ For an adopted app with a shared pin, `app_inspect(view=permissions)` reports `c
 2. For `mode=apply`, keep the same target, version and ordered references. Add the `previewDigest` from an allowed preview and a nonempty `reason`. If [approval](autonomy.md#from-preview-to-execution) is required, first request it with `mode=rebaseline` and include the approved `approvalDigest` when applying. Send one HTTP `Idempotency-Key` per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.
 3. A successful run returns `outcome.deliveryOutcome=Rebaselined` and `outcome.driftStatus=Healthy`. See `run_context(view=full).run.release.rebaseline` for the audit record and `release_history` for the previous version in `from`. Check the live application again.
 
+### Confirm template additions
+
+Version 1.1.4 adds [template reconciliation](onboarding.md#reconcile-an-adopted-template). Check `app_inspect(view=permissions).canReconcileTemplatePlan`. The preview still verifies all grants and live resources. Enable MCP roles `onboarding,approval` for the full flow.
+
+1. Call `app_reconcile_template` in `mode=preview` without a request ID. Supply `target`, `releaseVersion` (the current version is valid) and 1–8 unique `evidenceRefs` matching `^sha256:[0-9a-f]{64}$`. Compare `templateChange.previousDigest` and `proposedDigest`, `proposed.template.policy`, any `secretUid`, `differences`, `backends` and `liveDigest` with the verified rollout.
+2. Use `approval_request(mode=reconcileTemplate)` with the same target, version and ordered references plus `previewDigest` and `reason`. Independent or dual approval is mandatory. Check `approval_get.proposal.templateReconciliation` before voting via `approval_review`.
+3. The initiator calls `app_reconcile_template` in `mode=apply` with the reviewed inputs and `approvalDigest`. Omitting it returns HTTP 400 `INVALID_ARGUMENT`. Use a separate HTTP `Idempotency-Key` for each mutation. Expect `outcome.deliveryOutcome=TemplateReconciled`. See `run_context(view=full).run.release.templateReconciliation` and `release_history` for the prior baseline and `rollbackAvailable=false`.
+
 ### Rollback
 
 Choose one form of `release_rollback`. Recover a lost response with the original business request ID.
@@ -116,7 +125,7 @@ Omit `after` to resume a single target from its durable position. `after=start` 
 
 Use `agentctl mcp --roles approval,collaboration` or `AGENTCD_MCP_ROLES`. `all` selects all eligible roles. Use `identity_get(view=permissions)` and refresh `tools/list` when grants change. The client filters extensions and rechecks eligibility at call time. The server authorizes each target, action and resource independently of tool visibility.
 
-- `onboarding` covers adoption and rebaselining with separate `adopt` and `rebaseline` grants. `management`, `artifacts` and `governance` cover lifecycle changes, registration and drift repair respectively.
+- `onboarding` covers adoption, rebaselining and template reconciliation with separate `adopt`, `rebaseline` and `reconcileTemplate` grants. `management`, `artifacts` and `governance` cover lifecycle changes, registration and drift repair respectively.
 - `approval` enables independent change and gate reviews. `collaboration` covers claims, transfers and leases. See [coordination](autonomy.md).
 - `operations` covers subscriptions, `NotificationPolicy` preview/status/per-destination recovery (`notification_preview`, `notification_status`, `notification_control`), legacy Webhook delivery, archives, capacity and rollback readiness. `diagnostics` exposes run deltas, revisions, targets and request records.
 
@@ -246,6 +255,7 @@ Read `agentcd://skills/cli` and `agentcd://skills/mcp` offline through `resource
 | 404 | `APP_NOT_FOUND`, `VERSION_NOT_FOUND` | Refresh visible applications and the version catalog. |
 | 409 | `APP_STALE`, `PREVIEW_STALE`, `STALE_RELEASE` | Refresh the application, preview and stable source. |
 | 409 | `REBASELINE_CONFLICT`, `AMBIGUOUS_VERSION`, `ARTIFACT_MISMATCH` | Compare the adopted fingerprint and declared version with the live image, version pin and other template fields. Investigate any additional change. |
+| 409 | `TEMPLATE_CONFLICT` | Verify the declared additions, remaining fingerprint, running Pods, immutable Secret UID and named access. Keep the prior baseline until every check passes. |
 | 409 | `EXTERNAL_PIN_REQUIRED` | A normal release could inherit the wrong artifact. For a shared pin, update both values externally, verify every backend and rebaseline. Changing the main image alone cannot update the loader. |
 | 409 | `BACKENDS_CONVERGING` | Wait for every Service to select the same ready Pods. Verify all backends again before previewing. |
 | 409 | `APP_INACTIVE`, `RECOVERY_REQUIRED`, `CIRCUIT_OPEN` | Resolve lifecycle or recovery work before starting another release. |

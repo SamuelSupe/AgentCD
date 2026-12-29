@@ -11,7 +11,7 @@ for (const prefix of ['', '/zh']) {
   const search = query => rankSections(index, query)[0]?.url
   test(`${prefix || '/'} lookup resolves every schema operation from MCP, CLI and HTTP`, () => {
     for (const {name, method, path} of tools) {
-      const queries = [name, 'agentctl ' + name.replaceAll('_', ' ')]
+      const queries = [name, 'agentctl ' + name.replace('_', ' ').replaceAll('_', '-')]
       if (method !== 'LOCAL') queries.push(method + ' ' + path, method + ' ' + path.slice(3))
       for (const query of queries) assert.equal(search(query), prefix + '/docs/api/#' + name, query)
     }
@@ -25,6 +25,7 @@ for (const prefix of ['', '/zh']) {
       ['GET /v1/runs/run-abcdef/revisions/7', 'run_revision'],
       ['agentctl  identity get', 'identity_get'],
       ['agentctl app adopt shop/shipping --mode preview', 'app_adopt'],
+      ['agentctl app reconcile-template shop/shipping --mode preview', 'app_reconcile_template'],
       ['agentctl app repair shop/catalog --mode apply', 'app_repair'],
       ['agentctl agent inbox --view actionable', 'agent_inbox'],
       ['agentctl run context R', 'run_context']

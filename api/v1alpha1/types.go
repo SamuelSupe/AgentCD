@@ -268,31 +268,32 @@ type Preview struct {
 	Findings      []Finding             `json:"findings"`
 }
 type Application struct {
-	Rebaseline     *RebaselinePolicy `json:"rebaseline,omitempty"`
-	Labels         map[string]string `json:"labels,omitempty"`
-	Approval       ApprovalPolicy    `json:"approval,omitzero"`
-	ArtifactPolicy ArtifactPolicy    `json:"artifactPolicy,omitzero"`
-	Retention      Retention         `json:"retention,omitzero"`
-	Patrol         PatrolPolicy      `json:"patrol,omitzero"`
-	Hooks          *ReleaseHooks     `json:"hooks,omitempty"`
-	ServicePort    int               `json:"servicePort,omitempty"`
-	Target         Target            `json:"target"`
-	Strategy       string            `json:"strategy"`
-	Slots          []Slot            `json:"slots"`
-	Service        string            `json:"service,omitempty"`
-	Services       []ServiceSpec     `json:"services,omitempty"`
-	PreviewService string            `json:"previewService"`
-	Container      string            `json:"container"`
-	Port           int               `json:"port,omitempty"`
-	Ports          []PortSpec        `json:"ports,omitempty"`
-	Secret         string            `json:"secret,omitempty"`
-	Route          *GatewayRoute     `json:"route,omitempty"`
-	Percentages    []int             `json:"percentages,omitempty"`
-	MinReady       int               `json:"minReady"`
-	DrainSeconds   int               `json:"drainSeconds"`
-	ArtifactSource *ArtifactSource   `json:"artifactSource,omitempty"`
-	Versions       []Artifact        `json:"versions"`
-	Risk           RiskPolicy        `json:"risk"`
+	TemplateReconciliation *TemplatePolicy   `json:"templateReconciliation,omitempty"`
+	Rebaseline             *RebaselinePolicy `json:"rebaseline,omitempty"`
+	Labels                 map[string]string `json:"labels,omitempty"`
+	Approval               ApprovalPolicy    `json:"approval,omitzero"`
+	ArtifactPolicy         ArtifactPolicy    `json:"artifactPolicy,omitzero"`
+	Retention              Retention         `json:"retention,omitzero"`
+	Patrol                 PatrolPolicy      `json:"patrol,omitzero"`
+	Hooks                  *ReleaseHooks     `json:"hooks,omitempty"`
+	ServicePort            int               `json:"servicePort,omitempty"`
+	Target                 Target            `json:"target"`
+	Strategy               string            `json:"strategy"`
+	Slots                  []Slot            `json:"slots"`
+	Service                string            `json:"service,omitempty"`
+	Services               []ServiceSpec     `json:"services,omitempty"`
+	PreviewService         string            `json:"previewService"`
+	Container              string            `json:"container"`
+	Port                   int               `json:"port,omitempty"`
+	Ports                  []PortSpec        `json:"ports,omitempty"`
+	Secret                 string            `json:"secret,omitempty"`
+	Route                  *GatewayRoute     `json:"route,omitempty"`
+	Percentages            []int             `json:"percentages,omitempty"`
+	MinReady               int               `json:"minReady"`
+	DrainSeconds           int               `json:"drainSeconds"`
+	ArtifactSource         *ArtifactSource   `json:"artifactSource,omitempty"`
+	Versions               []Artifact        `json:"versions"`
+	Risk                   RiskPolicy        `json:"risk"`
 }
 type ReleaseHooks struct {
 	PreDeploy    *HookSpec `json:"preDeploy,omitempty"`
@@ -401,18 +402,19 @@ type OriginalBackend struct {
 	SelectorDigest string `json:"selectorDigest"`
 }
 type VersionRef struct {
-	VersionEnv     string    `json:"versionEnv,omitempty"`
-	VersionPin     string    `json:"versionPin,omitempty"`
-	InitContainer  string    `json:"initContainer,omitempty"`
-	Adopted        *Adoption `json:"adopted,omitempty"`
-	Version        string    `json:"version"`
-	Image          string    `json:"image"`
-	Replicas       int       `json:"replicas"`
-	ConfigMap      string    `json:"configMap,omitempty"`
-	ConfigDigest   string    `json:"configDigest,omitempty"`
-	ArtifactDigest string    `json:"artifactDigest"`
-	Slot           Slot      `json:"slot"`
-	RunID          string    `json:"runId"`
+	Template       *TemplateBinding `json:"template,omitempty"`
+	VersionEnv     string           `json:"versionEnv,omitempty"`
+	VersionPin     string           `json:"versionPin,omitempty"`
+	InitContainer  string           `json:"initContainer,omitempty"`
+	Adopted        *Adoption        `json:"adopted,omitempty"`
+	Version        string           `json:"version"`
+	Image          string           `json:"image"`
+	Replicas       int              `json:"replicas"`
+	ConfigMap      string           `json:"configMap,omitempty"`
+	ConfigDigest   string           `json:"configDigest,omitempty"`
+	ArtifactDigest string           `json:"artifactDigest"`
+	Slot           Slot             `json:"slot"`
+	RunID          string           `json:"runId"`
 }
 type ApplicationState struct {
 	Mode           string      `json:"mode"`
@@ -424,26 +426,27 @@ type ApplicationState struct {
 	LastRelease    string      `json:"lastReleaseId,omitempty"`
 }
 type ReleaseRecord struct {
-	Rebaseline        *RebaselinePlan       `json:"rebaseline,omitempty"`
-	FinalOutcome      *DeliveryOutcome      `json:"finalOutcome,omitempty"`
-	RollbackLimits    []RollbackLimit       `json:"rollbackLimits,omitempty"`
-	ApprovalPolicy    ApprovalPolicy        `json:"approvalPolicy,omitzero"`
-	Approval          *Approval             `json:"approval,omitempty"`
-	ArtifactPolicy    ArtifactPolicy        `json:"artifactPolicy,omitzero"`
-	Hooks             *ReleaseHooksSnapshot `json:"hooks,omitempty"`
-	Parent            string                `json:"previousReleaseId,omitempty"`
-	PromotedAt        *time.Time            `json:"promotedAt,omitempty"`
-	RestoredAt        *time.Time            `json:"restoredAt,omitempty"`
-	ApplicationDigest string                `json:"applicationDigest"`
-	TopologyDigest    string                `json:"topologyDigest"`
-	Generation        int64                 `json:"baseGeneration"`
-	Strategy          string                `json:"strategy"`
-	Stable            *VersionRef           `json:"stable,omitempty"`
-	Candidate         VersionRef            `json:"candidate"`
-	Risk              RiskPolicy            `json:"risk"`
-	Result            string                `json:"result,omitempty"`
-	Incident          *Incident             `json:"incident,omitempty"`
-	Protection        *Protection           `json:"protection,omitempty"`
+	TemplateReconciliation *RebaselinePlan       `json:"templateReconciliation,omitempty"`
+	Rebaseline             *RebaselinePlan       `json:"rebaseline,omitempty"`
+	FinalOutcome           *DeliveryOutcome      `json:"finalOutcome,omitempty"`
+	RollbackLimits         []RollbackLimit       `json:"rollbackLimits,omitempty"`
+	ApprovalPolicy         ApprovalPolicy        `json:"approvalPolicy,omitzero"`
+	Approval               *Approval             `json:"approval,omitempty"`
+	ArtifactPolicy         ArtifactPolicy        `json:"artifactPolicy,omitzero"`
+	Hooks                  *ReleaseHooksSnapshot `json:"hooks,omitempty"`
+	Parent                 string                `json:"previousReleaseId,omitempty"`
+	PromotedAt             *time.Time            `json:"promotedAt,omitempty"`
+	RestoredAt             *time.Time            `json:"restoredAt,omitempty"`
+	ApplicationDigest      string                `json:"applicationDigest"`
+	TopologyDigest         string                `json:"topologyDigest"`
+	Generation             int64                 `json:"baseGeneration"`
+	Strategy               string                `json:"strategy"`
+	Stable                 *VersionRef           `json:"stable,omitempty"`
+	Candidate              VersionRef            `json:"candidate"`
+	Risk                   RiskPolicy            `json:"risk"`
+	Result                 string                `json:"result,omitempty"`
+	Incident               *Incident             `json:"incident,omitempty"`
+	Protection             *Protection           `json:"protection,omitempty"`
 }
 type Protection struct {
 	Phase     string    `json:"phase"`
@@ -479,22 +482,23 @@ type ChangeSummary struct {
 	Fields   []string `json:"fields,omitempty"`
 }
 type Proposal struct {
-	Rebaseline     *RebaselinePlan `json:"rebaseline,omitempty"`
-	ID             string          `json:"id"`
-	Target         Target          `json:"target"`
-	Scope          string          `json:"scope"`
-	Subject        string          `json:"subject"`
-	PolicyVersion  string          `json:"policyVersion"`
-	ReleaseVersion string          `json:"releaseVersion,omitempty"`
-	PreviewDigest  string          `json:"previewDigest"`
-	EvidenceRefs   []string        `json:"evidenceRefs"`
-	Reason         string          `json:"reason"`
-	Image          string          `json:"image,omitempty"`
-	ConfigDigest   string          `json:"configDigest,omitempty"`
-	Changes        []ChangeSummary `json:"changes"`
-	Policy         ApprovalPolicy  `json:"policy"`
-	CreatedAt      time.Time       `json:"createdAt"`
-	Deadline       time.Time       `json:"deadline"`
+	TemplateReconciliation *RebaselinePlan `json:"templateReconciliation,omitempty"`
+	Rebaseline             *RebaselinePlan `json:"rebaseline,omitempty"`
+	ID                     string          `json:"id"`
+	Target                 Target          `json:"target"`
+	Scope                  string          `json:"scope"`
+	Subject                string          `json:"subject"`
+	PolicyVersion          string          `json:"policyVersion"`
+	ReleaseVersion         string          `json:"releaseVersion,omitempty"`
+	PreviewDigest          string          `json:"previewDigest"`
+	EvidenceRefs           []string        `json:"evidenceRefs"`
+	Reason                 string          `json:"reason"`
+	Image                  string          `json:"image,omitempty"`
+	ConfigDigest           string          `json:"configDigest,omitempty"`
+	Changes                []ChangeSummary `json:"changes"`
+	Policy                 ApprovalPolicy  `json:"policy"`
+	CreatedAt              time.Time       `json:"createdAt"`
+	Deadline               time.Time       `json:"deadline"`
 }
 type Approval struct {
 	Proposal

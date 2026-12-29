@@ -53,6 +53,71 @@ func TestRebaselinePreviewAndApproval(t *testing.T) {
 	}
 }
 
+func TestTemplateReconciliationContract(t *testing.T) {
+	op, _ := Lookup("app_reconcile_template")
+	proposal, _ := Lookup("approval_request")
+	if ToolRole(op.Name) != "onboarding" || !slices.Contains(EligibleTools(map[string]bool{"reconcileTemplate": true}), op.Name) || slices.Contains(EligibleTools(map[string]bool{"adopt": true, "repair": true, "rebaseline": true}), op.Name) {
+		t.Fatal("template reconciliation needs a dedicated onboarding grant")
+	}
+	wildcard := EligibleTools(map[string]bool{"*": true})
+	if slices.Contains(wildcard, op.Name) || !slices.Contains(wildcard, "app_rebaseline") ||
+		!slices.Contains(EligibleTools(map[string]bool{"*": true, "reconcileTemplate": true}), op.Name) {
+		t.Fatal("a wildcard must leave template reconciliation opt-in and preserve other grants")
+	}
+	digest := strings.Repeat("a", 64)
+	evidence := "sha256:" + digest
+	var refs []string
+	for _, hex := range "012345678" {
+		refs = append(refs, "sha256:"+strings.Repeat(string(hex), 64))
+	}
+	preview := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "orders"}, Mode: "preview", ReleaseVersion: "v1", EvidenceRefs: []string{evidence}}}
+	review := preview
+	review.Mode, review.Reason, review.PreviewDigest = "reconcileTemplate", "verified both backends", digest
+	apply := review
+	apply.Mode, apply.ApprovalDigest = "apply", strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		op   Operation
+		args Args
+	}{{op, preview}, {proposal, review}, {op, apply}} {
+		input := invPropResolveSchema(t, tc.op.Schema())
+		check := func(a Args, valid bool) {
+			t.Helper()
+			if (tc.op.Validate(a) == nil) != valid || (input.Validate(invPropToMap(t, a)) == nil) != valid || (ValidateCommand(tc.op.Command(a)) == nil) != (valid && a.Mode != "preview") {
+				t.Fatalf("%s %s schema, validation or command admission mismatch for %+v (valid=%v)", tc.op.Name, a.Mode, a, valid)
+			}
+		}
+		check(tc.args, true)
+		atLimit := tc.args
+		atLimit.EvidenceRefs = refs[:8]
+		check(atLimit, true)
+		bad := tc.args
+		for _, invalid := range [][]string{nil, refs, {"build/42"}, {"sha256:" + strings.ToUpper(digest)}, {evidence, evidence}, {evidence + "0"}} {
+			bad.EvidenceRefs = invalid
+			check(bad, false)
+		}
+		bad = tc.args
+		bad.ReleaseVersion = ""
+		check(bad, false)
+		if tc.args.Mode == "preview" {
+			bad = tc.args
+			bad.RequestID = "20261229T090000Z-apply"
+			check(bad, false)
+		} else {
+			bad = tc.args
+			bad.PreviewDigest = ""
+			check(bad, false)
+			bad = tc.args
+			bad.Reason = " "
+			check(bad, false)
+		}
+		if tc.args.Mode == "apply" {
+			bad = tc.args
+			bad.ApprovalDigest = ""
+			check(bad, false)
+		}
+	}
+}
+
 func TestRebaselineResponses(t *testing.T) {
 	op, _ := Lookup("app_rebaseline")
 	target := v.Target{Namespace: "shop", App: "orders"}
@@ -84,6 +149,19 @@ func TestRebaselineResponses(t *testing.T) {
 			"outcome": v.DeliveryOutcome{DeliveryOutcome: "Rebaselined", BusinessVerdict: "NotEvaluated", Recovery: "NotRequired", ResourceVerification: "Passed", DriftStatus: "Healthy", StableVersion: "v2", RequestedVersion: "v2"}},
 	}}
 	if err := invPropResolveSchema(t, history.OutputSchema()).Validate(invPropToMap(t, page)); err != nil {
+		t.Fatal(err)
+	}
+
+	template, _ := Lookup("app_reconcile_template")
+	plan.EvidenceRefs = []string{"sha256:" + strings.Repeat("a", 64)}
+	args.EvidenceRefs = plan.EvidenceRefs
+	plan.Proposed.Template = &v.TemplateBinding{Policy: v.TemplatePolicy{StartupProbe: &v.HTTPStartupProbe{Path: "/health", Port: 8080}}}
+	plan.Differences = append(plan.Differences, v.Difference{Field: "spec.template.spec.containers[app].startupProbe", Expected: "absent", Actual: "HTTP GET /health"})
+	if err := template.ValidateReply(Must(json.Marshal(plan)), args, ""); err == nil {
+		t.Fatal("accepted template preview without old and new template digests")
+	}
+	plan.TemplateChange = &v.TemplateChange{PreviousDigest: strings.Repeat("e", 64), ProposedDigest: strings.Repeat("f", 64)}
+	if err := template.ValidateReply(Must(json.Marshal(plan)), args, ""); err != nil {
 		t.Fatal(err)
 	}
 }

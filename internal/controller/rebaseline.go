@@ -81,18 +81,32 @@ func (a *application) rebaselineBlock() string {
 // independent verifier, not inferred from a matching container image.
 func (e *Engine) RebaselinePlan(ctx context.Context, who string, t v.Target, version string, evidenceRefs []string) (p v.RebaselinePlan, err error) {
 	defer ct.Catch(&err)
-	p, _ = e.buildRebaselinePlan(ctx, who, t, version, evidenceRefs)
+	p, _ = e.buildBaselinePlan(ctx, who, t, version, evidenceRefs, "rebaseline")
 	return p, nil
 }
 
-func (e *Engine) buildRebaselinePlan(ctx context.Context, who string, t v.Target, version string, evidenceRefs []string) (v.RebaselinePlan, application) {
+func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, version string, evidenceRefs []string, scope string) (v.RebaselinePlan, application) {
 	a := ct.Must(e.application(ctx, who, t))
-	grant := ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "rebaseline"}))
+	action := v.Action{Type: "rebaseline"}
+	if scope == reconcileTemplate {
+		action = a.templateAction()
+		inv(!ct.ValidTemplateEvidence(evidenceRefs), "supply immutable SHA-256 evidence references")
+	}
+	grant := ct.Must(a.auth.Check(ctx, who, t, action))
 	inv(!workflow.Version(version) || len(evidenceRefs) == 0 || !ct.ValidEvidenceRefs(evidenceRefs), "supply an explicit version and independent evidence references")
 	code := a.rebaselineBlock()
 	fail(code != "", 409, code, "rebaseline requires an idle active adopted baseline without pending effects or recovery")
 	prev := *a.state.Stable
-	fail(prev.Version == version, 409, "ALREADY_STABLE", "a different verified version is required")
+	var artifactGrant string
+	if scope == reconcileTemplate {
+		fail(a.spec.Approval.Required() == 0, 409, "APPROVAL_REQUIRED", "template reconciliation requires independent or dual approval")
+		fail(a.spec.TemplateReconciliation == nil, 409, "TEMPLATE_CONFLICT", "declare the permitted template additions first")
+		if version != prev.Version {
+			artifactGrant = ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "rebaseline"})).Version
+		}
+	} else {
+		fail(prev.Version == version, 409, "ALREADY_STABLE", "a different verified version is required")
+	}
 	art := a.artifact(version)
 	fail(art == nil, 404, "VERSION_NOT_FOUND", "the proposed version must be in the application catalog")
 	if old := a.artifact(prev.Version); old != nil {
@@ -103,7 +117,7 @@ func (e *Engine) buildRebaselinePlan(ctx context.Context, who string, t v.Target
 	}
 	source, err := e.historyEntry(ctx, &a, prev.RunID)
 	checkNF(err, 409, "HISTORY_INCOMPLETE", "cannot verify the adopted release")
-	fail(source.EndedAt == nil || source.State != v.Completed || !ct.OneOf(source.Release.Result, "Adopted", "Rebaselined") ||
+	fail(source.EndedAt == nil || source.State != v.Completed || source.Release == nil || !ct.OneOf(source.Release.Result, "Adopted", "Rebaselined", "TemplateReconciled") ||
 		v.Digest(source.Release.Candidate) != v.Digest(prev), 409, "HISTORY_INCOMPLETE", "the adopted baseline does not match its release record")
 	if prev.RunID != a.state.LastRelease {
 		head, err := e.historyEntry(ctx, &a, a.state.LastRelease)
@@ -111,14 +125,25 @@ func (e *Engine) buildRebaselinePlan(ctx context.Context, who string, t v.Target
 		fail(head.EndedAt == nil, 409, "TARGET_BUSY", "release head is not finished")
 	}
 
-	d := driverAs[rebaselineDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot verify an adopted baseline")
-	obs := ct.Must(d.InspectRebaseline(ctx, a.spec, prev, version))
+	var obs v.RebaselineObservation
+	if scope == reconcileTemplate {
+		d := driverAs[templateDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot verify template additions")
+		obs = ct.Must(d.InspectTemplateReconciliation(ctx, a.spec, prev, version))
+		verifyTemplateChange(prev, obs)
+	} else {
+		d := driverAs[rebaselineDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot verify an adopted baseline")
+		obs = ct.Must(d.InspectRebaseline(ctx, a.spec, prev, version))
+		fail(obs.TemplateChange != nil || v.Digest(prev.Template) != v.Digest(obs.Proposed.Template), 409, "TEMPLATE_CONFLICT", "artifact confirmation cannot change a template binding")
+	}
 	next := obs.Proposed
 	fail(next.Version != version || next.RunID != "" || next.ArtifactDigest != vArtifactDigest(*art) || next.Image != art.Image ||
 		next.ConfigMap != art.ConfigMap || next.Replicas != art.Replicas || next.Slot != prev.Slot || next.Adopted == nil ||
 		len(obs.Differences) == 0 || len(obs.Backends) != len(a.spec.EffectiveServices()) || obs.LiveDigest == "",
 		409, "REBASELINE_CONFLICT", "incomplete or mismatched live verification")
 	versions := e.checkBaselineResources(ctx, who, a, next, true)
+	if artifactGrant != "" {
+		versions = append(versions, artifactGrant)
+	}
 	// LiveDigest covers every Pod. Keep the preview and its copies in the
 	// proposal and release audit bounded even with many large Services.
 	for i := range obs.Backends {
@@ -135,14 +160,14 @@ func (e *Engine) buildRebaselinePlan(ctx context.Context, who string, t v.Target
 		known, ok := a.snap.state.ExternalPins[name]
 		fail(ok && known != pin, 409, "ARTIFACT_CHANGED", "a previously confirmed artifact was redefined. Register a new version")
 	}
-	p.PreviewDigest = v.Digest([]any{"rebaseline", who, grant.Version, versions, a.targetRecord.UID, a.limits, a.catalog, a.snap.state.ExternalPins, p})
+	p.PreviewDigest = v.Digest([]any{scope, who, grant.Version, versions, a.targetRecord.UID, a.limits, a.catalog, a.snap.state.ExternalPins, p})
 	return p, a
 }
 
-func (e *Engine) applyRebaseline(ctx context.Context, state *v.TargetState, r *v.Run, request v.Request) {
+func (e *Engine) applyBaseline(ctx context.Context, state *v.TargetState, r *v.Run, request v.Request) {
 	in := request.Command.Input
-	p, a := e.buildRebaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs)
-	fail(p.PreviewDigest != in.PreviewDigest || v.Digest(state.Application) != v.Digest(a.state), 409, "PREVIEW_STALE", "refresh the rebaseline preview")
+	p, a := e.buildBaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
+	fail(p.PreviewDigest != in.PreviewDigest || v.Digest(state.Application) != v.Digest(a.state), 409, "PREVIEW_STALE", "refresh the baseline preview")
 	e.checkProof(a, request)
 
 	// Verify the proposed head under normal patrol rules before the single
@@ -158,19 +183,26 @@ func (e *Engine) applyRebaseline(ctx context.Context, state *v.TargetState, r *v
 		409, "PREVIEW_STALE", "the proposed baseline no longer verifies as healthy")
 	// A healthy replacement Pod or a different binding can still invalidate
 	// the preview. Recollect identity, readiness and grants after the probe.
-	final, _ := e.buildRebaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs)
+	final, _ := e.buildBaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
 	fail(final.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the live state or authorization changed during verification")
 	ct.Check(e.stillLeader(ctx))
 	approval := ct.Must(e.consumeApproval(ctx, a.spec.Approval, request, state))
 	// Parent preserves history. Stable and PromotedAt on the release record
 	// stay empty so the superseded state cannot become a rollback source.
-	r.Release = &v.ReleaseRecord{Result: "Rebaselined", Rebaseline: &p, Parent: a.state.LastRelease,
+	r.Release = &v.ReleaseRecord{Parent: a.state.LastRelease,
 		Candidate: next, Generation: p.Generation, ApplicationDigest: a.digest, TopologyDigest: app.TopologyDigest,
 		ApprovalPolicy: a.spec.Approval, Approval: approval, ArtifactPolicy: a.spec.ArtifactPolicy,
 		Strategy: a.spec.Strategy, Risk: a.spec.Risk, RollbackLimits: a.limits}
+	event := "rebaselined"
+	if request.Command.Kind == reconcileTemplate {
+		event = "templateReconciled"
+		r.Release.Result, r.Release.TemplateReconciliation = "TemplateReconciled", &p
+	} else {
+		r.Release.Result, r.Release.Rebaseline = "Rebaselined", &p
+	}
 	r.Plan.Steps = []v.Step{}
 	now := e.now()
-	r.Event(now, request.Subject, "rebaselined", request.ID, p.PreviewDigest)
+	r.Event(now, request.Subject, event, request.ID, p.PreviewDigest)
 	workflow.End(r, v.Completed, now)
 	state.Application, state.Run, state.Readiness, state.FailedRepair = &app, r, nil, ""
 	if pins := externalPins(a.spec, p); pins != nil {

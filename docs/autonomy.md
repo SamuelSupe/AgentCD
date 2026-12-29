@@ -158,12 +158,14 @@ The initiator needs `read`, `propose` and all original operation rights. Separat
 
 ### From preview to execution
 
-1. Review `release_plan`, `app_adopt(mode=preview)`, `app_rebaseline(mode=preview)` or `app_repair(mode=preview)`. Save the allowed `previewDigest`. Prepare up to eight durable references of 256 bytes each, at most 1,024 serialized bytes total, and a reason of at most 512 bytes. Exclude sensitive data.
-2. For independent approval use `approval_request` with `mode=release`, `adopt`, `rebaseline` or `repair`. Supply `releaseVersion` for all modes except `repair`. One pending or approved proposal is allowed per application. Check status, required votes, window and digest with `approval_get`.
+1. Review `release_plan`, `app_adopt(mode=preview)`, `app_rebaseline(mode=preview)`, `app_reconcile_template(mode=preview)` or `app_repair(mode=preview)`. Save the allowed `previewDigest`. Prepare up to eight durable references of 256 bytes each, at most 1,024 serialized bytes total, and a reason of at most 512 bytes. Exclude sensitive data.
+2. For independent approval use `approval_request` with `mode=release`, `adopt`, `rebaseline`, `reconcileTemplate` or `repair`. Supply `releaseVersion` for all modes except `repair`. One pending or approved proposal is allowed per application. Check status, required votes, window and digest with `approval_get`.
 3. Independent identities use `approval_review` with `approvalDigest`, `reason` and `mode=approve` or `reject`. One vote per identity. Any rejection ends the proposal. Only the initiator can `withdraw` a pending or approved proposal.
 4. Within the window, the initiator submits the original operation with the exact preview and `proposal.approvalDigest`. The server verifies target, identity, operation, version, live preview, authorization version and validity. `Consumed` links to `consumedBy`. Recover by original ID and content. Reassess rejection, withdrawal, expiry or drift.
 
 [Rebaselining an adopted application](onboarding.md#rebaseline-an-adopted-application) requires at least one independent evidence reference starting at preview, even in `autonomous` mode. For independent approval, reviewers should compare `proposal.rebaseline` in `approval_get` with the evidence for each backend. Check the version change, resource UIDs, differences and lack of rollback. The initiator must keep the approved reason and the evidence references in their original order when applying.
+
+[Template reconciliation](onboarding.md#reconcile-an-adopted-template) in 1.1.4 always requires `independent` or `dual` approval. Compare `proposal.templateReconciliation` with the before-and-after evidence on every backend. Check both digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct `sha256:` references at preview and preserve their order through confirmation.
 
 The initiator creates a proposal with the reviewed preview and external evidence.
 
@@ -231,4 +233,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.3/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py) and [verification](verification.md).
