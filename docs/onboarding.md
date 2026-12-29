@@ -13,7 +13,7 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 | CI knows the exact build digest | Configure `artifactSource` and grant the CI identity `artifact register`. Polling is optional. |
 | Running Deployment and Service without a stable record | Inspect the live image. Use `app adopt --mode preview` then `app adopt --mode apply`. |
 | An external emergency update finished on an adopted app and you verified the new artifact | [Rebaseline an adopted application](#rebaseline-an-adopted-application). |
-| An external rollout added a startup probe or telemetry mount | [Reconcile an adopted template](#reconcile-an-adopted-template) in 1.1.4. |
+| An external rollout added a startup probe or telemetry mount | [Reconcile an adopted template](#reconcile-an-adopted-template). |
 | Existing stable record, live release or recovery lock | Inspect and resume current work. |
 
 ## Administrator setup
@@ -220,7 +220,7 @@ Normal releases inherit the original Pod template. The following rules prevent a
 
 ## Reconcile an adopted template
 
-After an external rollout, use `app_reconcile_template` in 1.1.4 to accept a new HTTP startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
+After an external rollout, use `app_reconcile_template` to accept a new HTTP or [exec startup probe](#review-an-exec-startup-probe), a read-only telemetry Secret mount, or both a probe and a mount. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
 
 ### Declare the additions
 
@@ -237,10 +237,35 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- The main container’s **startup probe** must use HTTP GET on a public, canonical path and a declared numeric container port. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts, query strings and other probe types are unsupported.
+- For an **HTTP startup probe**, declare `startupProbe` with a public, canonical HTTP GET path and a declared numeric container port on the main container. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported. For an **exec startup probe**, replace that declaration with `execStartupProbe`. The two fields are mutually exclusive.
 - For **telemetry**, use one non-optional Secret volume with default mode `0644`, no `items`, and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret.
 - **At least one field must be new.** Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.
 - Use the **current catalog version** for a template-only change. To also confirm a new literal artifact pin, follow the [artifact checks](#verify-the-live-artifact) and grant `rebaseline` too. For a [shared pin](#share-a-pin-with-an-init-container), preserve the loader binding and verify both values on every backend.
+
+### Review an exec startup probe
+
+Version 1.1.5 adds `execStartupProbe`. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) first. In 1.1.4, template reconciliation supports only HTTP startup probes. Review the main container’s complete `startupProbe` object from a trusted manifest. Hashing a copy from the live cluster alone cannot establish what was approved.
+
+For example, save this synthetic probe as `reviewed-probe.json`. Supply only the object inside `startupProbe`.
+
+```json
+{"exec":{"command":["/app/check","ready"]},"periodSeconds":5,"failureThreshold":6}
+```
+
+Run `agentctl exec-probe-digest -f reviewed-probe.json` offline, or use `-f -` to read JSON from stdin. Supply one object up to 2 MiB. Write numeric settings as JSON integers without a decimal point or exponent. The command prints one `sha256:` digest with 64 lowercase hex digits. For this example, merge the following fields into the application, retaining `telemetry` if applicable.
+
+```yaml
+spec:
+  templateReconciliation:
+    execStartupProbe:
+      digest: sha256:aca21cd7c514812d32f65218d9c92cf75f02fd5e7bb01d608845d74118f92f79
+```
+
+The digest preserves the exact argument array, including whitespace, order and argument boundaries. Omitted `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds`, `successThreshold` and `failureThreshold` default to 0, 1, 10, 1 and 3. A startup probe requires `successThreshold: 1`. Only an explicit `terminationGracePeriodSeconds` is included. The CLI and controller hash the normalized object with SHA-256 using Go’s `encoding/json.Marshal` on maps (compact JSON, sorted keys, default HTML escaping).
+
+Compare `proposed.template.policy.execStartupProbe.digest` with the offline result. The Deployment and every serving Pod must match. Each main container must be running, ready and have `started: true`. AgentCD never runs the probe or needs `pods/exec`. Keep commands and arguments out of the policy, requests, reasons and evidence references. Supply the independent evidence below even when the digest matches.
+
+After confirmation, a mismatch on even one serving Pod causes drift. Inspection withholds the observed version even if the image still matches. Before restoring an old image in a reused Deployment, AgentCD also checks that the probe still matches the reviewed digest.
 
 ### Authorize the operation
 
@@ -319,5 +344,7 @@ agentctl release history shop/shipping
 Expect `TemplateReconciled`, `stableVerified=true` and a healthy inspection. Inspect `run.release.templateReconciliation` for the retained preview. Even at the same version, the generation advances and history links to the prior run. That entry remains audit evidence with no direct rollback. For a lost response, reuse the original request ID and payload. If the preview goes stale, recheck live state, withdraw any pending or approved proposal, then preview and review again.
 
 Patrol and cutover checks keep verifying the confirmed fields even if the declaration is removed. Replacing a Secret under the same name changes its UID and causes drift. A later eligible self-contained release inherits the confirmed fields. Include the telemetry Secret in the `deploy` rules for the candidate and the rollback destination. An existing slot must already have those fields. A later promotion can roll back to this verified baseline. [Shared pin restrictions](#share-a-pin-with-an-init-container) still apply.
+
+Every managed release inheriting a confirmed exec probe needs a fresh `mode=release` approval under `independent` or `dual`. Disabling approval blocks planning with `APPROVAL_REQUIRED`. Check `proposal.execStartupProbeDigest` alongside `proposal.image` because the same path can resolve to a different executable. Rollback retains the existing restore permissions and checks the destination’s binding.
 
 See the [API reference](api.md) and [platform observability](observability.md).

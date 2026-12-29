@@ -59,6 +59,7 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl notification status NAMESPACE/APP [--policy NAME] [--destination NAME] [--lane standard|incident] [--run-id RUN] [--event-id ID]
   agentctl notification control NAMESPACE/APP -f control.json
 
+  agentctl exec-probe-digest -f FILE|-         (offline, reviewed startupProbe JSON only)
   agentctl skill list | skill get [cli|mcp]    (English, offline)
   agentctl schema [--all|TOOL] | openapi | version
   agentctl mcp [--roles approval,collaboration,operations,diagnostics,onboarding,management,artifacts,governance|all]
@@ -87,6 +88,8 @@ func run(ctx context.Context, argv []string) (err error) {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	switch argv[0] {
+	case "exec-probe-digest":
+		return writeOut(contract.Must(execProbeDigest(argv[1:], os.Stdin)) + "\n")
 	case "version", "--version":
 		return writeOut(version + "\n")
 	case "openapi":

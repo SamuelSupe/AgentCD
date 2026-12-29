@@ -1,6 +1,6 @@
 # Agent API reference
 
-In AgentCD 1.1.4, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
+In AgentCD 1.1.5, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
 
 The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 added [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
@@ -91,11 +91,15 @@ For an adopted app with a shared pin, `app_inspect(view=permissions)` reports `c
 
 ### Confirm template additions
 
-Version 1.1.4 adds [template reconciliation](onboarding.md#reconcile-an-adopted-template). Check `app_inspect(view=permissions).canReconcileTemplatePlan`. The preview still verifies all grants and live resources. Enable MCP roles `onboarding,approval` for the full flow.
+For [template reconciliation](onboarding.md#reconcile-an-adopted-template), check `app_inspect(view=permissions).canReconcileTemplatePlan`. The preview still verifies all grants and live resources. Enable MCP roles `onboarding,approval` for the full flow.
+
+For an [exec startup probe](onboarding.md#review-an-exec-startup-probe), the administrator declares `spec.templateReconciliation.execStartupProbe.digest` on the application. Compute it offline with `agentctl exec-probe-digest -f FILE` or `-f -` using a reviewed probe object in JSON. There is no HTTP or MCP operation for this calculation. Requests stay unchanged. Verify `proposed.template.policy.execStartupProbe.digest` separately from `evidenceRefs`. A mismatch on the Deployment or any backend returns HTTP 409 `TEMPLATE_CONFLICT` without exposing the command.
 
 1. Call `app_reconcile_template` in `mode=preview` without a request ID. Supply `target`, `releaseVersion` (the current version is valid) and 1–8 unique `evidenceRefs` matching `^sha256:[0-9a-f]{64}$`. Compare `templateChange.previousDigest` and `proposedDigest`, `proposed.template.policy`, any `secretUid`, `differences`, `backends` and `liveDigest` with the verified rollout.
 2. Use `approval_request(mode=reconcileTemplate)` with the same target, version and ordered references plus `previewDigest` and `reason`. Independent or dual approval is mandatory. Check `approval_get.proposal.templateReconciliation` before voting via `approval_review`.
 3. The initiator calls `app_reconcile_template` in `mode=apply` with the reviewed inputs and `approvalDigest`. Omitting it returns HTTP 400 `INVALID_ARGUMENT`. Use a separate HTTP `Idempotency-Key` for each mutation. Expect `outcome.deliveryOutcome=TemplateReconciled`. See `run_context(view=full).run.release.templateReconciliation` and `release_history` for the prior baseline and `rollbackAvailable=false`.
+
+When a later managed release inherits the confirmed exec probe, compare `approval_get.proposal.execStartupProbeDigest` with the reviewed digest and verify the candidate image. Without independent or dual approval, permissions show `canPlan=false` and `release_plan` returns `APPROVAL_REQUIRED`. Shared pins still block managed releases with `EXTERNAL_PIN_REQUIRED`.
 
 ### Rollback
 

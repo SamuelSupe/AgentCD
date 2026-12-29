@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 
 	v "agentcd/api/v1alpha1"
@@ -8,7 +9,10 @@ import (
 	"agentcd/internal/policy"
 )
 
-const reconcileTemplate = "reconcileTemplate"
+const (
+	reconcileTemplate = "reconcileTemplate"
+	execReleaseReview = "a release inheriting an exec startup probe requires independent or dual approval of the candidate image and probe digest"
+)
 
 type templateDriver interface {
 	InspectTemplateReconciliation(context.Context, v.Application, v.VersionRef, string) (v.RebaselineObservation, error)
@@ -52,11 +56,25 @@ func checkTemplateDeployment(ctx context.Context, auth policy.Access, actor stri
 	return nil
 }
 
-func verifyTemplateChange(prev v.VersionRef, obs v.RebaselineObservation) {
+// Approval of an existing probe does not authorize running the same argv
+// in a new candidate. Each release must bind the digest and candidate image.
+func (a application) needsExecReleaseReview() bool {
+	stable := a.state.Stable
+	return stable != nil && stable.Template != nil && stable.Template.Policy.ExecStartupProbe != nil && a.spec.Approval.Required() == 0
+}
+
+func verifyTemplateChange(prev v.VersionRef, requested *v.TemplatePolicy, obs v.RebaselineObservation) {
 	change, next := obs.TemplateChange, obs.Proposed
 	fail(change == nil || !ct.IsHex64(change.PreviousDigest) || !ct.IsHex64(change.ProposedDigest) ||
 		change.PreviousDigest == change.ProposedDigest || next.Template == nil || next.Image != prev.Image ||
-		next.ConfigDigest != prev.ConfigDigest || next.Template.Policy.StartupProbe == nil && next.Template.Policy.Telemetry == nil ||
+		next.ConfigDigest != prev.ConfigDigest || next.Template.Policy == (v.TemplatePolicy{}) ||
 		next.Template.Policy.Telemetry != nil && next.Template.SecretUID == "",
 		409, "TEMPLATE_CONFLICT", "missing or inconsistent template verification")
+	old := ct.Deref(prev.Template).Policy
+	want := cmp.Or(old.ExecStartupProbe, requested.ExecStartupProbe)
+	got := next.Template.Policy.ExecStartupProbe
+	fail(!ptrEq(want, got) || got != nil && (old.StartupProbe != nil || next.Template.Policy.StartupProbe != nil ||
+		requested.StartupProbe != nil || requested.ExecStartupProbe != nil && *requested.ExecStartupProbe != *got ||
+		!ct.IsHex64(next.Template.ProbeDigest) || "sha256:"+next.Template.ProbeDigest != got.Digest),
+		409, "TEMPLATE_CONFLICT", "the verified probe does not match the reviewed exec startup probe")
 }

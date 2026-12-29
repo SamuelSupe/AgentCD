@@ -129,7 +129,7 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 	if scope == reconcileTemplate {
 		d := driverAs[templateDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot verify template additions")
 		obs = ct.Must(d.InspectTemplateReconciliation(ctx, a.spec, prev, version))
-		verifyTemplateChange(prev, obs)
+		verifyTemplateChange(prev, a.spec.TemplateReconciliation, obs)
 	} else {
 		d := driverAs[rebaselineDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot verify an adopted baseline")
 		obs = ct.Must(d.InspectRebaseline(ctx, a.spec, prev, version))

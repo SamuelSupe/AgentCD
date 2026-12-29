@@ -327,3 +327,35 @@ func TestPatrolTracksDriftAcrossUnavailableObservations(t *testing.T) {
 		t.Fatalf("resolution did not identify the open drift: %v", digests)
 	}
 }
+
+func TestPatrolDoesNotInferVersionOnExecProbeDrift(t *testing.T) {
+	for _, source := range []string{"adopted", "managed"} {
+		t.Run(source, func(t *testing.T) {
+			ctx := t.Context()
+			e, d, _ := patrolFixture(t, "notify")
+			record, state, err := e.target(ctx, target, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := state.Application.Stable
+			if source == "adopted" {
+				ref.Adopted = &v.Adoption{}
+			}
+			digest := v.Hash("reviewed")
+			ref.Template = &v.TemplateBinding{Policy: v.TemplatePolicy{ExecStartupProbe: &v.ExecStartupProbe{Digest: "sha256:" + digest}}, ProbeDigest: digest}
+			if _, err = e.DB.Update(ctx, store.Targets, record, state); err != nil {
+				t.Fatal(err)
+			}
+			// Only the admitted Pods changed. The Deployment fingerprint, image
+			// and config still look like the approved release.
+			d.view.ObservedImage = ref.Image
+			d.view.Running = []v.PodVersion{{Image: ref.Image, Replicas: 2, Ready: 2}}
+			d.view.Differences = []v.Difference{{Resource: v.Resource{Kind: "Deployment", Name: ref.Slot.Deployment}, Field: "runningTemplate", Expected: "confirmed", Actual: "unverified"}}
+			view, err := e.Inspect(ctx, "agent", target)
+			if err != nil || view.Status != "Drifted" || view.Allowed || view.StableVersion != ref.Version ||
+				view.ObservedVersion != "" || len(view.Running) != 1 || view.Running[0].Version != "" {
+				t.Fatal("unverified probe must prevent version inference from the image", view, err)
+			}
+		})
+	}
+}

@@ -190,13 +190,13 @@ agentctl app inspect shop/catalog --view live
 
 An added `volume` or `volumeMount` changes the adopted fingerprint, even for a reviewed, read-only telemetry mount. The recorded UID and digest cannot reconstruct the original template. A `rebaseline` grant covers artifact changes only.
 
-In 1.1.4, if the only additions are a supported HTTP startup probe, a read-only telemetry mount or both, follow [template reconciliation](onboarding.md#reconcile-an-adopted-template) to keep them after independent review. A new artifact pin may be confirmed at the same time. For 1.1.3 or any unsupported changes, use the recovery steps below.
+Use [template reconciliation](onboarding.md#reconcile-an-adopted-template) to keep a new HTTP or reviewed exec startup probe, a read-only telemetry mount or both after independent review. A new artifact pin may be confirmed at the same time. For `TEMPLATE_CONFLICT`, compare the trusted probe digest with the declaration, check every serving Pod and investigate unrelated changes. If the installed version lacks support, upgrade first or use the recovery steps below.
 
-1. Pause competing writers. Compare the live Deployment with the last confirmed manifest from your deployment system. Review the volume source, mount path and affected containers. Obtain separate authorization for the workload change.
-2. If you can remove the mount, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.
+1. Pause competing writers. Compare the live Deployment with the last confirmed manifest from your deployment system. Review the probe, volume source, mount path and affected containers. Obtain separate authorization for the workload change.
+2. If you can remove the additions, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.
 3. Wait for every backend to become ready and check `agentctl app inspect shop/shipping --view live` with your target. If only the artifact still differs, verify every backend again, then obtain a fresh [rebaseline preview and any required approvals](onboarding.md#rebaseline-an-adopted-application).
 
-If an unsupported mount must stay, the template cannot be confirmed in place. Keep the drift visible and escalate to the workload owner. Do not edit management records or repeat adoption to clear it.
+If an unsupported change must stay, the template cannot be confirmed in place. Keep the drift visible and escalate to the workload owner. Do not edit management records or repeat adoption to clear it.
 
 ## Verification
 

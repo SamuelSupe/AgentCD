@@ -4,19 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/docker.sh
 export PATH="$PWD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-: "${VERSION:=1.1.4}"
+: "${VERSION:=1.1.5}"
 : "${IMAGE:=agentcd:$VERSION}"
 export VERSION IMAGE
 artifact_case=
 installer=deploy/install.sh
 initial_image=$IMAGE
-if [[ ${AGENTCD_TEMPLATE_RECONCILE:-0} == 1 ]]; then
+if [[ ${AGENTCD_TEMPLATE_RECONCILE:-0} == 1 || ${AGENTCD_EXEC_STARTUP:-0} == 1 ]]; then
   artifact_case=reconcile_template
+  old_version=1.1.3
+  if [[ ${AGENTCD_EXEC_STARTUP:-0} == 1 ]]; then
+    artifact_case=exec_startup
+    old_version=1.1.4
+  fi
   if [[ -n ${AGENTCD_OLD_ROOT:-} || -n ${AGENTCD_OLD_IMAGE:-} ]]; then
-    installer="${AGENTCD_OLD_ROOT:?Set the unpacked v1.1.3 release directory}/deploy/install.sh"
-    initial_image=${AGENTCD_OLD_IMAGE:?Set the v1.1.3 controller image}
+    installer="${AGENTCD_OLD_ROOT:?Set the unpacked previous release directory}/deploy/install.sh"
+    initial_image=${AGENTCD_OLD_IMAGE:?Set the previous controller image}
     [[ $installer == /* && -f $installer && $initial_image != "$IMAGE" ]]
-    [[ $("$AGENTCD_OLD_ROOT/bin/agentctl" version) == 1.1.3 ]]
+    [[ $("$AGENTCD_OLD_ROOT/bin/agentctl" version) == "$old_version" ]]
     docker_local image inspect "$initial_image" >/dev/null
   fi
 elif [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then

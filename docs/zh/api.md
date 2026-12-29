@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-1.1.4 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+1.1.5 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
@@ -91,11 +91,15 @@
 
 ### 确认模板新增项
 
-1.1.4 支持[确认已接管应用的模板变更](onboarding.md#确认已接管应用的模板变更)。先查看 `app_inspect(view=permissions).canReconcileTemplatePlan`，预览仍会核验全部授权和现场资源。要通过 MCP 完成全流程，启用 `onboarding,approval` 角色。
+[确认已接管应用的模板变更](onboarding.md#确认已接管应用的模板变更)前，先查看 `app_inspect(view=permissions).canReconcileTemplatePlan`，预览仍会核验全部授权和现场资源。要通过 MCP 完成全流程，启用 `onboarding,approval` 角色。
+
+对于 [exec 启动探针](onboarding.md#审核-exec-启动探针)，管理员在应用中声明 `spec.templateReconciliation.execStartupProbe.digest`。将已审核的探针对象以 JSON 格式交给 `agentctl exec-probe-digest -f FILE` 或 `-f -` 离线计算摘要。该计算没有 HTTP 或 MCP 接口。确认请求参数保持不变，须分别核对 `proposed.template.policy.execStartupProbe.digest` 和 `evidenceRefs`。Deployment 或任一后端的探针摘要不符时返回 HTTP 409 `TEMPLATE_CONFLICT`，不显示命令。
 
 1. 以 `mode=preview` 调用 `app_reconcile_template`，不带请求 ID。传入 `target`、`releaseVersion`（可为当前版本）和 1 至 8 条符合 `^sha256:[0-9a-f]{64}$` 的不重复 `evidenceRefs`。对照现场核验结果检查 `templateChange.previousDigest` 和 `proposedDigest`、`proposed.template.policy`、适用时的 `secretUid`、`differences`、`backends` 与 `liveDigest`。
 2. 以 `approval_request(mode=reconcileTemplate)` 提案，沿用同一目标、版本及原顺序的引用，加上 `previewDigest` 和 `reason`。必须采用独立或双人审批。审批人核对 `approval_get.proposal.templateReconciliation` 后用 `approval_review` 投票。
 3. 原提案人以 `mode=apply` 调用 `app_reconcile_template`，提交获批的参数和 `approvalDigest`。缺少审批摘要时返回 HTTP 400 `INVALID_ARGUMENT`。每次 HTTP 变更各用一个 `Idempotency-Key`。成功后检查 `outcome.deliveryOutcome=TemplateReconciled`，在 `run_context(view=full).run.release.templateReconciliation` 查预览，在 `release_history` 查前序基线和 `rollbackAvailable=false`。
+
+后续托管发布若继承已确认的 exec 探针，须核对 `approval_get.proposal.execStartupProbeDigest` 和候选镜像。未启用独立或双人审批时，权限视图显示 `canPlan=false`，`release_plan` 返回 `APPROVAL_REQUIRED`。共享制品版本限制仍然有效，此时托管发布返回 `EXTERNAL_PIN_REQUIRED`。
 
 ### 回退
 

@@ -165,7 +165,9 @@ The initiator needs `read`, `propose` and all original operation rights. Separat
 
 [Rebaselining an adopted application](onboarding.md#rebaseline-an-adopted-application) requires at least one independent evidence reference starting at preview, even in `autonomous` mode. For independent approval, reviewers should compare `proposal.rebaseline` in `approval_get` with the evidence for each backend. Check the version change, resource UIDs, differences and lack of rollback. The initiator must keep the approved reason and the evidence references in their original order when applying.
 
-[Template reconciliation](onboarding.md#reconcile-an-adopted-template) in 1.1.4 always requires `independent` or `dual` approval. Compare `proposal.templateReconciliation` with the before-and-after evidence on every backend. Check both digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct `sha256:` references at preview and preserve their order through confirmation.
+[Template reconciliation](onboarding.md#reconcile-an-adopted-template) always requires `independent` or `dual` approval. Compare `proposal.templateReconciliation` with the before-and-after evidence on every backend. Check both template digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct `sha256:` references at preview and preserve their order through confirmation.
+
+For an [exec startup probe](onboarding.md#review-an-exec-startup-probe), independently compute the reviewed probe digest and compare it with `proposed.template.policy.execStartupProbe.digest` in the proposal. Keep the command and arguments out of review text. Each later managed release inheriting the probe requires a new release approval covering the candidate image.
 
 The initiator creates a proposal with the reviewed preview and external evidence.
 
@@ -233,4 +235,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py) and [verification](verification.md).

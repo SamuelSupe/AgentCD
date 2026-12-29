@@ -20,7 +20,7 @@ export function searchPhrase(value) {
     return normalize((method || '') + ' ' + template)
   }
   // Positional examples and flags are caller-specific. Search the command itself.
-  return phrase.match(/^agentctl [a-z]+ [a-z]+(?:-[a-z]+)*(?= |$)/)?.[0] ?? phrase
+  return phrase.match(/^agentctl (?:exec-probe-digest|[a-z]+ [a-z]+(?:-[a-z]+)*)(?= |$)/)?.[0] ?? phrase
 }
 
 export function searchable(value) {

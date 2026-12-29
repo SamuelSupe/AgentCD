@@ -33,6 +33,7 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	prefix := "spec.template.spec.containers[" + app.Container + "]."
 	changes := len(p.Differences)
 	if probe := cfg.StartupProbe; probe != nil {
+		c.Ensure(accepted.Policy.ExecStartupProbe == nil, templateConflict("the verified startup probe cannot be changed"))
 		if old := accepted.Policy.StartupProbe; old != nil {
 			c.Ensure(*old == *probe, templateConflict("the verified startup probe cannot be changed"))
 		} else {
@@ -41,6 +42,19 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 			delete(main, "startupProbe")
 			p.add(prefix+"startupProbe", "absent", fmt.Sprintf("HTTP GET %s on port %d, initialDelaySeconds=%d timeoutSeconds=%d periodSeconds=%d failureThreshold=%d",
 				probe.Path, probe.Port, probe.InitialDelaySeconds, cmp.Or(probe.TimeoutSeconds, 1), cmp.Or(probe.PeriodSeconds, 10), cmp.Or(probe.FailureThreshold, 3)))
+		}
+	}
+	if probe := cfg.ExecStartupProbe; probe != nil {
+		c.Ensure(accepted.Policy.StartupProbe == nil, templateConflict("the verified startup probe cannot be changed"))
+		if old := accepted.Policy.ExecStartupProbe; old != nil {
+			c.Ensure(*old == *probe, templateConflict("the verified startup probe cannot be changed"))
+		} else {
+			digest, err := workflow.ExecProbeDigest(at[M](main, "startupProbe"))
+			c.Ensure(err == nil && digest == probe.Digest, templateConflict("the exec startup probe does not match the reviewed digest"))
+			next.Policy.ExecStartupProbe = new(*probe)
+			next.ProbeDigest = strings.TrimPrefix(digest, "sha256:")
+			delete(main, "startupProbe")
+			p.add(prefix+"startupProbe", "absent", "exec "+digest)
 		}
 	}
 	if mount := cfg.Telemetry; mount != nil {
@@ -171,10 +185,16 @@ func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
 			return false
 		}
 	}
+	if probe := binding.Policy.ExecStartupProbe; probe != nil {
+		digest, err := workflow.ExecProbeDigest(at[M](main, "startupProbe"))
+		if err != nil || digest != probe.Digest || digest != "sha256:"+binding.ProbeDigest {
+			return false
+		}
+	}
 	if binding.Policy.Telemetry != nil {
 		return matchesTelemetry(spec, mainName, binding)
 	}
-	return binding.Policy.StartupProbe != nil
+	return binding.Policy.StartupProbe != nil || binding.Policy.ExecStartupProbe != nil
 }
 
 // Keep Secret reads out of the generic managed-resource path. The read is
@@ -222,16 +242,19 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 	for i := range pods {
 		pod := &pods[i]
 		valid = valid && matchesTemplate(mapAt(pod, "spec"), mainName, b)
-		if b.Policy.StartupProbe != nil {
+		if b.Policy.StartupProbe != nil || b.Policy.ExecStartupProbe != nil {
 			status := podContainer(pod, mainName, "status", "containerStatuses")
 			valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
+			if b.Policy.ExecStartupProbe != nil {
+				valid = valid && status["started"] == true
+			}
 		}
 	}
 	if valid && k.verifyTelemetry(ctx, t, b, pods, proof) {
 		return
 	}
 	if proof != nil {
-		c.Check(templateConflict("verify the declared HTTP startup probe, read-only mount and immutable Secret identity on every backend"))
+		c.Check(templateConflict("verify the declared startup probe, read-only mount and immutable Secret identity on every backend"))
 	}
 	r := res("Deployment", ref.Slot.Deployment)
 	if report != nil {
@@ -244,7 +267,18 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 // A first candidate clones the adopted template. Existing slots are patched
 // in place and must already carry the same safeguards before a deploy.
 func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep *obj) {
-	if t.Action.Type == "deploy" && t.Undo == nil && t.Release != nil && t.Release.Candidate.Template != nil {
-		k.verifyTemplate(ctx, t.Target, t.Release.Candidate, t.Action.Container, dep, nil, nil, nil)
+	if t.Release == nil || t.Release.Candidate.Template == nil {
+		return
+	}
+	ref := t.Release.Candidate
+	if undo := t.Undo; undo != nil {
+		// An in-place undo restores the old image without restoring probe
+		// fields. Do not start that image with an externally changed command.
+		// Deleting a newly created slot already requires its full fingerprint.
+		if !undo.Created && undo.Resource.Kind == "Deployment" && ref.Template.Policy.ExecStartupProbe != nil {
+			k.verifyTemplate(ctx, t.Target, ref, undo.Container, dep, nil, nil, nil)
+		}
+	} else if t.Action.Type == "deploy" {
+		k.verifyTemplate(ctx, t.Target, ref, t.Action.Container, dep, nil, nil, nil)
 	}
 }

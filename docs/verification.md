@@ -1,5 +1,26 @@
 # AgentCD verification
 
+## 1.1.5 reviewed exec startup probes
+
+For [issue #7](https://github.com/SamuelSupe/AgentCD/issues/7), run the [exec probe](onboarding.md#review-an-exec-startup-probe) suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Linux release separately and load its controller image locally.
+
+```bash
+make e2e-exec-startup IMAGE=agentcd:exec-check
+old=/absolute/path/to/unpacked-agentcd-1.1.4
+AGENTCD_OLD_ROOT="$old" AGENTCD_OLD_IMAGE="$(cat "$old/images/image.txt")" \
+  make e2e-exec-startup IMAGE=agentcd:exec-check
+```
+
+Check `results.jsonl` for the following outcomes.
+
+- Reject reordered arguments, changed timings, a divergent ready Pod and stale approvals. Check that ordinary rebaseline and a telemetry-only declaration cannot accept the probe.
+- Confirm the probe alone at the same version, then verify a separate application with shared pins and a telemetry mount. Check the original Deployment, Service and Pod UIDs, sampled traffic, release parent and replay behavior.
+- Require a new release approval before inheriting the probe. Verify promotion and rollback, then check drift after removing the declaration. Check that controller logs and management records omit the test command and arguments and that the controller cannot use `pods/exec`.
+
+We tested a fresh install and an in-place upgrade from 1.1.4 on separate single-node Kubernetes 1.34.0 clusters in OrbStack (Linux ARM64, Kind 0.30.0). Each cluster ran two controller replicas and two serving Pods per application. Each run confirmed the probe alone on v1 and the probe with a shared artifact pin and telemetry mount on v2. Deployment and Service specs and UIDs, Pod UIDs and release history were preserved. All 22 fresh-install samples and 21 upgrade samples returned the expected versions during confirmation.
+
+The test harness independently checked the running binaries. The controller had no `pods/exec` permission. The probe was synthetic and the telemetry Secret was empty. Traffic samples do not cover the intervals between requests, cloud load balancers or cross-node failover.
+
 ## 1.1.4 template reconciliation
 
 Use the [template reconciliation guide](onboarding.md#reconcile-an-adopted-template) with the 1.1.4 controller, CLI and CRDs. The [issue #6](https://github.com/SamuelSupe/AgentCD/issues/6) suite uses a disposable Kind cluster, two controller replicas and two ready Pods per application. For the upgrade run, unpack the 1.1.3 release into a separate directory containing `bin/agentctl` and `deploy/install.sh`. Load the old image locally. Build the new image under a different tag.

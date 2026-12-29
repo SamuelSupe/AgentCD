@@ -32,6 +32,8 @@ for (const prefix of ['', '/zh']) {
     ]) assert.equal(search(query), prefix + '/docs/api/#' + name, query)
   })
   test(`${prefix || '/'} guide and section matches lead to the localized page`, () => {
+    const probe = prefix ? '审核-exec-启动探针' : 'review-an-exec-startup-probe'
+    assert.equal(search('agentctl exec-probe-digest -f my-probe.json'), prefix + '/docs/onboarding/#' + probe)
     const checks = prefix ? [
       ['API 参考', 'api/'], ['MCP 接入', 'api/#mcp-接入'], ['接口速查', 'api/#接口速查'],
       ['从外部核对并决策', 'quickstart/#从外部核对并决策']

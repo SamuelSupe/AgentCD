@@ -220,8 +220,14 @@ func TestReconcileTemplateChecksEveryBackendAndSecret(t *testing.T) {
 func TestReconciledTemplateVerifiedBeforeRouting(t *testing.T) {
 	f := newRebaselineFixture(t, "shop:v1", "v1", "v2")
 	f.addProbe()
+	checkTemplateRouting(t, f, "volumeMounts")
+}
+
+func checkTemplateRouting(t *testing.T, f *rebaselineFixture, removeField string) {
+	t.Helper()
 	f.addTelemetry()
 	stable := f.reconcile(t, "v2", "").Proposed
+	f.app.TemplateReconciliation = nil
 	k := &Kubernetes{Client: f.client, DB: f.db}
 	service := res("Service", "primary")
 	task := &Task{Target: f.app.Target, ApplicationContainer: "gateway", Release: &v.ReleaseRecord{Stable: &stable}, Protect: &v.Availability{Services: f.app.ServiceNames(), MinReady: 2}, Undo: &v.Change{}}
@@ -271,7 +277,7 @@ func TestReconciledTemplateVerifiedBeforeRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod := f.get("pods", "2")
-	delete(pod["spec"].(M)["containers"].([]any)[0].(M), "volumeMounts")
+	delete(pod["spec"].(M)["containers"].([]any)[0].(M), removeField)
 	f.put("pods", "2", pod)
 	check(selector, "RESOURCE_DRIFT")
 	assertCode(t, k.CheckStable(t.Context(), f.app, managed), "RESOURCE_DRIFT")

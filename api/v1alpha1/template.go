@@ -3,8 +3,15 @@ package v1alpha1
 // TemplatePolicy explicitly names the additions that can be confirmed on
 // the main container. It does not instruct AgentCD to patch a workload.
 type TemplatePolicy struct {
-	StartupProbe *HTTPStartupProbe `json:"startupProbe,omitempty"`
-	Telemetry    *TelemetryMount   `json:"telemetry,omitempty"`
+	StartupProbe     *HTTPStartupProbe `json:"startupProbe,omitempty"`
+	ExecStartupProbe *ExecStartupProbe `json:"execStartupProbe,omitempty"`
+	Telemetry        *TelemetryMount   `json:"telemetry,omitempty"`
+}
+
+// ExecStartupProbe commits to the reviewed argument vector and probe settings.
+// The command itself stays outside AgentCD requests and management records.
+type ExecStartupProbe struct {
+	Digest string `json:"digest"`
 }
 
 // Zero timing values refer to the Kubernetes HTTP startup probe defaults.

@@ -2577,6 +2577,7 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 		plan := e.buildReleasePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, nil)
 		fail(!plan.Allowed, 409, "PREVIEW_STALE", "release preview is blocked")
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Release.Candidate.Image, plan.Release.Candidate.ConfigDigest
+		p.ExecStartupProbeDigest = ct.Deref(ct.Deref(plan.Release.Candidate.Template).Policy.ExecStartupProbe).Digest
 		ct.Each(plan.Impacts, func(x v.Impact) {
 			ef := x.Effect
 			if ef == "hook" {
@@ -2832,6 +2833,7 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	// A normal release changes the image and managed config, but inherits
 	// literal environment variables. Reusing a loader could run the wrong binary.
 	fail(a.requiresExternalPin(*art), 409, "EXTERNAL_PIN_REQUIRED", "the release would inherit an external artifact pin. Verify the external change and use app_rebaseline")
+	fail(a.needsExecReleaseReview(), 409, "APPROVAL_REQUIRED", execReleaseReview)
 	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
 	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
 	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, a.state.Stable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
@@ -3264,12 +3266,16 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	retIf(oerr != nil, func() { view.Blocked, view.Status = "OBSERVATION_UNAVAILABLE", "Unknown" }, func() { ct.Check(oerr) })
 	obs.Target, obs.CheckedAt, obs.Since, obs.Mode, obs.Generation, obs.StableImage, obs.StableVersion, obs.StableRunID, obs.Differences = app.Target, now, now, mode, view.Generation, ref.Image, ref.Version, ref.RunID, ct.Pick(obs.Differences == nil, []v.Difference{}, obs.Differences)
 	view, catalog := obs, map[[2]string]string(nil)
-	// A matching loader image doesn't identify the downloaded binary.
-	unverifiedPin := ref.Adopted != nil && slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
-		return d.Field == "runningVersionPin" || d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint"
+	// Image and config alone cannot restore a version that failed its
+	// runtime proof, even if only an admitted Pod's probe changed.
+	unverified := slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
+		if d.Field == "runningTemplate" {
+			return ref.Template != nil && ref.Template.Policy.ExecStartupProbe != nil
+		}
+		return ref.Adopted != nil && (d.Field == "runningVersionPin" || d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint")
 	})
 	match := func(img, cfg string) string {
-		if unverifiedPin {
+		if unverified {
 			return ""
 		}
 		if img == "" || img == ref.Image && cfg == ref.ConfigMap {
@@ -6038,10 +6044,13 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
 		out["canReconcileTemplatePlan"] = has(reconcileTemplate) && a.canReconcileTemplate(ctx, who)
 		shared := a.usesSharedPin()
-		out["canPlan"] = !shared && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		out["canPlan"] = !shared && !a.needsExecReleaseReview() && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		out["constraints"] = ct.Pick(shared,
 			"Keep the confirmed init container binding. Verify both pins on every backend and use app_rebaseline. Normal releases would inherit the loader.",
 			"Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.")
+		if !shared && a.needsExecReleaseReview() {
+			out["constraints"] = execReleaseReview
+		}
 		req(!all, nil)
 	}
 	st := ct.Deref(a.snap).state

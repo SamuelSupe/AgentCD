@@ -484,6 +484,7 @@ type ChangeSummary struct {
 type Proposal struct {
 	TemplateReconciliation *RebaselinePlan `json:"templateReconciliation,omitempty"`
 	Rebaseline             *RebaselinePlan `json:"rebaseline,omitempty"`
+	ExecStartupProbeDigest string          `json:"execStartupProbeDigest,omitempty"`
 	ID                     string          `json:"id"`
 	Target                 Target          `json:"target"`
 	Scope                  string          `json:"scope"`

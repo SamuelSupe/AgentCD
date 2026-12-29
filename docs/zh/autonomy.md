@@ -171,7 +171,9 @@ spec:
 
 [重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)从预览开始就需要至少一条独立核验的证据引用，`autonomous` 模式也一样。需要独立审批时，评审者应将 `approval_get` 中的 `proposal.rebaseline` 与各后端的验收证据比对，核实版本变化、资源 UID、具体差异和无法回退的限制。确认时须保留获批的理由、证据引用及其原始顺序。
 
-1.1.4 的[模板变更确认](onboarding.md#确认已接管应用的模板变更)始终要求 `independent` 或 `dual` 审批。对照各后端变更前后的证据核实 `proposal.templateReconciliation`，检查新旧模板摘要、所有新增项、适用时的 Secret UID 和同步变化的版本变量。预览时提供 1 至 8 条不重复的 `sha256:` 引用，直到确认时都要保留原顺序。
+[模板变更确认](onboarding.md#确认已接管应用的模板变更)始终要求 `independent` 或 `dual` 审批。对照各后端变更前后的证据核实 `proposal.templateReconciliation`，检查新旧模板摘要、所有新增项、适用时的 Secret UID 和同步变化的版本变量。预览时提供 1 至 8 条不重复的 `sha256:` 引用，直到确认时都要保留原顺序。
+
+审核 [exec 启动探针](onboarding.md#审核-exec-启动探针)时，独立计算已评审探针的摘要，与提案中的 `proposed.template.policy.execStartupProbe.digest` 核对。请勿将命令和参数写入审批意见。后续每次继承该探针的托管发布，都须针对候选镜像重新进行发布审批。
 
 以下是提案方的 CLI 示例。已读取 `preview`，并核实 `evidence` 能定位到本次版本的验收记录。评审和提交分别执行，不能以收到提案回执代替审批结果。
 
@@ -241,4 +243,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py)和[验收记录](verification.md)。

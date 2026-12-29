@@ -85,3 +85,30 @@ func TestHistoricalRollbackArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineExecProbeDigest(t *testing.T) {
+	const input = `{"exec":{"command":["/app/check","ready"]}}`
+	file := filepath.Join(t.TempDir(), "probe.json")
+	if err := os.WriteFile(file, []byte(input), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"-", file} {
+		got, err := execProbeDigest([]string{"-f", source}, strings.NewReader(input))
+		if err != nil || got != "sha256:61a54d923f5afc45c1ae34a60f97ae54b669cff17b2b2d4339db6164da7024e0" {
+			t.Fatal(got, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"exec":{"command":["private"],"command":["other"]}}`,
+		`{"exec":{"command":["private"]},"periodSeconds":3,"periodSeconds":9}`,
+		`{"exec":{"command":["private"]},"timeoutSeconds":1.0000000000000001}`,
+		`{"exec":{"command":["private"]},"terminationGracePeriodSeconds":9223372036854775808}`,
+		`{"exec":{"command":["private"]}} {}`, `{"exec":{"command":["private",3]}}`,
+		`{"startupProbe":{"exec":{"command":["private"]}}}`, `{"exec":{"command":["private"]`,
+	} {
+		got, err := execProbeDigest([]string{"-f", "-"}, strings.NewReader(raw))
+		if err == nil || got != "" || strings.Contains(string(client.ErrorBody(err)), "private") {
+			t.Fatal("malformed review input accepted or disclosed")
+		}
+	}
+}

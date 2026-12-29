@@ -1,5 +1,6 @@
 """Real-cluster template reconciliation, optionally starting on AgentCD v1.1.3."""
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ TOOL = "app_reconcile_template"
 SECRET = "fixture-telemetry"
 MOUNT = {"name": "telemetry", "mountPath": "/etc/telemetry", "readOnly": True}
 PROBE = {"path": "/health", "port": 8080}
+HTTP_PROBE = {"httpGet": PROBE}
 POLICY = {"startupProbe": PROBE,
           "telemetry": {"secretName": SECRET, "volumeName": MOUNT["name"], "mountPath": MOUNT["mountPath"]}}
 
@@ -67,7 +69,7 @@ def rollout(folder, name, version, probe, mount):
         pin["value"] = version
     app.pop("startupProbe", None)
     if probe:
-        app["startupProbe"] = {"httpGet": PROBE}
+        app["startupProbe"] = probe
     volumes = [v for v in spec.get("volumes", []) if v["name"] != MOUNT["name"]]
     mounts = [m for m in app.pop("volumeMounts", []) if m["name"] != MOUNT["name"]]
     if mount:
@@ -81,20 +83,24 @@ def rollout(folder, name, version, probe, mount):
             "evidenceRefs": [verify_binary(folder, version, app=name)]}
 
 
-def matrix(folder, loader, next_image):
+def adopt_pair(folder, loader, next_image):
     setup(folder, loader, next_image)
     host = get("pod", "artifacts", "shop")["status"]["podIP"]
     install(SHARED, loader, next_image, shared_loader(loader, host, "v1", "v1"))
     patch("deliveryapplication", "shop." + SHARED,
           {"rebaseline": {"versionEnv": "BINARY_VERSION", "initContainer": "fetch"}})
-    states = {name: adopt(name, folder) for name in (APP, SHARED)}
+    return {name: adopt(name, folder) for name in (APP, SHARED)}
+
+
+def matrix(folder, loader, next_image):
+    states = adopt_pair(folder, loader, next_image)
     previews = {}
     for name in (APP, SHARED):
-        pins = rollout(folder, name, "v2", False, False)
+        pins = rollout(folder, name, "v2", None, False)
         assert len(http(ARTIFACT, pins)["differences"]) == (2 if name == SHARED else 1)
-        additions = [(True, False)]
+        additions = [(HTTP_PROBE, False)]
         if name == SHARED:
-            additions.extend([(False, True), (True, True)])
+            additions.extend([(None, True), (HTTP_PROBE, True)])
         for probe, mount in additions:
             args = rollout(folder, name, "v2", probe, mount)
             assert http(ARTIFACT, args, status=409)["error"]["code"] == "REBASELINE_CONFLICT"
@@ -104,7 +110,7 @@ def matrix(folder, loader, next_image):
          sharedProbeRejected=True, sharedMountRejected=True, sharedBothRejected=True)
     # Keep the combined v2 rollout in place. The main-only app returns to its
     # original artifact with both safeguards added, exercising same-version use.
-    previews[APP] = rollout(folder, APP, "v1", True, True)
+    previews[APP] = rollout(folder, APP, "v1", HTTP_PROBE, True)
     return states, previews
 
 
@@ -124,23 +130,25 @@ def upgrade(cluster, states):
     for name in states:
         assert originals(name) == before[name] and live(name)["state"] == states[name]
         assert live(name)["stableIssue"] == "RESOURCE_DRIFT"
-    emit("template-upgrade", source="v1.1.3", leaderChanged=True, controllerUIDPreserved=True,
+    source = command(os.environ["AGENTCD_OLD_ROOT"] + "/bin/agentctl", "version").stdout.strip()
+    emit("template-upgrade", source="v" + source, leaderChanged=True, controllerUIDPreserved=True,
          workloadAndServiceUnchanged=True, historyAndDriftRetained=True)
 
 
-def authorize(name, args):
-    patch("deliveryapplication", "shop." + name, {"templateReconciliation": POLICY,
+def authorize(name, args, declaration=POLICY):
+    patch("deliveryapplication", "shop." + name, {"templateReconciliation": declaration,
                                                   "approval": {"mode": "independent"}})
-    assert get("deliveryapplication", "shop." + name)["spec"]["templateReconciliation"] == POLICY
+    assert get("deliveryapplication", "shop." + name)["spec"]["templateReconciliation"] == declaration
     # Ordinary artifact permission alone cannot accept a template change.
     assert http(PATH, args, status=403)["error"]["code"] == "FORBIDDEN"
     rule_name = "shop-" + name
     policy = get("releasepolicy", rule_name)["spec"]
     operator = policy["rules"][0]
     operator["actions"].append("reconcileTemplate")
-    patch("releasepolicy", rule_name, policy)
-    assert http(PATH, args, status=403)["error"]["code"] == "FORBIDDEN"
-    operator["resources"]["Secret"] = [SECRET]
+    if "telemetry" in declaration:
+        patch("releasepolicy", rule_name, policy)
+        assert http(PATH, args, status=403)["error"]["code"] == "FORBIDDEN"
+        operator["resources"]["Secret"] = [SECRET]
     operator["actions"].remove("rebaseline")
     patch("releasepolicy", rule_name, policy)
     if name == SHARED:
@@ -152,7 +160,7 @@ def authorize(name, args):
 def separate_additions(folder, before):
     # Probe-only preview needs no Kubernetes Secret permission. Mount-only
     # preview requires a named GET even after the operator has both grants.
-    for probe in (True, False):
+    for probe in (HTTP_PROBE, None):
         declaration = {"startupProbe": PROBE if probe else None,
                        "telemetry": None if probe else POLICY["telemetry"]}
         patch("deliveryapplication", "shop." + SHARED, {"templateReconciliation": declaration})
@@ -166,12 +174,12 @@ def separate_additions(folder, before):
         assert len(info["differences"]) == (3 if probe else 4) and live(SHARED)["state"] == before
     emit("template-separate", probeOnly=True, mountOnly=True, defaultSecretReadDenied=True)
     patch("deliveryapplication", "shop." + SHARED, {"templateReconciliation": POLICY})
-    return rollout(folder, SHARED, "v2", True, True)
+    return rollout(folder, SHARED, "v2", HTTP_PROBE, True)
 
 
 def review(client, info, preview):
     body = {**preview, "mode": "apply", "previewDigest": info["previewDigest"],
-            "reason": "Verified startup, read-only telemetry and both running binaries"}
+            "reason": "Verified the declared template changes and both running binaries"}
     proposal = client.call("approval_request", {**body, "mode": "reconcileTemplate"})
     reviewed = run(proposal["runId"])["run"]["approval"]
     assert reviewed["scope"] == "reconcileTemplate" and reviewed["templateReconciliation"] == info
@@ -209,7 +217,17 @@ def reject_stale(client, args, before):
          extraDeploymentChangeRejected=True, staleApprovalRejected=True, oldBaselineIntact=True)
 
 
-def confirm(client, node, name, args, before, secret_uid):
+def check_public(forbidden, *objects):
+    if forbidden:
+        text = json.dumps(objects)
+        assert not any(value in text for value in forbidden), "private probe data in AgentCD output"
+
+
+def check_logs(forbidden):
+    check_public(forbidden, kube("-n", "agentcd", "logs", "-l", "app.kubernetes.io/name=agentcd", "--tail=-1"))
+
+
+def confirm(client, node, name, args, before, secret_uid, declaration=POLICY, forbidden=()):
     version = args["releaseVersion"]
     snapshot = originals(name)
     url = "http://" + snapshot[0][1][1]["clusterIP"] + ":8080/" + name
@@ -222,9 +240,11 @@ def confirm(client, node, name, args, before, secret_uid):
         assert info["previous"] == before["stable"] and info["evidenceRefs"] == args["evidenceRefs"]
         digests = info["templateChange"]
         assert digests["previousDigest"] and digests["proposedDigest"] != digests["previousDigest"]
-        assert info["proposed"]["template"]["secretUid"] == secret_uid
-        assert info["proposed"]["template"]["policy"] == POLICY
-        fields = {"containers[app].startupProbe", "volumes[telemetry]", "containers[app].volumeMounts[telemetry]"}
+        assert info["proposed"]["template"].get("secretUid") == secret_uid
+        assert info["proposed"]["template"]["policy"] == declaration
+        fields = {"containers[app].startupProbe"}
+        if secret_uid:
+            fields.update({"volumes[telemetry]", "containers[app].volumeMounts[telemetry]"})
         if name == SHARED:
             fields.update({"containers[app].env[BINARY_VERSION].value", "initContainers[fetch].env[BINARY_VERSION].value"})
         assert {d["field"] for d in info["differences"]} == {"spec.template.spec." + field for field in fields}
@@ -249,13 +269,17 @@ def confirm(client, node, name, args, before, secret_uid):
         record = run(reply["runId"])["run"]["release"]
         assert record["previousReleaseId"] == before["lastReleaseId"] and record["templateReconciliation"] == info
         assert record["approval"]["status"] == "Consumed"
+        check_public(forbidden, info, reply, current, record)
         assert originals(name) == snapshot and serve(node, url) == version
     if name == SHARED:
+        if forbidden:
+            check_logs(forbidden)
         old, new = restart_service()
         assert old != new
     replay = cli("app", "reconcile-template", "--request-id", key, body=body)
     assert replay["replayed"] and replay["runId"] == reply["runId"] and live(name)["state"] == state
     history = client.call("release_history", target(name))["items"]
+    check_public(forbidden, replay, history)
     assert [h["result"] for h in history] == ["TemplateReconciled", "Adopted"]
     assert history[0]["from"] == before["stable"] and not history[0]["rollbackAvailable"]
     assert originals(name) == snapshot

@@ -1,5 +1,26 @@
 # AgentCD 验收记录
 
+## 1.1.5 经审核的 exec 启动探针
+
+针对 [Issue #7](https://github.com/SamuelSupe/AgentCD/issues/7)，在临时 Kind 集群中验证 [exec 启动探针](onboarding.md#审核-exec-启动探针)。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。
+
+```bash
+make e2e-exec-startup IMAGE=agentcd:exec-check
+old=/absolute/path/to/unpacked-agentcd-1.1.4
+AGENTCD_OLD_ROOT="$old" AGENTCD_OLD_IMAGE="$(cat "$old/images/image.txt")" \
+  make e2e-exec-startup IMAGE=agentcd:exec-check
+```
+
+在 `results.jsonl` 核对以下结果。
+
+- 参数顺序或时序变更、单个就绪 Pod 的探针不一致、审批失效时均应拒绝。普通基线确认和只声明遥测挂载的模板确认都不能接纳新增探针。
+- 在版本不变时单独确认探针，再用另一个应用验证共享制品版本和遥测挂载的组合。核对原 Deployment、Service 和 Pod 的 UID、流量抽样、前序发布和请求重放结果。
+- 继承探针前须重新进行发布审批。验证发布转正和回退，并在移除声明后检查漂移。确认控制器日志和管理记录不含测试命令及参数，控制器无 `pods/exec` 权限。
+
+在 OrbStack 的 Linux ARM64 虚拟机中，用 Kind 0.30.0 分别创建单节点 Kubernetes 1.34.0 集群，测试全新安装和从 1.1.4 原地升级。每个集群运行两个控制器副本，每个应用有两个提供服务的 Pod。两轮均在 v1 上单独确认探针，在 v2 上同时确认探针、共享制品版本和遥测挂载。确认前后 Deployment 与 Service 的规格和 UID、Pod 的 UID 均未改变，发布历史保留。全新安装抽样 22 次，升级抽样 21 次，均返回预期版本。
+
+测试程序独立校验了运行中的二进制文件。控制器没有 `pods/exec` 权限。测试使用模拟探针和空的遥测 Secret。流量抽样无法覆盖两次请求之间的时段，也未验证云负载均衡或跨节点故障切换。
+
 ## 1.1.4 模板确认验收
 
 使用 1.1.4 控制器、CLI 和 CRD，按[确认已接管应用的模板变更](onboarding.md#确认已接管应用的模板变更)操作。[Issue #6](https://github.com/SamuelSupe/AgentCD/issues/6) 的测试会创建临时 Kind 集群，运行两个控制器副本和每个应用的两个就绪 Pod。升级测试需要先单独解压 1.1.3 发行包，确保目录包含 `bin/agentctl` 和 `deploy/install.sh`，并在本地加载旧镜像。新镜像使用不同的标签。

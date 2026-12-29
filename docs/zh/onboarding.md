@@ -13,7 +13,7 @@
 | CI 能提供构建产出的精确摘要 | 配置 `artifactSource`，由 CI 身份调用 `artifact register`。可单独使用，无需启用轮询 |
 | 已有线上 Deployment 和 Service，尚无稳定版本记录 | 先发现资源和当前镜像，再执行 `app adopt --mode preview` 和 `app adopt --mode apply` |
 | 已接管应用在外部完成了紧急升级，已独立核实新制品 | [重新确认已接管应用的基线](#重新确认已接管应用的基线) |
-| 已在外部新增启动探针或遥测挂载 | 1.1.4 可[确认已接管应用的模板变更](#确认已接管应用的模板变更) |
+| 已在外部新增启动探针或遥测挂载 | [确认已接管应用的模板变更](#确认已接管应用的模板变更) |
 | 已有稳定版本、执行中的发布或恢复锁 | 先查当前应用与运行记录，不重复认领 |
 
 ## 管理员配置
@@ -222,7 +222,7 @@ agentctl release history shop/shipping
 
 ## 确认已接管应用的模板变更
 
-外部滚动更新完成后，1.1.4 可通过 `app_reconcile_template` 确认新增的 HTTP 启动探针、只读遥测 Secret 挂载或两者。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
+外部滚动更新完成后，可通过 `app_reconcile_template` 确认新增的 HTTP 或 [exec 启动探针](#审核-exec-启动探针)，也可单独或同时确认只读遥测 Secret 挂载。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
 
 ### 声明新增项
 
@@ -239,10 +239,35 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- 主容器的**启动探针**必须使用 HTTP GET，指定公开的规范路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机、查询参数或其他类型的探针。
+- 主容器的 **HTTP 启动探针**用 `startupProbe` 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 **exec 启动探针**，改用 `execStartupProbe`，两个字段互斥。
 - **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷为必需，使用默认权限 `0644`，不设 `items`。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。
 - 探针和挂载中**至少有一项是新增的**。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。
 - 只改模板时，**制品版本**填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按[制品核验步骤](#核对现场和制品)检查并另授 `rebaseline` 权限。[与初始化容器共享制品版本](#与初始化容器共享制品版本)时须保持原绑定，逐个核实后端的两处版本值。
+
+### 审核 exec 启动探针
+
+1.1.5 新增 `execStartupProbe`。请先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)。1.1.4 的模板确认流程只支持 HTTP 启动探针。请从可信清单中取出主容器的完整 `startupProbe` 对象进行审核。仅凭现场配置计算出的摘要无法证明变更已经获批。
+
+以模拟探针为例，将以下内容保存为 `reviewed-probe.json`。文件只放 `startupProbe` 里面的对象。
+
+```json
+{"exec":{"command":["/app/check","ready"]},"periodSeconds":5,"failureThreshold":6}
+```
+
+运行 `agentctl exec-probe-digest -f reviewed-probe.json` 离线计算摘要，也可用 `-f -` 从标准输入读取 JSON。输入限单个对象，最大 2 MiB。数值字段须写成 JSON 整数，不能包含小数点或指数。命令输出一行 `sha256:` 加 64 位小写十六进制字符。按本例的计算结果，将以下字段合并到应用声明中，按需保留 `telemetry`。
+
+```yaml
+spec:
+  templateReconciliation:
+    execStartupProbe:
+      digest: sha256:aca21cd7c514812d32f65218d9c92cf75f02fd5e7bb01d608845d74118f92f79
+```
+
+计算时完整保留参数数组的空格、顺序和边界。省略的 `initialDelaySeconds`、`timeoutSeconds`、`periodSeconds`、`successThreshold` 和 `failureThreshold` 分别按 0、1、10、1 和 3 计算。启动探针的 `successThreshold` 必须为 1。`terminationGracePeriodSeconds` 仅在显式设置时计入。CLI 和控制器将补齐默认值后的对象作为 Go 的 map 交给 `encoding/json.Marshal`，对生成的紧凑 JSON 计算 SHA-256，键按序排列，保留默认 HTML 转义。
+
+预览时将 `proposed.template.policy.execStartupProbe.digest` 与离线结果核对。Deployment 和所有提供服务的 Pod 都须匹配，且每个主容器都须处于运行、就绪状态并报告 `started: true`。AgentCD 不执行探针命令，也无需 `pods/exec` 权限。请勿将命令或参数填入策略、请求、理由和证据引用。摘要匹配后仍须提供下文要求的独立证据。
+
+确认后，即使只有一个提供服务的 Pod 探针不匹配，巡检也会报告漂移。此时即使镜像相同，巡检也不会推断现场版本。复用已有 Deployment 回退到旧镜像前，AgentCD 还会复核探针是否仍与审核过的摘要一致。
 
 ### 授予操作权限
 
@@ -321,5 +346,7 @@ agentctl release history shop/shipping
 检查 `TemplateReconciled`、`stableVerified=true` 和健康的巡检结果。在 `run.release.templateReconciliation` 查看完整预览。即使制品版本不变，代次也会递增，历史仍链接前序发布。旧基线只供审计，不能直接回退。响应丢失时用原请求 ID 和原内容重试。若预览失效，复查现场，撤回待审或已通过的旧提案，重新预览和审批。
 
 即使随后移除声明，巡检和切流检查仍会核验已确认的字段。同名重建 Secret 会改变 UID 并触发漂移。后续用符合条件的自包含镜像发布时，新槽位继承已确认的配置。候选槽和回退目标的 `deploy` 规则均须允许该遥测 Secret。已有槽位须预先具备相同配置。后续发布转正后可回退到本次确认的基线。[共享制品版本的限制](#与初始化容器共享制品版本)仍然适用。
+
+后续每次托管发布若继承已确认的 exec 探针，都须在 `independent` 或 `dual` 模式下重新进行 `mode=release` 审批。关闭审批时，发布预览返回 `APPROVAL_REQUIRED`。同一路径在新镜像中可能指向不同的程序，审批人需同时核对 `proposal.execStartupProbeDigest` 和 `proposal.image`。回退沿用现有恢复授权，并核验目标槽位的绑定。
 
 [API 契约](api.md)包含 HTTP、CLI 与 MCP 的等价调用。[平台可观测性](observability.md)列出同步、任务、熔断和回退相关指标。

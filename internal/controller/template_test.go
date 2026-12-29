@@ -12,6 +12,7 @@ import (
 type templateFixture struct {
 	*rebaselineFixture
 	inspections int
+	execDigest  string
 }
 
 func (d *templateFixture) InspectTemplateReconciliation(ctx context.Context, app v.Application, old v.VersionRef, version string) (v.RebaselineObservation, error) {
@@ -19,6 +20,9 @@ func (d *templateFixture) InspectTemplateReconciliation(ctx context.Context, app
 	obs, err := d.InspectRebaseline(ctx, app, old, version)
 	obs.TemplateChange = &v.TemplateChange{PreviousDigest: v.Hash("prior"), ProposedDigest: v.Hash("updated")}
 	obs.Proposed.Template = &v.TemplateBinding{Policy: *app.TemplateReconciliation, ProbeDigest: v.Digest(app.TemplateReconciliation.StartupProbe)}
+	if app.TemplateReconciliation.ExecStartupProbe != nil {
+		obs.Proposed.Template.ProbeDigest = d.execDigest
+	}
 	dep := obs.Proposed.Adopted.Resources[0]
 	obs.Differences = append(obs.Differences, v.Difference{Resource: dep.Resource, UID: dep.UID, Field: "spec.template.spec.containers[app].startupProbe", Actual: obs.Proposed.Template.ProbeDigest})
 	return obs, err
@@ -27,23 +31,68 @@ func (d *templateFixture) InspectTemplateReconciliation(ctx context.Context, app
 func templateTarget(t *testing.T, mode string) (*Engine, *templateFixture, v.Command) {
 	t.Helper()
 	e, d, cmd := adoptedTarget(t, mode)
-	ctx := t.Context()
-	old, err := e.DB.Get(ctx, store.Applications, applicationName(target))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := decSpec[v.Application](old)
-	app.TemplateReconciliation = &v.TemplatePolicy{StartupProbe: &v.HTTPStartupProbe{Path: "/health", Port: app.EffectivePorts()[0].ContainerPort}}
-	if err = e.DB.Delete(ctx, store.Applications, old); err != nil {
-		t.Fatal(err)
-	}
-	fixtureRecord(t, e.DB, store.Applications, applicationName(target), app, nil)
+	setProbePolicy(t, e, &v.TemplatePolicy{StartupProbe: &v.HTTPStartupProbe{Path: "/health", Port: managedApp().EffectivePorts()[0].ContainerPort}})
 	driver := &templateFixture{rebaselineFixture: d}
 	e.Driver = driver
 	cmd.Kind = reconcileTemplate
 	cmd.Input.PreviewDigest = ""
 	cmd.Input.EvidenceRefs = []string{"sha256:" + v.Hash("verified runtime"), "sha256:" + v.Hash("reviewed manifest")}
 	return e, driver, cmd
+}
+
+func setProbePolicy(t *testing.T, e *Engine, policy *v.TemplatePolicy) {
+	t.Helper()
+	ctx := t.Context()
+	old, err := e.DB.Get(ctx, store.Applications, applicationName(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := decSpec[v.Application](old)
+	app.TemplateReconciliation = policy
+	if err = e.DB.Delete(ctx, store.Applications, old); err != nil {
+		t.Fatal(err)
+	}
+	fixtureRecord(t, e.DB, store.Applications, applicationName(target), app, nil)
+}
+
+func TestExecProbeApprovalCannotFollowAChangedDigest(t *testing.T) {
+	e, d, cmd := templateTarget(t, "independent")
+	ctx := t.Context()
+	declare := func(digest string) {
+		setProbePolicy(t, e, &v.TemplatePolicy{ExecStartupProbe: &v.ExecStartupProbe{Digest: "sha256:" + digest}})
+	}
+	declare(v.Hash("reviewed"))
+	preview := func() (v.RebaselinePlan, error) {
+		return e.TemplateReconciliationPlan(ctx, "agent", target, "v2", cmd.Input.EvidenceRefs)
+	}
+	d.execDigest = v.Hash("unexpected")
+	_, err := preview()
+	checkError(t, err, "TEMPLATE_CONFLICT")
+	d.execDigest = v.Hash("reviewed")
+	p, err := preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Input.PreviewDigest = p.PreviewDigest
+	proposal := cmd
+	proposal.Kind, proposal.Input.Mode = "propose", reconcileTemplate
+	a := applyCommand(t, e, key(origin, "exec-proposal"), proposal).Run.Approval
+	if a.TemplateReconciliation.Proposed.Template.Policy.ExecStartupProbe.Digest != "sha256:"+d.execDigest {
+		t.Fatal("review omitted the expected probe digest")
+	}
+	vote := v.Command{Kind: "review", Input: v.Input{Target: &target, Mode: "approve", ApprovalDigest: a.Digest, Reason: "checked"}}
+	if _, err = e.Submit(ctx, "alice", key(origin, "exec-vote"), vote); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Input.ApprovalDigest = a.Digest
+	d.execDigest = v.Hash("replacement")
+	declare(d.execDigest)
+	_, err = e.Submit(ctx, "agent", key(origin, "exec-apply"), cmd)
+	checkError(t, err, "PREVIEW_STALE")
+	_, state, err := e.target(ctx, target, false)
+	if err != nil || state.Application.Stable.Template != nil || state.Approval.Status != "Approved" || d.dispatches != 0 {
+		t.Fatal("stale confirmation consumed a vote or affected the baseline", err)
+	}
 }
 
 func TestTemplateReconciliationChecksGrantsBeforeInspection(t *testing.T) {

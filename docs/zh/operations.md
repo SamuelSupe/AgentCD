@@ -1,23 +1,23 @@
 # 安装与运维
 
-1.1.4 支持全新安装和从 1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。
+1.1.5 支持全新安装和从 1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。
 
 ## 使用哪份交付物
 
 - 在 Linux 源码目录中运行以下命令。macOS 可通过 OrbStack 进入 Ubuntu。`make demo` 创建一个全新的本地 Kind 集群，完成订单服务首发并留下可用环境。`make e2e` 另建两个集群，执行验收后自动清理。两者都不借用当前 kubectl 上下文。
-- [Linux 离线安装包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4)内有 `bin/agentcd`、`bin/agentctl`、服务镜像、第三方许可声明 `THIRD_PARTY_NOTICES.txt`、清单、示例、文档、`skills/agentcd-cli`、`skills/agentcd-mcp`、`openapi.json`、`tools.json` 和 `tools-all.json`。它适合在已有 Linux Kubernetes 环境中安装 AgentCD。选择节点和客户端对应的架构。异构集群需要分别提供架构匹配的镜像，或在自有仓库组织多架构镜像。
+- [Linux 离线安装包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5)内有 `bin/agentcd`、`bin/agentctl`、服务镜像、第三方许可声明 `THIRD_PARTY_NOTICES.txt`、清单、示例、文档、`skills/agentcd-cli`、`skills/agentcd-mcp`、`openapi.json`、`tools.json` 和 `tools-all.json`。它适合在已有 Linux Kubernetes 环境中安装 AgentCD。选择节点和客户端对应的架构。异构集群需要分别提供架构匹配的镜像，或在自有仓库组织多架构镜像。
 - 独立英文 Skills 包含 `agentcd-cli` 和 `agentcd-mcp`。每个目录都有 `SKILL.md` 和 `agents/openai.yaml`。按需将整个目录放进 Agent 客户端的技能目录。使用时仍需 `agentctl` 或已连接的 AgentCD MCP。
 - 源码包另含编译脚本、测试、Demo 环境和文档站源文件。离线服务包不提供 Kind 节点、Ingress 控制器、业务镜像或其余测试镜像。要从头运行完整演示，使用源码目录和 [README](../../README.zh-CN.md) 中的依赖。
 - `make demo-agent` 提供空的 `shop/catalog` 和 `shop/shipping`。管理员可参考[应用声明](../../examples/applications/)登记目标。演示入口、可变镜像标签和模拟业务值仅供本地验收。
 
 ## 校验和加载
 
-构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.1.4-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
+构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。`make package-all` 在 `dist/` 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 `sha256sum -c agentcd-1.1.5-SHA256SUMS`。只获取单个包时使用对应的 `.sha256` 文件。
 
 以下为 Linux ARM64 离线包的示例。AMD64 主机把文件名中的 `arm64` 改为 `amd64`。外层校验文件应通过可信渠道取得，摘要校验用于发现损坏。进入解压目录后执行内层校验，`images/image.txt` 是镜像包内的准确标签。
 
 ```bash
-bundle=agentcd-1.1.4-linux-arm64
+bundle=agentcd-1.1.5-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -28,7 +28,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.1.4`，部署策略为 `IfNotPresent`。
+加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"`，其中 `KIND_CLUSTER` 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。`make image` 构建的默认本地标签是 `agentcd:1.1.5`，部署策略为 `IfNotPresent`。
 
 ## 安装到已有集群
 
@@ -101,12 +101,13 @@ agentctl run list --namespace shop --app orders
 
 默认 Deployment 使用两个副本，按 `RollingUpdate` 策略滚动更新。
 
-- **从 1.1.3、1.1.2 或 1.1.1 升级**时，先加载 1.1.4 镜像并更新 `AGENTCD_IMAGE`。保留原集群 ID、管理命名空间和已启用的选项，使用新版发行包重新运行 `bash deploy/install.sh`。脚本先更新 CRD，再滚动升级控制器。等两个副本都升级完成后，更新 `agentctl` 并重启 MCP 会话。RBAC 和 `management-v3` 备份格式保持不变。
+- **从 1.1.4、1.1.3、1.1.2 或 1.1.1 升级**时，先加载 1.1.5 镜像并更新 `AGENTCD_IMAGE`。保留原集群 ID、管理命名空间和已启用的选项，使用新版发行包重新运行 `bash deploy/install.sh`。脚本先更新 CRD，再滚动升级控制器。等两个副本都升级完成后，更新 `agentctl` 并重启 MCP 会话。RBAC 和 `management-v3` 备份格式保持不变。
 - **按需开放重新确认基线的权限**。在目标的 `ReleasePolicy` 中单独授予 `rebaseline`。已有授权和接管记录继续有效，无需重新接管。参阅[重新确认基线](onboarding.md#重新确认已接管应用的基线)。
 - **[与初始化容器共享制品版本](onboarding.md#与初始化容器共享制品版本)**。1.1.2 的 CRD 不包含 `initContainer` 字段。升级到 1.1.3 或更高版本后，在 `DeliveryApplication.spec.rebaseline` 中同时指定 `versionEnv` 和 `initContainer`。重新读取应用声明，确认 Kubernetes 保留了初始化容器名，再预览基线变更。
-- **使用[确认模板变更](onboarding.md#确认已接管应用的模板变更)** 时，先应用 1.1.4 的 CRD，再升级两个控制器副本和 CLI，重启 MCP 会话。1.1.3 不含 `spec.templateReconciliation`。回读应用声明确认字段已保留，并检查 `agentctl schema app_reconcile_template`。需要为原 Deployment 显式授予 `reconcileTemplate` 权限，已有授权不会自动开启此操作。控制器默认无权读取工作负载 Secret。需要遥测挂载时，只在工作负载命名空间授予[对指定 Secret 的 `get` 权限](onboarding.md#授予操作权限)。
+- **使用[确认模板变更](onboarding.md#确认已接管应用的模板变更)** 时，先应用配套 CRD，再升级两个控制器副本和 CLI，重启 MCP 会话。1.1.3 不含 `spec.templateReconciliation`。回读应用声明确认字段已保留，并检查 `agentctl schema app_reconcile_template`。需要为原 Deployment 显式授予 `reconcileTemplate` 权限，已有授权不会自动开启此操作。控制器默认无权读取工作负载 Secret。需要遥测挂载时，只在工作负载命名空间授予[对指定 Secret 的 `get` 权限](onboarding.md#授予操作权限)。
+- **使用 [exec 探针](onboarding.md#审核-exec-启动探针)** 时，先升级到 1.1.5。1.1.4 的 CRD 和程序不支持探针摘要。为新版控制器镜像使用新标签，预览前回读应用声明，确认 Kubernetes 保留了 `spec.templateReconciliation.execStartupProbe.digest`。无需为控制器授予 `pods/exec` 权限。
 - **从 1.1.0 升级**时沿用以上步骤。若沿用了 checkout 钩子示例，需在对应规则的 `resources.Secret` 中列出 `checkout-hook-creds`。
-- **从 1.0.0 升级**时先应用 1.1.4 的 CRD 和 RBAC，再滚动更新控制器。安装脚本按此顺序执行。恢复时仍可读取 `management-v2` 快照。
+- **从 1.0.0 升级**时先应用 1.1.5 的 CRD 和 RBAC，再滚动更新控制器。安装脚本按此顺序执行。恢复时仍可读取 `management-v2` 快照。
 - `/healthz` 是进程存活检查。`/readyz` 还核对备用副本能否到达主副本。`/leaderz` 仅在当前主副本完成恢复后返回成功。检查 `kubectl -n agentcd get deployment,pod,lease` 和 `agentctl identity get`。滚动替换期间若未收到回执，先以原 ID 查询。外部 Agent 的接管租约和发布保护期限继续计时。
 - `agentcd backup`、`verify-backup` 和 `restore` 用于同一集群的管理数据冷备份。不能恢复业务资源、密钥、RBAC 和外部副作用。全量备份由集群维护方负责。详见[备份、恢复及核对步骤](resilience.md#管理数据冷备份)。
 - 请求记录在启动和每小时检查，清理前先持久化截止线。保留活动和结果未决的任务所需请求。历史工作流、计划版本、已送达的事故通知和可回收绑定按[保留策略](maintenance.md#保留策略)清理。版本化 ConfigMap 默认保留。监控 `retention status`、Kubernetes 存储和 [OTLP 指标](observability.md)。业务需要长时间保留日志时使用集群本身的日志方案。

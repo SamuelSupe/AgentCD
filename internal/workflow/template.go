@@ -19,8 +19,11 @@ func ValidateTemplatePolicy(app v.Application) error {
 	if p == nil {
 		return nil
 	}
-	if p.Telemetry == nil && p.StartupProbe == nil {
-		return Invalid("declare a startupProbe or telemetry mount for template reconciliation")
+	if p.Telemetry == nil && p.StartupProbe == nil && p.ExecStartupProbe == nil {
+		return Invalid("declare a startupProbe, execStartupProbe or telemetry mount for template reconciliation")
+	}
+	if x := p.ExecStartupProbe; x != nil && (p.StartupProbe != nil || !SHA256Digest(x.Digest)) {
+		return Invalid("declare a reviewed sha256 digest for execStartupProbe and omit the HTTP startupProbe")
 	}
 	if h := p.StartupProbe; h != nil {
 		if !templatePath(h.Path) || !slices.ContainsFunc(app.EffectivePorts(), func(port v.PortSpec) bool { return h.Port == port.ContainerPort }) ||
