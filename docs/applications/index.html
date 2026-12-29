@@ -195,6 +195,7 @@
 </ol>
 <p>Use <code>spec.retention</code> for history and <code>spec.patrol</code> for drift. Inspect <code>app_inspect(view=permissions)</code> for policy and <code>canSubscribe</code>. Compare a fresh <code>app_repair(mode=preview)</code> with the last background check in <code>app_inspect(view=live).lastInspection</code>. See <a href="../../docs/maintenance/">lifecycle management</a>.</p>
 <p>After an external emergency update to an adopted application, independently verify every backend before <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaselining</a>. In release history, <code>Rebaselined</code> means the controller accepted the live version. The <code>from</code> field retains the prior baseline for audit. With <code>rollbackAvailable=false</code>, direct rollback to that baseline is unavailable.</p>
+<p>AgentCD 1.1.4 records <a href="../../docs/onboarding/#reconcile-an-adopted-template">approved template additions</a> as <code>TemplateReconciled</code>. The version can stay the same. Compare the run IDs and <code>generation</code> to distinguish the two baselines. A later release can roll back to the verified template if the original slot and any bound Secret still verify.</p>
 <p><code>app_control</code> supports <code>active</code>, <code>suspended</code> and <code>archived</code>. Suspend for maintenance or archive to retire releases. Both preserve resources and history, block new template Jobs and allow reactivation. Use <code>run_control</code> for unfinished work and resolve recovery locks first. To archive an idle demo, supply the latest digest and a reason.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -620,12 +621,12 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

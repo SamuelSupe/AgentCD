@@ -815,12 +815,13 @@ Wrap</button>
   </div><p>The initiator needs <code>read</code>, <code>propose</code> and all original operation rights. Separately grant <code>subscribe</code>, <code>delivery</code> or <code>coordinate</code> where needed. Verify distinct identities and inspect <code>app_inspect(view=permissions)</code>, <code>approval_get</code> and <code>run_context</code>.</p>
 <h3 id="from-preview-to-execution" data-alternate="从预览到执行">From preview to execution<a class="anchor" aria-label="Section link" href="#from-preview-to-execution">#</a></h3>
 <ol>
-<li>Review <code>release_plan</code>, <code>app_adopt(mode=preview)</code>, <code>app_rebaseline(mode=preview)</code> or <code>app_repair(mode=preview)</code>. Save the allowed <code>previewDigest</code>. Prepare up to eight durable references of 256 bytes each, at most 1,024 serialized bytes total, and a reason of at most 512 bytes. Exclude sensitive data.</li>
-<li>For independent approval use <code>approval_request</code> with <code>mode=release</code>, <code>adopt</code>, <code>rebaseline</code> or <code>repair</code>. Supply <code>releaseVersion</code> for all modes except <code>repair</code>. One pending or approved proposal is allowed per application. Check status, required votes, window and digest with <code>approval_get</code>.</li>
+<li>Review <code>release_plan</code>, <code>app_adopt(mode=preview)</code>, <code>app_rebaseline(mode=preview)</code>, <code>app_reconcile_template(mode=preview)</code> or <code>app_repair(mode=preview)</code>. Save the allowed <code>previewDigest</code>. Prepare up to eight durable references of 256 bytes each, at most 1,024 serialized bytes total, and a reason of at most 512 bytes. Exclude sensitive data.</li>
+<li>For independent approval use <code>approval_request</code> with <code>mode=release</code>, <code>adopt</code>, <code>rebaseline</code>, <code>reconcileTemplate</code> or <code>repair</code>. Supply <code>releaseVersion</code> for all modes except <code>repair</code>. One pending or approved proposal is allowed per application. Check status, required votes, window and digest with <code>approval_get</code>.</li>
 <li>Independent identities use <code>approval_review</code> with <code>approvalDigest</code>, <code>reason</code> and <code>mode=approve</code> or <code>reject</code>. One vote per identity. Any rejection ends the proposal. Only the initiator can <code>withdraw</code> a pending or approved proposal.</li>
 <li>Within the window, the initiator submits the original operation with the exact preview and <code>proposal.approvalDigest</code>. The server verifies target, identity, operation, version, live preview, authorization version and validity. <code>Consumed</code> links to <code>consumedBy</code>. Recover by original ID and content. Reassess rejection, withdrawal, expiry or drift.</li>
 </ol>
 <p><a href="../../docs/onboarding/#rebaseline-an-adopted-application">Rebaselining an adopted application</a> requires at least one independent evidence reference starting at preview, even in <code>autonomous</code> mode. For independent approval, reviewers should compare <code>proposal.rebaseline</code> in <code>approval_get</code> with the evidence for each backend. Check the version change, resource UIDs, differences and lack of rollback. The initiator must keep the approved reason and the evidence references in their original order when applying.</p>
+<p><a href="../../docs/onboarding/#reconcile-an-adopted-template">Template reconciliation</a> in 1.1.4 always requires <code>independent</code> or <code>dual</code> approval. Compare <code>proposal.templateReconciliation</code> with the before-and-after evidence on every backend. Check both digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct <code>sha256:</code> references at preview and preserve their order through confirmation.</p>
 <p>The initiator creates a proposal with the reviewed preview and external evidence.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -1140,7 +1141,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.3/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1182,12 +1183,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

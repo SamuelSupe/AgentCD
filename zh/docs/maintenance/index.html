@@ -881,12 +881,13 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
 </code></pre>
   </div><h3 id="恢复已接管应用的模板" data-alternate="recover-an-adopted-template">恢复已接管应用的模板<a class="anchor" aria-label="本节链接" href="#恢复已接管应用的模板">#</a></h3>
 <p>新增 <code>volume</code> 或 <code>volumeMount</code> 会改变接管指纹，即使是已审查的只读遥测挂载也一样。仅靠已记录的 UID 和摘要无法还原旧模板。<code>rebaseline</code> 权限只覆盖制品变更。</p>
+<p>1.1.4 可经独立审批<a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认模板变更</a>，保留受支持的新增 HTTP 启动探针或只读遥测挂载，并可同时确认制品版本变量变更。使用 1.1.3 或存在其他变更时，按以下步骤恢复。</p>
 <ol>
 <li>暂停其他写入方。从原部署系统取出上次确认的清单，与现场 Deployment 对照，核实卷来源、挂载路径和受影响容器。对工作负载变更单独申请授权。</li>
 <li>若允许撤销挂载，用原部署系统原地恢复上次确认的模板。若需保留经核实的新制品，只在该模板上保留受支持的版本变更。保留 Deployment、Service 的 UID 和选择器。修改 Pod 模板会触发滚动更新。</li>
 <li>等所有后端就绪后，将 <code>agentctl app inspect shop/shipping --view live</code> 中的目标换成实际应用，检查现场。若仅剩制品差异，再次逐个核实后端，重新<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">预览并按策略审批</a>。</li>
 </ol>
-<p>若必须保留挂载，AgentCD 目前无法在保留已有发布历史的同时原地接受该模板。请保留漂移记录并交由工作负载负责人处理。不要直接编辑管理记录或重复接管来消除漂移。</p>
+<p>若必须保留不受支持的挂载，则无法原地确认该模板。请保留漂移记录并交由工作负载负责人处理。不要直接编辑管理记录或重复接管来消除漂移。</p>
 <h2 id="验收" data-alternate="verification">验收<a class="anchor" aria-label="本节链接" href="#验收">#</a></h2>
 <p>在 Linux 环境按<a href="../../../zh/docs/quickstart/">快速开始</a> 准备工具与本地 Distribution 仓库二进制，执行 <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance</code>。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/zh/verification.md">1.1.1 验收报告</a>。</p>
 </article>
@@ -930,12 +931,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.3</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.4</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

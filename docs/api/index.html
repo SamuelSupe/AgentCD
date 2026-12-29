@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent API reference · AgentCD Docs</title>
-  <meta name="description" content="In AgentCD 1.1.3, agentctl schema lists the 15 default MCP tools. agentctl schema --all includes 26 role extensions for 41 tools in total. Run a">
+  <meta name="description" content="In AgentCD 1.1.4, agentctl schema lists 15 default MCP tools. agentctl schema --all adds 27 role extensions for 42 tools and 84 input and output">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../docs/api/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,8 +222,8 @@ Operation lookup</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>In AgentCD 1.1.3, <code>agentctl schema</code> lists the 15 default MCP tools. <code>agentctl schema --all</code> includes 26 role extensions for 41 tools in total. Run <code>agentctl schema run_decide</code> to inspect one input and output schema. <code>agentctl openapi</code> covers 40 HTTP operations. <code>request_local</code> reads a private client directory.</p>
-<p>The <code>onboarding</code> role has included <code>app_rebaseline</code> since 1.1.2. Version 1.1.3 adds <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin checks</a> with the same request fields. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> before granting the separate <code>rebaseline</code> permission.</p>
+  </nav><p>In AgentCD 1.1.4, <code>agentctl schema</code> lists 15 default MCP tools. <code>agentctl schema --all</code> adds 27 role extensions for 42 tools and 84 input and output schemas. Use <code>agentctl schema app_reconcile_template</code> to inspect one pair. <code>agentctl openapi</code> covers 41 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+<p>The <code>onboarding</code> role has included <code>app_rebaseline</code> since 1.1.2. Version 1.1.3 added <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin checks</a> with the same request fields. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> before granting the separate <code>rebaseline</code> permission.</p>
 <h2 id="operation-lookup" data-alternate="接口速查">Operation lookup<a class="anchor" aria-label="Section link" href="#operation-lookup">#</a></h2>
 <p>The table lists unconditional requirements. Check the schema for alternatives, conditional fields, enums and limits. Pass the application as <code>namespace/app</code> on the CLI. With HTTP, substitute path variables, put the remaining GET fields in the query string and POST fields in the JSON body.</p>
 <div class="reference">
@@ -248,7 +248,7 @@ Operation lookup</a>
         <option value="">All methods</option>
         <option value="GET">GET</option><option value="LOCAL">Local</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">41 operations</output>
+      <output aria-live="polite">42 operations</output>
     </div>
     <table aria-label="MCP tools, HTTP endpoints, and CLI commands">
       <thead><tr><th>MCP tool</th><th>HTTP endpoint</th><th>CLI command</th></tr></thead>
@@ -337,6 +337,11 @@ Operation lookup</a>
       <th scope="row"><a href="#app_rebaseline">app_rebaseline</a> <small>onboarding</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/rebaseline</code></td>
       <td><code>agentctl app rebaseline</code><small>Required · target, mode, releaseVersion, evidenceRefs</small></td>
+    </tr>
+    <tr id="app_reconcile_template" data-method="POST">
+      <th scope="row"><a href="#app_reconcile_template">app_reconcile_template</a> <small>onboarding</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/reconcile-template</code></td>
+      <td><code>agentctl app reconcile-template</code><small>Required · target, mode, releaseVersion, evidenceRefs</small></td>
     </tr>
     <tr id="app_control" data-method="POST">
       <th scope="row"><a href="#app_control">app_control</a> <small>management</small></th>
@@ -489,6 +494,13 @@ Operation lookup</a>
 <li>For <code>mode=apply</code>, keep the same target, version and ordered references. Add the <code>previewDigest</code> from an allowed preview and a nonempty <code>reason</code>. If <a href="../../docs/autonomy/#from-preview-to-execution">approval</a> is required, first request it with <code>mode=rebaseline</code> and include the approved <code>approvalDigest</code> when applying. Send one HTTP <code>Idempotency-Key</code> per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.</li>
 <li>A successful run returns <code>outcome.deliveryOutcome=Rebaselined</code> and <code>outcome.driftStatus=Healthy</code>. See <code>run_context(view=full).run.release.rebaseline</code> for the audit record and <code>release_history</code> for the previous version in <code>from</code>. Check the live application again.</li>
 </ol>
+<h3 id="confirm-template-additions" data-alternate="确认模板新增项">Confirm template additions<a class="anchor" aria-label="Section link" href="#confirm-template-additions">#</a></h3>
+<p>Version 1.1.4 adds <a href="../../docs/onboarding/#reconcile-an-adopted-template">template reconciliation</a>. Check <code>app_inspect(view=permissions).canReconcileTemplatePlan</code>. The preview still verifies all grants and live resources. Enable MCP roles <code>onboarding,approval</code> for the full flow.</p>
+<ol>
+<li>Call <code>app_reconcile_template</code> in <code>mode=preview</code> without a request ID. Supply <code>target</code>, <code>releaseVersion</code> (the current version is valid) and 1–8 unique <code>evidenceRefs</code> matching <code>^sha256:[0-9a-f]{64}$</code>. Compare <code>templateChange.previousDigest</code> and <code>proposedDigest</code>, <code>proposed.template.policy</code>, any <code>secretUid</code>, <code>differences</code>, <code>backends</code> and <code>liveDigest</code> with the verified rollout.</li>
+<li>Use <code>approval_request(mode=reconcileTemplate)</code> with the same target, version and ordered references plus <code>previewDigest</code> and <code>reason</code>. Independent or dual approval is mandatory. Check <code>approval_get.proposal.templateReconciliation</code> before voting via <code>approval_review</code>.</li>
+<li>The initiator calls <code>app_reconcile_template</code> in <code>mode=apply</code> with the reviewed inputs and <code>approvalDigest</code>. Omitting it returns HTTP 400 <code>INVALID_ARGUMENT</code>. Use a separate HTTP <code>Idempotency-Key</code> for each mutation. Expect <code>outcome.deliveryOutcome=TemplateReconciled</code>. See <code>run_context(view=full).run.release.templateReconciliation</code> and <code>release_history</code> for the prior baseline and <code>rollbackAvailable=false</code>.</li>
+</ol>
 <h3 id="rollback" data-alternate="回退">Rollback<a class="anchor" aria-label="Section link" href="#rollback">#</a></h3>
 <p>Choose one form of <code>release_rollback</code>. Recover a lost response with the original business request ID.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
@@ -546,7 +558,7 @@ Operation lookup</a>
 <h2 id="role-extensions" data-alternate="按角色扩展">Role extensions<a class="anchor" aria-label="Section link" href="#role-extensions">#</a></h2>
 <p>Use <code>agentctl mcp --roles approval,collaboration</code> or <code>AGENTCD_MCP_ROLES</code>. <code>all</code> selects all eligible roles. Use <code>identity_get(view=permissions)</code> and refresh <code>tools/list</code> when grants change. The client filters extensions and rechecks eligibility at call time. The server authorizes each target, action and resource independently of tool visibility.</p>
 <ul>
-<li><code>onboarding</code> covers adoption and rebaselining with separate <code>adopt</code> and <code>rebaseline</code> grants. <code>management</code>, <code>artifacts</code> and <code>governance</code> cover lifecycle changes, registration and drift repair respectively.</li>
+<li><code>onboarding</code> covers adoption, rebaselining and template reconciliation with separate <code>adopt</code>, <code>rebaseline</code> and <code>reconcileTemplate</code> grants. <code>management</code>, <code>artifacts</code> and <code>governance</code> cover lifecycle changes, registration and drift repair respectively.</li>
 <li><code>approval</code> enables independent change and gate reviews. <code>collaboration</code> covers claims, transfers and leases. See <a href="../../docs/autonomy/">coordination</a>.</li>
 <li><code>operations</code> covers subscriptions, <code>NotificationPolicy</code> preview/status/per-destination recovery (<code>notification_preview</code>, <code>notification_status</code>, <code>notification_control</code>), legacy Webhook delivery, archives, capacity and rollback readiness. <code>diagnostics</code> exposes run deltas, revisions, targets and request records.</li>
 </ul>
@@ -994,6 +1006,11 @@ Wrap</button>
 </tr>
 <tr>
 <td>409</td>
+<td><code>TEMPLATE_CONFLICT</code></td>
+<td>Verify the declared additions, remaining fingerprint, running Pods, immutable Secret UID and named access. Keep the prior baseline until every check passes.</td>
+</tr>
+<tr>
+<td>409</td>
 <td><code>EXTERNAL_PIN_REQUIRED</code></td>
 <td>A normal release could inherit the wrong artifact. For a shared pin, update both values externally, verify every backend and rebaseline. Changing the main image alone cannot update the loader.</td>
 </tr>
@@ -1126,16 +1143,16 @@ Wrap</button>
 </small>
     <strong>Architecture</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#rebaseline-after-an-emergency-update">Rebaseline after an emergency update</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#rebaseline-after-an-emergency-update">Rebaseline after an emergency update</a><a class="h3" href="#confirm-template-additions">Confirm template additions</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

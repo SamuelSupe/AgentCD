@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Installation and operations · AgentCD Docs</title>
-  <meta name="description" content="Version 1.1.3 supports fresh installations and in-place upgrades from 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is ">
+  <meta name="description" content="Version 1.1.4 supports fresh installations and in-place upgrades from 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease st">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/operations/">
   <link rel="alternate" hreflang="en" href="../../docs/operations/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,16 +183,16 @@
 </svg>
  Getting started</div>
         <article><h1>Installation and operations</h1>
-<p>Version 1.1.3 supports fresh installations and in-place upgrades from 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is unsupported.</p>
+<p>Version 1.1.4 supports fresh installations and in-place upgrades from 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is unsupported.</p>
 <h2 id="choose-a-distribution" data-alternate="使用哪份交付物">Choose a distribution<a class="anchor" aria-label="Section link" href="#choose-a-distribution">#</a></h2>
 <ul>
 <li>For a local cluster, use the source tree on Linux. <code>make demo</code> prepares a standalone orders service. <code>make demo-agent</code> starts with empty <code>shop/catalog</code> and <code>shop/shipping</code> applications. <code>make e2e</code> creates and deletes two isolated clusters. These use dedicated kubeconfigs. See <a href="../../docs/quickstart/">quickstart</a>.</li>
-<li>Each <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Linux bundle</a> includes <code>bin/agentcd</code>, <code>bin/agentctl</code>, a controller image, <code>THIRD_PARTY_NOTICES.txt</code>, manifests, examples, docs, both English skills and <code>openapi.json</code>, <code>tools.json</code> and <code>tools-all.json</code>. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.</li>
+<li>Each <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Linux bundle</a> includes <code>bin/agentcd</code>, <code>bin/agentctl</code>, a controller image, <code>THIRD_PARTY_NOTICES.txt</code>, manifests, examples, docs, both English skills and <code>openapi.json</code>, <code>tools.json</code> and <code>tools-all.json</code>. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.</li>
 <li>The skills archive contains <code>agentcd-cli</code> and <code>agentcd-mcp</code> with <code>SKILL.md</code> and <code>agents/openai.yaml</code>. Install the desired directory intact. The skills require the CLI or a connected MCP server.</li>
 <li>Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.</li>
 </ul>
 <h2 id="verify-and-load" data-alternate="校验和加载">Verify and load<a class="anchor" aria-label="Section link" href="#verify-and-load">#</a></h2>
-<p><code>make package-all</code> builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in <code>dist/</code>. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run <code>sha256sum -c agentcd-1.1.3-SHA256SUMS</code>. For a single archive, get its <code>.sha256</code> file from a trusted channel. The checksum detects corruption.</p>
+<p><code>make package-all</code> builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in <code>dist/</code>. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run <code>sha256sum -c agentcd-1.1.4-SHA256SUMS</code>. For a single archive, get its <code>.sha256</code> file from a trusted channel. The checksum detects corruption.</p>
 <p>This example uses Linux ARM64. Substitute <code>amd64</code> for AMD64. Verify the inner contents after extraction. <code>images/image.txt</code> specifies the image tag in the bundle.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -245,7 +245,7 @@ Wrap</button>
 </svg>
 <span aria-live="polite">Copy</span></button>
     </div>
-    <pre tabindex="0"><code>bundle=agentcd-1.1.3-linux-arm64
+    <pre tabindex="0"><code>bundle=agentcd-1.1.4-linux-arm64
 <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz.sha256&quot;</span>
 tar <span class="hljs-attr">-xzf</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz&quot;</span>
 <span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>&quot;</span>
@@ -255,7 +255,7 @@ agentctl version
 gzip <span class="hljs-attr">-dc</span> images/agentcd.tar.gz | docker load
 <span class="hljs-built_in">export</span> AGENTCD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat images/image.txt)</span>&quot;</span>
 </code></pre>
-  </div><p>Make the image available to the target nodes. For existing Kind clusters use <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code> with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. <code>make image</code> defaults to <code>agentcd:1.1.3</code>. The manifest uses <code>IfNotPresent</code>.</p>
+  </div><p>Make the image available to the target nodes. For existing Kind clusters use <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code> with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. <code>make image</code> defaults to <code>agentcd:1.1.4</code>. The manifest uses <code>IfNotPresent</code>.</p>
 <h2 id="install-into-an-existing-cluster" data-alternate="安装到已有集群">Install into an existing cluster<a class="anchor" aria-label="Section link" href="#install-into-an-existing-cluster">#</a></h2>
 <p>Verify the kubectl context. The installer needs CRD, RBAC, namespace, workload and TLS Secret access plus read access to management Leases, Pods and EndpointSlices. Assign a distinct stable <code>AGENTCD_CLUSTER_ID</code> per cluster. By default the ClusterIP Service is <code>agentcd.agentcd.svc:443</code>. Certificate SANs must cover <code>agentcd.agentcd.svc</code> and the actual DNS name or IP used by clients. Substitute real certificate paths.</p>
 <div class="code-block">
@@ -475,11 +475,12 @@ agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="h
 <h2 id="failover-and-maintenance" data-alternate="主备切换和维护">Failover and maintenance<a class="anchor" aria-label="Section link" href="#failover-and-maintenance">#</a></h2>
 <p>The default Deployment uses <code>RollingUpdate</code> with two replicas.</p>
 <ul>
-<li><strong>From 1.1.2 or 1.1.1</strong>, load the 1.1.3 image and set <code>AGENTCD_IMAGE</code>. Keep the original cluster ID, namespace and enabled options. Run <code>bash deploy/install.sh</code> from the new bundle. It updates the CRDs before rolling out the controller. Wait for both replicas to finish upgrading, then update <code>agentctl</code> and restart MCP sessions. RBAC and the <code>management-v3</code> backup format are unchanged.</li>
+<li><strong>From 1.1.3, 1.1.2 or 1.1.1</strong>, load the 1.1.4 image and set <code>AGENTCD_IMAGE</code>. Keep the original cluster ID, namespace and enabled options. Run <code>bash deploy/install.sh</code> from the new bundle. It updates the CRDs before rolling out the controller. Wait for both replicas to finish upgrading, then update <code>agentctl</code> and restart MCP sessions. RBAC and the <code>management-v3</code> backup format are unchanged.</li>
 <li><strong>To enable rebaselining</strong>, grant <code>rebaseline</code> explicitly in the target's <code>ReleasePolicy</code>. Existing grants and adoption records remain valid. See the <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaselining procedure</a>.</li>
-<li><strong>To <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">share an artifact pin</a></strong>, upgrade to 1.1.3 before adding <code>initContainer</code> alongside <code>versionEnv</code> in <code>DeliveryApplication.spec.rebaseline</code>. The 1.1.2 CRD lacks this field. Read the application back and verify that Kubernetes retained the loader name before requesting a preview.</li>
+<li><strong>To <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">share an artifact pin</a></strong>, upgrade to 1.1.3 or later before adding <code>initContainer</code> alongside <code>versionEnv</code> in <code>DeliveryApplication.spec.rebaseline</code>. The 1.1.2 CRD lacks this field. Read the application back and verify that Kubernetes retained the loader name before requesting a preview.</li>
+<li><strong>For <a href="../../docs/onboarding/#reconcile-an-adopted-template">template reconciliation</a></strong>, apply the 1.1.4 CRDs, upgrade both controller replicas and the CLI, then restart MCP sessions. Version 1.1.3 lacks <code>spec.templateReconciliation</code>. Read the field back and verify <code>agentctl schema app_reconcile_template</code>. Grant <code>reconcileTemplate</code> explicitly for the original Deployment. Existing grants do not enable this operation. Workload Secret access stays disabled by default. For telemetry, add only the <a href="../../docs/onboarding/#authorize-the-operation">role granting <code>get</code> on the named Secret</a> in the workload namespace.</li>
 <li><strong>From 1.1.0</strong>, follow the same steps. If you copied the checkout hook example, include <code>checkout-hook-creds</code> in the rule's <code>resources.Secret</code> list.</li>
-<li><strong>From 1.0.0</strong> apply the 1.1.3 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts <code>management-v2</code> snapshots.</li>
+<li><strong>From 1.0.0</strong> apply the 1.1.4 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts <code>management-v2</code> snapshots.</li>
 <li><code>/healthz</code> checks the process. <code>/readyz</code> also checks standby access to the leader. <code>/leaderz</code> succeeds only on a recovered leader. Check <code>kubectl -n agentcd get deployment,pod,lease</code> and <code>agentctl identity get</code>. Recover lost responses by original ID. Control leases and protection deadlines keep running.</li>
 <li>Use <code>agentcd backup</code>, <code>verify-backup</code> and <code>restore</code> for <a href="../../docs/resilience/#cold-management-backup">cold backups</a> in the same cluster. Protect workload resources, keys, RBAC and external effects separately.</li>
 <li>Request retention checks run on startup and hourly. A cutoff is persisted before deletion. Active and unresolved work retains its requests. Monitor <code>retention status</code>, Kubernetes storage and <a href="../../docs/observability/">OTLP metrics</a>. The <a href="../../docs/maintenance/#retention-policy">retention policy</a> handles history, plan revisions, delivered incidents and eligible bindings. Versioned ConfigMaps are retained by default.</li>
@@ -653,12 +654,12 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

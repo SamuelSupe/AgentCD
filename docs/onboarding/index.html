@@ -214,6 +214,10 @@
 <td><a href="../../docs/onboarding/#rebaseline-an-adopted-application">Rebaseline an adopted application</a>.</td>
 </tr>
 <tr>
+<td>An external rollout added a startup probe or telemetry mount</td>
+<td><a href="../../docs/onboarding/#reconcile-an-adopted-template">Reconcile an adopted template</a> in 1.1.4.</td>
+</tr>
+<tr>
 <td>Existing stable record, live release or recovery lock</td>
 <td>Inspect and resume current work.</td>
 </tr>
@@ -601,17 +605,17 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 <li>Before commit, interrupted reservations are cleaned up and checked again. After commit, recovery completes bindings to the original UIDs. Replacement objects never inherit an old identity. Kubernetes offers no transaction lock across these resources. Verify the stable state after adoption.</li>
 </ul>
 <h2 id="rebaseline-an-adopted-application" data-alternate="重新确认已接管应用的基线">Rebaseline an adopted application<a class="anchor" aria-label="Section link" href="#rebaseline-an-adopted-application">#</a></h2>
-<p>Use <code>app_rebaseline</code> to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use <code>app_adopt</code> for initial adoption. For changes outside the artifact, follow the <a href="../../docs/maintenance/#recover-an-adopted-template">template recovery procedure</a>.</p>
+<p>Use <code>app_rebaseline</code> to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use <code>app_adopt</code> for initial adoption. For a new startup probe or read-only telemetry mount, see <a href="../../docs/onboarding/#reconcile-an-adopted-template">template reconciliation</a>. For other changes, follow the <a href="../../docs/maintenance/#recover-an-adopted-template">template recovery procedure</a>.</p>
 <p><a href="../../docs/operations/#failover-and-maintenance">Update the CRDs</a> before rolling out the controller and matching CLI. Grant the operator <code>rebaseline</code> explicitly in the target's <code>ReleasePolicy</code>, alongside <code>read</code>, <code>deploy</code>, <code>service</code>, <code>endpoints</code> and the applicable image, replica, configuration and route permissions. Neither <code>adopt</code> nor <code>repair</code> grants this permission. Grant <code>propose</code> and independent review rights separately as needed.</p>
 <h3 id="verify-the-live-artifact" data-alternate="核对现场和制品">Verify the live artifact<a class="anchor" aria-label="Section link" href="#verify-the-live-artifact">#</a></h3>
 <ol>
-<li>Stop competing writers. The active stable record must come from adoption or a prior rebaseline. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.</li>
+<li>Stop competing writers. The active stable record must come from adoption, a prior rebaseline or a confirmed template change. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.</li>
 <li>Verify the actual artifact on every backend. For a loader image, compare each running executable's SHA-256 with the trusted build record. Supply up to eight non-secret references to your evidence. AgentCD verifies Kubernetes state and records the references. It does not fetch the evidence or read executables inside containers.</li>
 <li>The controller reverses the proposed changes on a private copy of the template and requires the original fingerprint. By default the main container can change one literal version variable, switch to a digest-pinned image, or do both. An image-only change must identify a unique version. Changes to replicas, probes, unrelated variables, configuration or routes block confirmation.</li>
 </ol>
 <p>The controller can infer a single literal change from the old version name to the new one, such as <code>BINARY_VERSION</code> changing from <code>v1</code> to <code>v2</code>. To name the variable explicitly, set <code>DeliveryApplication.spec.rebaseline.versionEnv</code>. If artifact IDs differ from version names, include both versions in <code>pins</code> with unique, public values. The controller rejects <code>valueFrom</code> and values containing <code>$</code>. Register a new version for a new artifact.</p>
 <h3 id="share-a-pin-with-an-init-container" data-alternate="与初始化容器共享制品版本">Share a pin with an init container<a class="anchor" aria-label="Section link" href="#share-a-pin-with-an-init-container">#</a></h3>
-<p>In 1.1.3, an init container can download a binary and the main container can verify it using the same artifact pin. This example binds <code>fetch</code> and the main container <code>app</code> to the same <code>ARTIFACT</code> variable. Omit <code>initContainer</code> to check the main container alone.</p>
+<p>Starting with 1.1.3, an init container can download a binary and the main container can verify it using the same artifact pin. This example binds <code>fetch</code> and the main container <code>app</code> to the same <code>ARTIFACT</code> variable. Omit <code>initContainer</code> to check the main container alone.</p>
 <div class="code-block">
     <div class="code-label">yaml
       
@@ -847,6 +851,390 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 <li><strong>Shared pin.</strong> For an adopted application with a declared or confirmed shared pin, an ordinary release returns <code>EXTERNAL_PIN_REQUIRED</code> even with a different main image. It would still inherit the loader. Keep the same explicit binding for subsequent rebaselines, update both pins externally and verify every backend again.</li>
 <li><strong>Main container only.</strong> After confirmation, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in <code>pins</code> returns <code>EXTERNAL_PIN_REQUIRED</code>. Use a distinct self-contained image for a normal release or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.</li>
 </ul>
+<h2 id="reconcile-an-adopted-template" data-alternate="确认已接管应用的模板变更">Reconcile an adopted template<a class="anchor" aria-label="Section link" href="#reconcile-an-adopted-template">#</a></h2>
+<p>After an external rollout, use <code>app_reconcile_template</code> in 1.1.4 to accept a new HTTP startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline</a>. For other changes, follow <a href="../../docs/maintenance/#recover-an-adopted-template">template recovery</a>.</p>
+<h3 id="declare-the-additions" data-alternate="声明新增项">Declare the additions<a class="anchor" aria-label="Section link" href="#declare-the-additions">#</a></h3>
+<p>Upgrade the CRDs, both controller replicas and CLI together. Start with an idle, adopted application in its original slot. Stop competing writers and wait for all backends to become ready. Merge these fields into the existing <code>DeliveryApplication</code> for <a href="../../files/examples/onboarding/shipping.yaml">shop/shipping</a>. Omit either addition if absent. The declaration describes what is already running.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">approval:</span> {<span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>}
+  <span class="hljs-attr">templateReconciliation:</span>
+    <span class="hljs-attr">startupProbe:</span> {<span class="hljs-attr">path:</span> <span class="hljs-string">/health</span>, <span class="hljs-attr">port:</span> <span class="hljs-number">8080</span>}
+    <span class="hljs-attr">telemetry:</span>
+      <span class="hljs-attr">volumeName:</span> <span class="hljs-string">telemetry</span>
+      <span class="hljs-attr">secretName:</span> <span class="hljs-string">shipping-telemetry</span>
+      <span class="hljs-attr">mountPath:</span> <span class="hljs-string">/etc/telemetry</span>
+</code></pre>
+  </div><ul>
+<li>The main container’s <strong>startup probe</strong> must use HTTP GET on a public, canonical path and a declared numeric container port. The optional <code>initialDelaySeconds</code>, <code>timeoutSeconds</code>, <code>periodSeconds</code> and <code>failureThreshold</code> default to 0, 1, 10 and 3. Custom headers, hosts, query strings and other probe types are unsupported.</li>
+<li>For <strong>telemetry</strong>, use one non-optional Secret volume with default mode <code>0644</code>, no <code>items</code>, and one main-container mount with <code>readOnly: true</code> at the exact non-root path. The Secret must be in the workload namespace and have <code>immutable: true</code>. Avoid overlapping paths, <code>subPath</code>, projections, extra consumers and environment references to that Secret.</li>
+<li><strong>At least one field must be new.</strong> Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.</li>
+<li>Use the <strong>current catalog version</strong> for a template-only change. To also confirm a new literal artifact pin, follow the <a href="../../docs/onboarding/#verify-the-live-artifact">artifact checks</a> and grant <code>rebaseline</code> too. For a <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin</a>, preserve the loader binding and verify both values on every backend.</li>
+</ul>
+<h3 id="authorize-the-operation" data-alternate="授予操作权限">Authorize the operation<a class="anchor" aria-label="Section link" href="#authorize-the-operation">#</a></h3>
+<p>Add this rule to <code>ReleasePolicy.spec.rules</code> alongside the operator's existing <code>read</code>, <code>deploy</code>, <code>service</code>, <code>endpoints</code> and applicable image, replica, configuration and route permissions. Name the current Deployment and the telemetry Secret explicitly in the same rule as <code>reconcileTemplate</code>. Wildcards do not opt in. Give each <a href="../../docs/autonomy/#from-preview-to-execution">independent reviewer</a> a separate identity with <code>read</code> and <code>approve</code> for this application. Use <code>independent</code> for one vote or <code>dual</code> for two.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-bullet">-</span> <span class="hljs-attr">subjects:</span> [<span class="hljs-string">&quot;system:serviceaccount:shop:shipping-agent&quot;</span>]
+  <span class="hljs-attr">namespaces:</span> [<span class="hljs-string">shop</span>]
+  <span class="hljs-attr">apps:</span> [<span class="hljs-string">shipping</span>]
+  <span class="hljs-attr">actions:</span> [<span class="hljs-string">propose</span>, <span class="hljs-string">reconcileTemplate</span>]
+  <span class="hljs-attr">resources:</span>
+    <span class="hljs-attr">Deployment:</span> [<span class="hljs-string">shipping</span>]
+    <span class="hljs-attr">Secret:</span> [<span class="hljs-string">shipping-telemetry</span>]
+</code></pre>
+  </div><p>If the baseline has no telemetry binding and you add only a probe, omit the Secret grant and the following Kubernetes objects. By default the controller has no access to workload Secrets. For telemetry, grant only <code>get</code> on the named Secret in the workload namespace. Kubernetes returns the full Secret to the controller. AgentCD checks its identity and immutability without recording its data. Initial verification rejects a Secret whose <code>creationTimestamp</code> is later than that of any backend Pod. Same-second timestamps cannot establish ordering. Keep this grant for subsequent verification.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">rbac.authorization.k8s.io/v1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">Role</span>
+<span class="hljs-attr">metadata:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">shop</span>, <span class="hljs-attr">name:</span> <span class="hljs-string">shipping-telemetry-reader</span>}
+<span class="hljs-attr">rules:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">apiGroups:</span> [<span class="hljs-string">&quot;&quot;</span>]
+    <span class="hljs-attr">resources:</span> [<span class="hljs-string">secrets</span>]
+    <span class="hljs-attr">resourceNames:</span> [<span class="hljs-string">shipping-telemetry</span>]
+    <span class="hljs-attr">verbs:</span> [<span class="hljs-string">get</span>]
+<span class="hljs-meta">---</span>
+<span class="hljs-attr">apiVersion:</span> <span class="hljs-string">rbac.authorization.k8s.io/v1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">RoleBinding</span>
+<span class="hljs-attr">metadata:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">shop</span>, <span class="hljs-attr">name:</span> <span class="hljs-string">shipping-telemetry-reader</span>}
+<span class="hljs-attr">subjects:</span>
+  <span class="hljs-bullet">-</span> {<span class="hljs-attr">kind:</span> <span class="hljs-string">ServiceAccount</span>, <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>, <span class="hljs-attr">name:</span> <span class="hljs-string">agentcd</span>}
+<span class="hljs-attr">roleRef:</span>
+  <span class="hljs-attr">apiGroup:</span> <span class="hljs-string">rbac.authorization.k8s.io</span>
+  <span class="hljs-attr">kind:</span> <span class="hljs-string">Role</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">shipping-telemetry-reader</span>
+</code></pre>
+  </div><h3 id="preview-review-and-confirm" data-alternate="预览审批与确认模板">Preview, review and confirm<a class="anchor" aria-label="Section link" href="#preview-review-and-confirm">#</a></h3>
+<p>Collect before-and-after evidence. Independently verify the running executable, startup health and mounted contents on <strong>every</strong> backend. AgentCD checks the Kubernetes declaration and Secret identity, so a matching UID alone cannot prove what the process read. Keep the report outside AgentCD. Set <code>EVIDENCE</code> to its content reference, <code>sha256:</code> followed by 64 lowercase hexadecimal characters. Use 1–8 distinct references in review order. AgentCD records the references without fetching the reports.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>work=$(<span class="hljs-built_in">mktemp</span> <span class="hljs-attr">-d</span>)
+agentctl app inspect shop/shipping <span class="hljs-attr">--view</span> live
+agentctl app reconcile-template shop/shipping <span class="hljs-attr">--mode</span> preview <span class="hljs-attr">--release-version</span> v1 \
+  <span class="hljs-attr">--evidence-refs</span> <span class="hljs-string">&quot;<span class="hljs-variable">$EVIDENCE</span>&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span>
+jq <span class="hljs-string">&#x27;{previous,proposed,templateChange,differences,backends,liveDigest,evidenceRefs,rollbackAvailable}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span>
+</code></pre>
+  </div><p>Check both template digests, the exact field paths, the Secret UID under <code>proposed.template.secretUid</code>, Service and Pod identities, and readiness. For the example, expect three differences (probe, volume and mount). A simultaneous shared pin update adds two more. Stop if these disagree with the report.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;select(.allowed) | {target,mode:&quot;reconcileTemplate&quot;,releaseVersion:.proposed.version,
+  previewDigest,evidenceRefs,reason:&quot;Verified startup and read-only telemetry on every backend&quot;}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/preview.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/proposal.json&quot;</span>
+agentctl approval request <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/proposal.json&quot;</span>
+agentctl approval get shop/shipping
+</code></pre>
+  </div><p>Each reviewer compares <code>proposal.templateReconciliation</code> with the report and <a href="../../docs/autonomy/#from-preview-to-execution">votes independently</a>. Within the approval window, the original proposer submits the same version, reason, ordered references and preview digest with the approved digest.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl approval get shop/shipping &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/review.json&quot;</span>
+jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> reviewed <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/review.json&quot;</span> <span class="hljs-string">&#x27;
+  $reviewed[0] as $r | select($r.status == &quot;Approved&quot; and $r.windowOpen and
+    $r.proposal.templateReconciliation.previewDigest == .previewDigest) |
+  .mode = &quot;apply&quot; | .approvalDigest = $r.proposal.approvalDigest&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/proposal.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/apply.json&quot;</span> &amp;&amp;
+  agentctl app reconcile-template <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/apply.json&quot;</span>
+agentctl app inspect shop/shipping <span class="hljs-attr">--view</span> live
+agentctl release <span class="hljs-built_in">history</span> shop/shipping
+</code></pre>
+  </div><p>Expect <code>TemplateReconciled</code>, <code>stableVerified=true</code> and a healthy inspection. Inspect <code>run.release.templateReconciliation</code> for the retained preview. Even at the same version, the generation advances and history links to the prior run. That entry remains audit evidence with no direct rollback. For a lost response, reuse the original request ID and payload. If the preview goes stale, recheck live state, withdraw any pending or approved proposal, then preview and review again.</p>
+<p>Patrol and cutover checks keep verifying the confirmed fields even if the declaration is removed. Replacing a Secret under the same name changes its UID and causes drift. A later eligible self-contained release inherits the confirmed fields. Include the telemetry Secret in the <code>deploy</code> rules for the candidate and the rollback destination. An existing slot must already have those fields. A later promotion can roll back to this verified baseline. <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">Shared pin restrictions</a> still apply.</p>
 <p>See the <a href="../../docs/api/">API reference</a> and <a href="../../docs/observability/">platform observability</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/operations/">
@@ -885,16 +1273,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>Applications and releases</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#multi-port-and-loadbalancer-blue-green-adoption">Multi-port and LoadBalancer blue-green adoption</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a><a class="h2" href="#rebaseline-an-adopted-application">Rebaseline an adopted application</a><a class="h3" href="#verify-the-live-artifact">Verify the live artifact</a><a class="h3" href="#share-a-pin-with-an-init-container">Share a pin with an init container</a><a class="h3" href="#preview-review-and-apply">Preview, review and apply</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#multi-port-and-loadbalancer-blue-green-adoption">Multi-port and LoadBalancer blue-green adoption</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a><a class="h2" href="#rebaseline-an-adopted-application">Rebaseline an adopted application</a><a class="h3" href="#verify-the-live-artifact">Verify the live artifact</a><a class="h3" href="#share-a-pin-with-an-init-container">Share a pin with an init container</a><a class="h3" href="#preview-review-and-apply">Preview, review and apply</a><a class="h2" href="#reconcile-an-adopted-template">Reconcile an adopted template</a><a class="h3" href="#declare-the-additions">Declare the additions</a><a class="h3" href="#authorize-the-operation">Authorize the operation</a><a class="h3" href="#preview-review-and-confirm">Preview, review and confirm</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

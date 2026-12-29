@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentCD 1.1.3 verification · AgentCD Docs</title>
-  <meta name="description" content="For issue #5, we tested the shared pin on single-node Kind 0.30.0 clusters running Kubernetes 1.34.0 in OrbStack on Linu">
+  <title>AgentCD verification · AgentCD Docs</title>
+  <meta name="description" content="Use the template reconciliation guide with the 1.1.4 controller, CLI and CRDs. The issue #6 suite uses a disposable Kind">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -182,7 +182,76 @@
   <path d="m9 18 6-6-6-6" />
 </svg>
  Release</div>
-        <article><h1>AgentCD 1.1.3 verification</h1>
+        <article><h1>AgentCD verification</h1>
+<h2 id="114-template-reconciliation" data-alternate="114-模板确认验收">1.1.4 template reconciliation<a class="anchor" aria-label="Section link" href="#114-template-reconciliation">#</a></h2>
+<p>Use the <a href="../../docs/onboarding/#reconcile-an-adopted-template">template reconciliation guide</a> with the 1.1.4 controller, CLI and CRDs. The <a href="https://github.com/SamuelSupe/AgentCD/issues/6">issue #6</a> suite uses a disposable Kind cluster, two controller replicas and two ready Pods per application. For the upgrade run, unpack the 1.1.3 release into a separate directory containing <code>bin/agentctl</code> and <code>deploy/install.sh</code>. Load the old image locally. Build the new image under a different tag.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>make verify
+make e2e-reconcile-template IMAGE=agentcd:template-check
+AGENTCD_OLD_ROOT=/absolute/path/to/unpacked-agentcd-1.1.3 \
+AGENTCD_OLD_IMAGE=agentcd:1.1.3 \
+  make e2e-reconcile-template IMAGE=agentcd:template-check
+make e2e-rebaseline IMAGE=agentcd:template-check
+</code></pre>
+  </div><p>The harness prints the location of <code>results.jsonl</code>. Check these outcomes on both a fresh installation and an in-place upgrade.</p>
+<ul>
+<li>Ordinary rebaseline accepts a single pin or synchronized pins. It rejects all four variants with template additions. The upgrade test runs this matrix on 1.1.3, then checks that the controller upgrade retained the drift report, workload identities and original release.</li>
+<li>An extra Deployment change, a missing grant, a Pod revision change after review or substituted evidence leaves the old baseline in place. The fresh installation also tests each addition separately and checks that the controller needs a named Secret grant for the mount.</li>
+<li>Confirm both safeguards at the same version and alongside a shared pin update. Compare the exact field list, template hashes, approval, release parent, Deployment and Service specs and UIDs, both Pod UIDs and in-cluster HTTP responses. Replaying after a leader change returns the same run.</li>
+<li>Check restore permissions before publishing v3. Verify that v3 inherits the safeguards and rollback restores the original v1 Pods. Removing the declaration must not hide a subsequent change in Secret UID.</li>
+</ul>
+<p>On single-node Kind 0.30.0 clusters with Kubernetes 1.34.0 in OrbStack (Linux ARM64), both confirmations preserved the Deployment, Service and Pod identities in each run. All 18 fresh-install and 21 upgrade HTTP samples returned the expected version. The controller rejected a missing restore grant during release planning.</p>
+<p>The tests use an empty synthetic Secret. They check the running binary in each Pod and sample Service traffic. They cannot establish the contents of a production mount, uninterrupted traffic between samples, cloud load balancer behavior or cross-node failover.</p>
 <h2 id="113-shared-artifact-pins" data-alternate="113-共享制品版本验收">1.1.3 shared artifact pins<a class="anchor" aria-label="Section link" href="#113-shared-artifact-pins">#</a></h2>
 <p>For <a href="https://github.com/SamuelSupe/AgentCD/issues/5">issue #5</a>, we tested the <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin</a> on single-node Kind 0.30.0 clusters running Kubernetes 1.34.0 in OrbStack on Linux ARM64.</p>
 <ul>
@@ -517,16 +586,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.3</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.3">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
