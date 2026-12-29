@@ -128,6 +128,7 @@ func TestProperty_OpenAPIAndOperationSchemaConsistency(t *testing.T) {
 	validSamples := map[string]Args{
 		"app_inspect":          {Namespace: "shop", App: "orders", View: "summary"},
 		"app_adopt":            {Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v1", PreviewDigest: hex64, Reason: "adopt live"}},
+		"app_rebaseline":       {Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v2", PreviewDigest: hex64, Reason: "verified live update", EvidenceRefs: []string{"incident/42"}}},
 		"app_repair":           {Input: v.Input{Target: tgt, Mode: "apply", PreviewDigest: hex64, Reason: "repair drift"}},
 		"release_rollback":     {Input: v.Input{Target: tgt, Reason: "rollback"}, SourceRunID: "run-1"},
 		"run_watch":            {Input: v.Input{RunID: "run-1"}, Until: "action", WaitSeconds: 5},

@@ -1,14 +1,92 @@
 package contract
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	v "agentcd/api/v1alpha1"
 )
+
+func TestRebaselinePreviewAndApproval(t *testing.T) {
+	op, _ := Lookup("app_rebaseline")
+	if !slices.Contains(EligibleTools(map[string]bool{"rebaseline": true}), op.Name) || slices.Contains(EligibleTools(map[string]bool{"adopt": true, "repair": true}), op.Name) {
+		t.Fatal("tool discovery must use the dedicated rebaseline grant")
+	}
+	preview := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "orders"}, Mode: "preview", ReleaseVersion: "v2", EvidenceRefs: []string{"incident/42"}}}
+	if !op.Preview(preview) || op.Validate(preview) != nil || ValidateCommand(op.Command(preview)) == nil {
+		t.Fatal("a valid preview must be read-only")
+	}
+	input := invPropResolveSchema(t, op.Schema())
+	if err := input.Validate(invPropToMap(t, preview)); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Args){
+		func(a *Args) { a.RequestID = "20261229T090000Z-apply" },
+		func(a *Args) { a.ApprovalDigest = strings.Repeat("a", 64) },
+		func(a *Args) { a.Mode = "apply" },
+		func(a *Args) { a.EvidenceRefs = []string{""} },
+		func(a *Args) { a.ReleaseVersion = "bad/version" },
+	} {
+		args := preview
+		mutate(&args)
+		if op.Validate(args) == nil || input.Validate(invPropToMap(t, args)) == nil {
+			t.Fatalf("invalid rebaseline arguments accepted: %+v", args)
+		}
+	}
+	propose, _ := Lookup("approval_request")
+	review := preview
+	review.Mode, review.Reason, review.PreviewDigest = "rebaseline", "confirmed live artifact", strings.Repeat("c", 64)
+	if err := invPropResolveSchema(t, propose.Schema()).Validate(invPropToMap(t, review)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCommand(propose.Command(review)); err != nil {
+		t.Fatal(err)
+	}
+	review.ReleaseVersion = ""
+	if err := ValidateCommand(propose.Command(review)); err == nil {
+		t.Fatal("accepted an unversioned rebaseline proposal")
+	}
+}
+
+func TestRebaselineResponses(t *testing.T) {
+	op, _ := Lookup("app_rebaseline")
+	target := v.Target{Namespace: "shop", App: "orders"}
+	plan := v.RebaselinePlan{
+		Target: target, Previous: v.VersionRef{Version: "v1"}, Generation: 1,
+		EvidenceRefs: []string{"incident/42"}, PreviewDigest: strings.Repeat("c", 64), Allowed: true,
+		RebaselineObservation: v.RebaselineObservation{
+			Proposed: v.VersionRef{Version: "v2"}, LiveDigest: strings.Repeat("a", 64),
+			Differences: []v.Difference{{Field: "version", Expected: "v1", Actual: "v2"}},
+			Backends:    []v.BackendReadiness{{Service: "orders", Ready: 1, Required: 1, PodUIDs: []string{"pod-1"}}},
+		},
+	}
+	args := Args{Input: v.Input{Target: &target, Mode: "preview", ReleaseVersion: "v2", EvidenceRefs: plan.EvidenceRefs}}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.ValidateReply(data, args, ""); err != nil {
+		t.Fatal(err)
+	}
+	reply := invPropToMap(t, plan)
+	delete(reply, "backends")
+	if err := invPropResolveSchema(t, op.OutputSchema()).Validate(reply); err == nil {
+		t.Fatal("preview without backend evidence accepted")
+	}
+	history, _ := Lookup("release_history")
+	page := map[string]any{"target": target, "state": v.ApplicationState{}, "items": []any{
+		map[string]any{"runId": "run-2", "runState": "Completed", "createdAt": "2026-12-29T09:00:00Z", "result": "Rebaselined", "candidate": plan.Proposed, "from": plan.Previous, "rollbackAvailable": false,
+			"outcome": v.DeliveryOutcome{DeliveryOutcome: "Rebaselined", BusinessVerdict: "NotEvaluated", Recovery: "NotRequired", ResourceVerification: "Passed", DriftStatus: "Healthy", StableVersion: "v2", RequestedVersion: "v2"}},
+	}}
+	if err := invPropResolveSchema(t, history.OutputSchema()).Validate(invPropToMap(t, page)); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestCE4PercentagesMaxItems(t *testing.T) {
 	app := infer(reflect.TypeFor[v.Application]())
@@ -72,6 +150,8 @@ func TestValidateCommandParity(t *testing.T) {
 		cmd  v.Command
 	}{
 		{"unknown-kind", v.Command{Kind: "bogus"}},
+		{"rebaseline-without-evidence", v.Command{Kind: "rebaseline", Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v2", PreviewDigest: hex64, Reason: "updated"}}},
+		{"rebaseline-blank-reference", v.Command{Kind: "rebaseline", Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v2", PreviewDigest: hex64, Reason: "updated", EvidenceRefs: []string{" "}}}},
 		{"unexpected-field", v.Command{Kind: "repair", Input: v.Input{Target: tgt, PreviewDigest: hex64, Reason: "x", Image: img}}},
 		{"bad-ext-task-kind", v.Command{Kind: "repair", Input: v.Input{Target: tgt, PreviewDigest: hex64, Reason: "x", ExternalTaskID: "t1"}}},
 		{"propose-repair-version", v.Command{Kind: "propose", Input: v.Input{Target: tgt, Mode: "repair", ReleaseVersion: "v1", PreviewDigest: hex64, Reason: "x", EvidenceRefs: []string{"a"}}}},

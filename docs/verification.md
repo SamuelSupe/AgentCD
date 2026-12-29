@@ -1,8 +1,44 @@
-# AgentCD 1.1.1 verification
+# AgentCD 1.1.2 verification
+
+This release supports [rebaselining an adopted application](onboarding.md#rebaseline-an-adopted-application). To verify [issue #4](https://github.com/SamuelSupe/AgentCD/issues/4), we exercised an external emergency update on actual Kubernetes resources in an OrbStack Linux ARM64 VM. The application downloaded test binaries and served HTTP requests.
+
+## 1.1.2 rebaselining and rollback
+
+Two controller replicas and two application Pods ran on a single Kind 0.30.0 node with Kubernetes 1.34.0. The same digest-pinned image downloaded different executables. The test compared the SHA-256 of each Pod's `/proc/1/exe` with the local build. The results below come from a single run of `test/e2e/rebaseline.py`. The harness prints the evidence directory containing `results.jsonl`.
+
+| Scenario | Observed result |
+| --- | --- |
+| Reproduce and confirm | An external v1 to v2 variable change replaced the Pods and triggered drift. Notify-only repair and repeat adoption were blocked. Independent approval and confirmation established a healthy v2 baseline. Deployment and Service UIDs and specs and both Pod UIDs stayed unchanged during confirmation. All 12 HTTP samples returned v2. |
+| Reject and replay | Missing authorization, changed ownership, a mismatched artifact, a foreign EndpointSlice, a stale preview and substituted evidence left the old baseline intact. After a leader change, the original request ID returned the same run. A conflicting payload was rejected. |
+| Promote and roll back | Direct rollback to v1 was unavailable. Normal releases using the loader or an explicitly mapped pin were rejected. After promoting a self-contained v3 image, drift in the original slot stopped rollback before any traffic switch. v3 kept serving. Recovery blocked rebaselining. After correcting and verifying the slot, the same rollback completed to v2. |
+| Confirm again | A declared mapping identified binary v4 as `hotfix-4` and retained the rollback as the preceding history entry. Reassigning the previously confirmed v2 was rejected. |
+
+This test used in-cluster HTTP. It did not cover cloud load balancers or cross-node failure. The HTTP samples apply only to the sampled requests.
+
+## 1.1.2 checks and reproduction
+
+In a separate rolling upgrade, the 1.1.1 controller and CLI adopted v1. After the external change to v2, we upgraded the CRDs and both controller replicas to 1.1.2. The Deployment UID, prior release and drift report survived the leadership change. The new CLI received `FORBIDDEN` until the operator received the explicit grant. Confirmation then retained the original release link and reported `Healthy`. The application Pods and Service stayed unchanged throughout the upgrade and confirmation.
+
+The CLI and OpenAPI checks covered 15 default tools, 41 total tools, 82 input and output schemas, and 40 HTTP operations. The upgrade exercise was separate from the fresh-cluster test below. To repeat it, [upgrade an adopted application](operations.md) after verifying external drift and follow the [rebaseline procedure](onboarding.md#rebaseline-an-adopted-application).
+
+Run these commands from the `v1.1.2` source root. The environment used Go 1.27.5, Node.js 20, Python 3, Docker, Kind and kubectl. Prepare the [quickstart tools](quickstart.md) and Python `jsonschema`. Supply absolute paths to the registry and collector executables. Each cluster suite creates and cleans up its own Kind cluster.
+
+```bash
+make verify
+go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(cd dist && sha256sum -c agentcd-1.1.2-SHA256SUMS)
+```
+
+## Historical verification for 1.1.1
+
+The results below apply only to 1.1.1.
 
 The stability checks passed for the fixes included in 1.1.1. Testing started from `v1.1.0` (`cc992d5`), where the MCP inbox could return `503 INVALID_RESPONSE` and a suspended leader could leave the replica pair unable to regain readiness. We reran affected suites in batches as fixes landed. The results below span several builds. No single release binary ran every scenario.
 
-## Coverage
+### Coverage
 
 The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5, Kind 0.30.0, Kubernetes and kubectl 1.34.0, Node.js 20 and Python 3.13.7.
 
@@ -13,7 +49,7 @@ The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5
 | Notification tests | Covered exact, label and wildcard matching, signed Feishu payloads against a test receiver, error responses with HTTP 200, selective replay after manual isolation, and `management-v3` recovery with support for `management-v2` backups. |
 | Site and packaging | The bilingual site passed link, search and contract checks and 14 tests. Eight SHA-256 checks passed for the Linux ARM64 and AMD64 bundles, source, skills, website, OpenAPI and two tool schemas. |
 
-## Stability results in Kind
+### Stability results in Kind
 
 | Scenario | Observed behavior |
 | --- | --- |
@@ -31,7 +67,7 @@ The checks ran on December 29, 2026 in an OrbStack Linux ARM64 VM with Go 1.27.5
 
 A separate Go integration test used a simulated clock to process 3,650 versions over 365 days with 15 controller restarts.
 
-## Reproduce the checks
+### Reproduce the checks
 
 Prepare the Linux [quickstart tools](quickstart.md) and Python `jsonschema` with Draft 2020-12 support. Run from the `v1.1.1` source root. Supply absolute paths to compatible executables, including `etcdutl` matching the Kind node. Each cluster suite creates and deletes its own disposable clusters. Use an isolated Docker environment for node freezing and recovery tests.
 
@@ -66,6 +102,6 @@ python3 test/e2e/session_size.py shipping
 python3 test/e2e/read_benchmark.py --clients 8 --rounds 30
 ```
 
-## Interpreting the results
+### Interpreting the results
 
 The HTTP entry point, independent Prometheus and local HTTPS receivers ran against simulated business data. Automated external clients made decisions. These tests did not exercise autonomous language models, live Feishu delivery, cloud load balancer data planes or sustained production load. HTTP samples cannot establish uninterrupted traffic during cutover. Before rollout, validate capacity, recovery time, Gateway, registry, identities and external monitoring in your target environment.

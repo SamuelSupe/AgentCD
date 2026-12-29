@@ -1,8 +1,44 @@
-# AgentCD 1.1.1 验收记录
+# AgentCD 1.1.2 验收记录
+
+本版支持[重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)。针对 [Issue #4](https://github.com/SamuelSupe/AgentCD/issues/4)，在 OrbStack 的 Linux ARM64 虚拟机内，使用真实 Kubernetes 资源、实际下载的测试程序和 HTTP 流量验证了外部紧急更新后的处理流程。
+
+## 1.1.2 基线确认与回退
+
+在 Kind 0.30.0、Kubernetes 1.34.0 的单节点集群中运行了两个控制器副本和两个应用 Pod。测试程序用同一摘要的镜像下载不同版本的可执行文件，独立核对每个 Pod 的 `/proc/1/exe` 与本地构建产物的 SHA-256。以下结果来自同一次运行，详细断言见 `test/e2e/rebaseline.py`，运行时输出证据目录和 `results.jsonl`。
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 复现与确认 | 外部将变量从 v1 改为 v2，替换 Pod 后出现漂移。只读巡检拒绝修复，重复接管失败。经独立审批确认后，稳定版本变为 v2，巡检为 `Healthy`。确认期间 Deployment 和 Service 的 UID 与规格、Pod UID 均未改变，12 次 HTTP 抽样均返回 v2。 |
+| 拒绝与重放 | 缺少权限、归属冲突、制品不符、外来 EndpointSlice、过期预览和替换证据均被拒绝，原基线不变。更换主控制器后，用原请求 ID 重放得到同一任务，变更请求内容被拒绝。 |
+| 发布与回退 | 无法直接回退至 v1。普通发布拒绝复用加载镜像或显式依赖版本变量的制品。独立镜像 v3 晋升后，故意让原槽漂移，回退在切流前失败，v3 继续服务。恢复锁阻止重新确认。核实并恢复原槽后，同一次回退成功返回 v2。 |
+| 再次确认 | 按显式映射将运行中的 v4 确认为 `hotfix-4`，历史链仍指向前一次回退记录。重定义已确认过的 v2 被拒绝。 |
+
+专项测试使用集群内 HTTP 服务，未覆盖云负载均衡或跨节点故障。HTTP 抽样仅代表采样时刻。
+
+## 1.1.2 验证与复现
+
+单独进行的滚动升级演练先用 1.1.1 控制器和 CLI 接管 v1。外部升级至 v2 后，再将 CRD 和两个控制器副本升级到 1.1.2。主副本发生切换，控制器 Deployment 的 UID、原发布记录和漂移报告均保留。授予专用权限前，新 CLI 收到 `FORBIDDEN`。授权后确认成功，原发布链保留，巡检结果为 `Healthy`。升级和确认期间，应用 Pod 和 Service 均未改变。
+
+CLI 和 OpenAPI 校验覆盖 15 个默认工具、全部 41 个工具、82 份输入输出 Schema 和 40 个 HTTP 操作。下方专项测试从新集群开始。若要复现上述跨版本演练，在已接管应用出现可核实的外部漂移后，按[升级说明](operations.md)更新控制器，再按[重新确认基线的步骤](onboarding.md#重新确认已接管应用的基线)核验并提交。
+
+在 `v1.1.2` 源码根目录运行以下检查。环境使用 Go 1.27.5、Node.js 20、Python 3、Docker、Kind 和 kubectl。按[快速开始](quickstart.md)准备工具和 Python `jsonschema`，将平台测试所需的仓库和采集器路径改为本机文件的绝对路径。两套集群测试各自创建并清理独立的 Kind 集群。
+
+```bash
+make verify
+go test -count=1 -tags=integration -run '^TestLifecycleYear$' ./internal/controller
+make e2e-rebaseline
+AGENTCD_REGISTRY_BIN=/path/to/registry AGENTCD_OTELCOL_BIN=/path/to/otelcol make e2e-platform
+make package-all
+(cd dist && sha256sum -c agentcd-1.1.2-SHA256SUMS)
+```
+
+## 1.1.1 历史验收记录
+
+以下记录仅适用于 1.1.1。
 
 1.1.1 所含修复已通过稳定性回归。测试从 `v1.1.0`（`cc992d5`）开始，在原标签上复现了 MCP 收件箱返回 `503 INVALID_RESPONSE`、主进程暂停后两个副本未能及时恢复就绪等问题。随着修复完成，按影响范围分批复测。下表汇总了多个构建的结果，未用同一个发布二进制文件重跑全部场景。
 
-## 验收范围
+### 验收范围
 
 2026 年 12 月 29 日在 OrbStack 的 Linux ARM64 虚拟机内验证。工具版本为 Go 1.27.5、Kind 0.30.0、Kubernetes 与 kubectl 1.34.0、Node.js 20、Python 3.13.7。
 
@@ -13,7 +49,7 @@
 | 通知测试 | 覆盖精确、标签与通配符匹配，使用测试接收端核验飞书加签请求和 HTTP 200 下的业务错误。另验人工隔离后的单条重放，以及 `management-v3` 恢复对 `management-v2` 备份的兼容。 |
 | 站点和打包 | 双语站点通过链接、搜索、契约检查和 14 项测试。Linux ARM64 与 AMD64 离线包、源码、技能、站点、OpenAPI 及两份工具契约共 8 项 SHA-256 校验通过。 |
 
-## Kind 稳定性回归
+### Kind 稳定性回归
 
 | 场景 | 实测结果 |
 | --- | --- |
@@ -31,7 +67,7 @@
 
 另用模拟时钟执行 Go 集成测试，在 365 个模拟日内处理 3,650 个版本，重启控制器 15 次。
 
-## 复现步骤
+### 复现步骤
 
 先按[快速开始](quickstart.md)准备 Linux 工具，安装支持 Draft 2020-12 的 Python `jsonschema`。在 `v1.1.1` 源码根目录执行，将外部二进制路径换成实际绝对路径，`etcdutl` 应与 Kind 节点匹配。集群套件会创建并删除各自的一次性测试集群。涉及节点冻结和数据恢复的测试应在独立 Docker 环境中运行。
 
@@ -66,6 +102,6 @@ python3 test/e2e/session_size.py shipping
 python3 test/e2e/read_benchmark.py --clients 8 --rounds 30
 ```
 
-## 如何解读结果
+### 如何解读结果
 
 HTTP 入口、独立 Prometheus 和本地 HTTPS 接收端实际运行，业务数据来自模拟服务，决策由自动化外部客户端提交。本轮未接入自主大模型、真实飞书或云厂商负载均衡数据面，也未进行生产环境长时间负载测试。HTTP 抽样无法证明切流瞬间零中断。上线前请在目标环境验证容量、恢复时间、Gateway、仓库、身份和外部观测。

@@ -12,6 +12,7 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 | Registry receives version tags | Configure `artifactSource` and a matching controller source for polling and digest pinning. |
 | CI knows the exact build digest | Configure `artifactSource` and grant the CI identity `artifact register`. Polling is optional. |
 | Running Deployment and Service without a stable record | Inspect the live image. Use `app adopt --mode preview` then `app adopt --mode apply`. |
+| An external emergency update finished on an adopted app and you verified the new artifact | [Rebaseline an adopted application](#rebaseline-an-adopted-application). |
 | Existing stable record, live release or recovery lock | Inspect and resume current work. |
 
 ## Administrator setup
@@ -134,5 +135,63 @@ Blue-green applications can declare `spec.ports` (1–8 named TCP ports with `na
 - Versioned ConfigMaps must exist, be immutable and match the declaration. A canary requires a dedicated accepted HTTPRoute pointing only at the primary Service. Shared rules, extra paths and filters need prior adjustment.
 - For `PREVIEW_STALE` refresh state and digest. For `ADOPTION_CONFLICT`, `OWNERSHIP_CONFLICT`, `FOREIGN_BACKEND` or `RESOURCE_DRIFT` investigate ownership, controllers and topology. Preserve existing objects.
 - Before commit, interrupted reservations are cleaned up and checked again. After commit, recovery completes bindings to the original UIDs. Replacement objects never inherit an old identity. Kubernetes offers no transaction lock across these resources. Verify the stable state after adoption.
+
+## Rebaseline an adopted application
+
+Use `app_rebaseline` to keep a verified external update when all backends are healthy. The controller updates the stable record and collects fresh fingerprints. It leaves Pods, routing and the patrol policy untouched. Use `app_adopt` for initial adoption and [repair](maintenance.md) to return to the recorded state.
+
+For [AgentCD 1.1.2](operations.md#failover-and-maintenance), update the CRDs before rolling out the controller and matching CLI. Grant the operator `rebaseline` explicitly in the target's `ReleasePolicy`, alongside `read`, `deploy`, `service`, `endpoints` and the applicable image, replica, configuration and route permissions. Neither `adopt` nor `repair` grants this permission. Grant `propose` and independent review rights separately as needed.
+
+### Verify the live artifact
+
+1. Stop competing writers. The active stable record must come from adoption or a prior rebaseline. Finish any release, pending effect or recovery first. The proposed version must exist in the catalog. Only the original slot may be present. Resource UIDs, ownership, bindings and selectors must match, and every production Service must reach the same ready Pods.
+2. Verify the actual artifact on every backend. For a loader image, compare each running executable's SHA-256 with the trusted build record. Supply up to eight non-secret references to your evidence. AgentCD verifies Kubernetes state and records the references. It does not fetch the evidence or read executables inside containers.
+3. The controller reverses the proposed changes on a private copy of the template and requires the original fingerprint. The main container can change one literal version variable, switch to a digest-pinned image, or do both. An image-only change must identify a unique version. Changes to replicas, probes, unrelated variables, configuration or routes block confirmation.
+
+By default, the controller looks for one literal change from the old version name to the new one, such as `BINARY_VERSION` changing from `v1` to `v2`. If artifact IDs differ from version names, declare a public mapping on the `DeliveryApplication`. When specifying `pins`, include both versions and use unique values. The controller rejects `valueFrom` and values containing `$`. It remembers accepted version identities and verifies the recorded variable on actual Pods during later patrols. Register a new version for a new artifact.
+
+```yaml
+spec:
+  rebaseline:
+    versionEnv: BINARY_VERSION
+    pins:
+      v1: build-100
+      v2: build-105
+```
+
+### Preview, review and apply
+
+Set `EVIDENCE` to the reference for your verification. Omit the request ID on the read-only preview. Check both versions, the exact changes, resource UIDs, ready counts and rollback implications. Each Service lists up to 32 Pod UIDs. The `liveDigest` covers every backend.
+
+```bash
+work=$(mktemp -d)
+agentctl app inspect shop/shipping --view live
+agentctl app rebaseline shop/shipping --mode preview --release-version v2 \
+  --evidence-refs "$EVIDENCE" > "$work/preview.json"
+jq '{previous,proposed,differences,backends,evidenceRefs,generation,liveDigest,rollbackAvailable,previewDigest}' "$work/preview.json"
+jq -e 'select(.allowed) | {target,mode:"apply",releaseVersion:.proposed.version,
+  previewDigest,evidenceRefs,reason:"Verified the v2 binary on all shipping backends"}' \
+  "$work/preview.json" > "$work/apply.json"
+```
+
+For independent or dual [approval](autonomy.md#from-preview-to-execution), submit this proposal. Reviewers check the evidence and vote in their own sessions. Once the status is `Approved` and the window is open, the original proposer copies `proposal.approvalDigest` into `apply.json` as `approvalDigest`, keeping the reason, version, preview digest and ordered evidence identical. Skip this step if no vote is required.
+
+```bash
+jq '.mode="rebaseline"' "$work/apply.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+Check the receipt and inspect the live state. After a lost response retry with the original request ID and payload. Changes to grants, target generation, Pod identity or resource revisions require a fresh preview and any required approvals. Rejected and stale requests preserve the prior baseline. Kubernetes has no cross-object transaction, so verify again after commit.
+
+```bash
+agentctl app rebaseline -f "$work/apply.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+Expect `deliveryOutcome=Rebaselined`, `driftStatus=Healthy` and `stableVerified=true`. The business verdict remains `NotEvaluated`. Inspect the full preview under `run.release.rebaseline` and the prior version under `from` in release history. The superseded version remains audit evidence. Direct rollback is unavailable. A later normal promotion can roll back to this confirmed version. Drift in the original slot blocks that switch until corrected.
+
+Normal deployment inherits literal environment values. Once a pin has been confirmed, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image for a normal release, or independently update and verify the external artifact before rebaselining again.
 
 See the [API reference](api.md) and [platform observability](observability.md).

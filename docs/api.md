@@ -1,6 +1,8 @@
 # Agent API reference
 
-Run `agentctl schema` for the 15 default MCP tools, `agentctl schema --all` for all 40, or `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 39 HTTP operations. `request_local` reads a private client directory.
+In AgentCD 1.1.2, `agentctl schema` lists the 15 default MCP tools. `agentctl schema --all` includes 26 role extensions for 41 tools in total. Run `agentctl schema run_decide` to inspect one input and output schema. `agentctl openapi` covers 40 HTTP operations. `request_local` reads a private client directory.
+
+New in 1.1.2, `app_rebaseline` is available through the `onboarding` role. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
 ## Operation lookup
 
@@ -24,6 +26,7 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `inbox_ack` | `inbox ack` | `POST /v1/inbox/ack` | `core` | `target`, `cursor` |
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
+| `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -73,6 +76,14 @@ For a managed gate, retain `actions[].arguments` and add `decision="continue"`, 
 - Read `resourceVerification` separately from `businessVerdict` and `verdictSource`. Only an external statement sets the business result. An earlier stage or an independent vote cannot imply final success. Without a final verdict expect `NotEvaluated`. Restoration preserves the rejection.
 - Check `recovery`, `requiresAction`, `circuit` and `rollbackScope`. Review `rollbackLimits` and `externalReviewRequired` before assuming a database or other external effect was undone.
 
+### Rebaseline after an emergency update
+
+Use [the rebaseline procedure](onboarding.md#rebaseline-an-adopted-application) after independently verifying the new version on every backend of an adopted application. Check `app_inspect(view=permissions).canRebaselinePlan` first. The preview checks resource permissions and live state.
+
+1. For `mode=preview`, send only `target`, `mode`, `releaseVersion` and 1–8 `evidenceRefs`. Omit the HTTP `Idempotency-Key`. Compare `previous`, `proposed`, `differences`, `backends` and `liveDigest`. Rebaselining provides no rollback to the previous version (`rollbackAvailable=false`).
+2. For `mode=apply`, keep the same target, version and ordered references. Add the `previewDigest` from an allowed preview and a nonempty `reason`. If [approval](autonomy.md#from-preview-to-execution) is required, first request it with `mode=rebaseline` and include the approved `approvalDigest` when applying. Send one HTTP `Idempotency-Key` per mutation. If the preview becomes stale, inspect again and obtain a fresh preview and any required approvals.
+3. A successful run returns `outcome.deliveryOutcome=Rebaselined` and `outcome.driftStatus=Healthy`. See `run_context(view=full).run.release.rebaseline` for the audit record and `release_history` for the previous version in `from`. Check the live application again.
+
 ### Rollback
 
 Choose one form of `release_rollback`. Recover a lost response with the original business request ID.
@@ -101,7 +112,7 @@ Omit `after` to resume a single target from its durable position. `after=start` 
 
 Use `agentctl mcp --roles approval,collaboration` or `AGENTCD_MCP_ROLES`. `all` selects all eligible roles. Use `identity_get(view=permissions)` and refresh `tools/list` when grants change. The client filters extensions and rechecks eligibility at call time. The server authorizes each target, action and resource independently of tool visibility.
 
-- `onboarding`, `management`, `artifacts` and `governance` cover adoption, lifecycle changes, registration and drift repair respectively.
+- `onboarding` covers adoption and rebaselining with separate `adopt` and `rebaseline` grants. `management`, `artifacts` and `governance` cover lifecycle changes, registration and drift repair respectively.
 - `approval` enables independent change and gate reviews. `collaboration` covers claims, transfers and leases. See [coordination](autonomy.md).
 - `operations` covers subscriptions, `NotificationPolicy` preview/status/per-destination recovery (`notification_preview`, `notification_status`, `notification_control`), legacy Webhook delivery, archives, capacity and rollback readiness. `diagnostics` exposes run deltas, revisions, targets and request records.
 
@@ -230,6 +241,8 @@ Read `agentcd://skills/cli` and `agentcd://skills/mcp` offline through `resource
 | 410 | `RUN_ARCHIVED` | Use `archive_list` for the summary. Original step details have expired. |
 | 404 | `APP_NOT_FOUND`, `VERSION_NOT_FOUND` | Refresh visible applications and the version catalog. |
 | 409 | `APP_STALE`, `PREVIEW_STALE`, `STALE_RELEASE` | Refresh the application, preview and stable source. |
+| 409 | `REBASELINE_CONFLICT`, `AMBIGUOUS_VERSION`, `ARTIFACT_MISMATCH` | Compare the adopted fingerprint and declared version with the live image, version pin and other template fields. Investigate any additional change. |
+| 409 | `BACKENDS_CONVERGING` | Wait for every Service to select the same ready Pods. Verify all backends again before previewing. |
 | 409 | `APP_INACTIVE`, `RECOVERY_REQUIRED`, `CIRCUIT_OPEN` | Resolve lifecycle or recovery work before starting another release. |
 | 409 | `MANAGED_APPLICATION`, `GATE_REQUIRED` | Use the managed release path with the required gates and evidence. |
 | 409 | `DECISION_STALE`, `TARGET_BUSY` | Refresh run, step, control and deadline. Check recovery in progress. |

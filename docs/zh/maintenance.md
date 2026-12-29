@@ -176,6 +176,8 @@ agentctl app repair shop/catalog --mode preview
 - 审批主体需要 `read`、`repair` 与涉及的实际动作和资源权限。自动修复使用内部主体 `system:agentcd:repair`，必须单独为它授予相同范围。可基于[示例策略](../../examples/applications/catalog.yaml)增加规则，只保留实际要恢复的部署、服务、入口、镜像、上限及 `deploy`、`service`、`traffic` 等必要动作。未授权时仅记录阻止原因。应用副本上限、单次副本变化和变更资源数仍生效。
 - 审批摘要绑定调用身份、授权、声明、稳定代次和差异。只用本次 `app_repair(mode=preview)` 返回的摘要，后台的 `lastInspection` 用于诊断。若现场改变，先重新巡检和评估。执行中再次核对领导权和授权。写入响应丢失时先读回状态。修复任务最长 5 分钟，成功不会改变稳定版本或增加代次。失败后不会自动循环重试同一摘要。
 
+巡检不会自动将变化后的接管指纹确认为新基线。出现这类漂移时，手动预览修复在 `notify` 或 `ignore` 模式下返回 `POLICY_READ_ONLY`，在 `approval` 或 `auto` 模式下返回 `MANUAL_INTERVENTION`。若容器启动时下载程序，单凭 `observedVersion` 无法核实运行中的二进制文件。需要保留紧急更新时，逐个独立核实后端，再[重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)，无需调整巡检策略。
+
 `patrol.mode=approval` 允许有权操作的调用者确认修复。后台发现可修复差异时，`CONFIRMATION_REQUIRED` 提醒消费者先调用 `app_repair(mode=preview)` 取得本身份的权限判断和摘要。此模式不要求后台巡检身份具备自动修复权限。另设 [`spec.approval`](autonomy.md#变更审批与业务门禁) 时还需遵守证据、独立审批和窗口要求。证据或独立审批模式下禁止后台无人值守修复。以下命令仅适用于没有额外凭据要求且已授权、已核对预览的修复。提交后用响应中的 `runId` 查询，等任务结束并复查实际状态。
 
 ```bash
@@ -187,4 +189,4 @@ agentctl app inspect shop/catalog --view live
 
 ## 验收
 
-在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.1.1 验收报告](verification.md)。
+在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.1.1 验收报告](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/zh/verification.md)。

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/docker.sh
 export PATH="$PWD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-: "${VERSION:=1.1.1}"
+: "${VERSION:=1.1.2}"
 : "${IMAGE:=agentcd:$VERSION}"
 export VERSION IMAGE
 if [[ ${AGENTCD_PLATFORM:-0} == 1 || ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
@@ -106,7 +106,11 @@ start_cluster(){
 }
 run_case(){ python3 "test/e2e/$1.py" "${@:2}" | tee -a "$work/results.jsonl"; }
 images=("$node_image")
-if [[ ${AGENTCD_NODE_FAILURE:-0} != 1 && ${AGENTCD_AUTONOMY:-0} != 1 ]]; then images+=(busybox:1.36 traefik:v3.5.4); fi
+if [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then
+  images+=(busybox:1.36)
+elif [[ ${AGENTCD_NODE_FAILURE:-0} != 1 && ${AGENTCD_AUTONOMY:-0} != 1 ]]; then
+  images+=(busybox:1.36 traefik:v3.5.4)
+fi
 if [[ ${AGENTCD_EFFECTS:-0} == 1 ]]; then images+=(python:3.13-alpine); fi
 for image in "${images[@]}"; do
   docker_local image inspect "$image" >/dev/null 2>&1 || docker_local pull "$image"
@@ -122,6 +126,23 @@ if [[ ${AGENTCD_NODE_FAILURE:-0} == 1 ]]; then
   exit 0
 fi
 mkdir -p "$work/orders" "$work/tool" "$work/upgrade"
+if [[ ${AGENTCD_REBASELINE:-0} == 1 ]]; then
+  # v1 and v2 are fetched by the same immutable loader. v3 is a regular image release.
+  for v in v1 v2 v3 v4; do
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$v" -o "$work/orders/$v" ./examples/orders
+  done
+  docker_local build -q -t agentcd-rebaseline:v3 -f - "$work/orders" <<'DOCKER'
+FROM busybox:1.36
+COPY --chmod=0555 v3 /orders
+DOCKER
+  load_image "$main" busybox:1.36
+  load_image "$main" agentcd-rebaseline:v3
+  export AGENTCD_RECOVERY_UID
+  AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+  run_case rebaseline "$work/orders" "$(pin_image "$main" busybox:1.36)" "$(pin_image "$main" agentcd-rebaseline:v3)"
+  echo "Rebaseline acceptance completed. Evidence $work/results.jsonl"
+  exit 0
+fi
 versions=(v1 v2)
 if [[ ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
   versions+=(v3)

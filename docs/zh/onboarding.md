@@ -12,6 +12,7 @@
 | 仓库持续推送版本标签 | 配置 `artifactSource` 与控制器的仓库来源，主副本按间隔拉取并固定摘要 |
 | CI 能提供构建产出的精确摘要 | 配置 `artifactSource`，由 CI 身份调用 `artifact register`。可单独使用，无需启用轮询 |
 | 已有线上 Deployment 和 Service，尚无稳定版本记录 | 先发现资源和当前镜像，再执行 `app adopt --mode preview` 和 `app adopt --mode apply` |
+| 已接管应用在外部完成了紧急升级，已独立核实新制品 | [重新确认已接管应用的基线](#重新确认已接管应用的基线) |
 | 已有稳定版本、执行中的发布或恢复锁 | 先查当前应用与运行记录，不重复认领 |
 
 ## 管理员配置
@@ -136,5 +137,63 @@ agentctl release history shop/shipping
 - 版本化 ConfigMap 需已存在、不可变且内容匹配。灰度策略需要已被网关接受、仅指向正式 Service 的独占 HTTPRoute。共享路由、额外路径和过滤器不自动接管。
 - `PREVIEW_STALE` 要重新核对现场和摘要。`ADOPTION_CONFLICT`、`OWNERSHIP_CONFLICT`、`FOREIGN_BACKEND` 或 `RESOURCE_DRIFT` 先排查原所有者、控制器和拓扑，不要删除旧对象来强行首发。
 - 接管提交前中断会清理未确认的占用并重新校验。提交后中断会从管理记录补齐原 UID 的绑定。新建同名对象不会继承原资源身份。接管现场没有跨 Kubernetes 对象的事务锁，接管后仍需校验稳定状态。
+
+## 重新确认已接管应用的基线
+
+当外部紧急升级已完成、所有后端都健康且你决定保留现场版本时，用 `app_rebaseline` 更新 AgentCD 的稳定版本和资源指纹。操作只写管理记录，不重建 Pod、不切流，也不改变 `notify` 巡检策略。首次接管仍用 `app_adopt`。如果打算把现场恢复到原基线，请参阅[漂移与修复](maintenance.md)。
+
+[升级到 AgentCD 1.1.2](operations.md#主备切换和维护) 时，先应用新版 CRD，再升级控制器和 CLI。在对应目标的 `ReleasePolicy` 中单独授予执行者 `rebaseline`。还需要 `read`、`deploy`、`service`、`endpoints` 和相应的镜像、副本、配置与路由权限。仅有 `adopt` 或 `repair` 无法确认新基线。按需另授 `propose` 和独立评审权限。
+
+### 核对现场和制品
+
+1. 暂停其他写入方。当前稳定版本必须来自接管或上一次重新确认，应用须为 `active`，没有正在执行的发布、未决操作或恢复锁。新版本须已登记。只有原槽位可以运行，Deployment、Service 等对象须保留原 UID、绑定和选择器。每个正式 Service 都要指向相同的一组就绪 Pod。
+2. 独立验证每个实际后端的制品。例如，若镜像仅负责下载程序，逐个核对运行中可执行文件的 SHA-256 与可信构建记录。将验收记录或摘要作为 `evidenceRefs` 提交，最多 8 条。AgentCD 核对 Kubernetes 现场并保存引用，不会下载证据或读取容器内的程序。不要填写密钥。
+3. 控制器在内存中还原变更前的 Pod 模板，要求原资源指纹完全匹配。只接受主容器中一个明确的版本环境变量变化、切换到按摘要固定的镜像，或二者同时变化。仅换镜像时须唯一匹配版本。副本、探针、其他环境变量、配置或路由一并变化都会被拒绝。
+
+默认按旧、新版本名定位唯一的字面量，例如 `BINARY_VERSION` 从 `v1` 变为 `v2`。若版本名与制品标识不同，在 `DeliveryApplication` 中声明公开的映射。指定 `pins` 时须包含这两个版本，值必须唯一，不接受 `valueFrom` 或含 `$` 的值。已确认的变量名和值会随稳定记录保留，后续巡检也核对实际 Pod。
+
+```yaml
+spec:
+  rebaseline:
+    versionEnv: BINARY_VERSION
+    pins:
+      v1: build-100
+      v2: build-105
+```
+
+### 预览、审批与确认
+
+将 `EVIDENCE` 设为本次独立验收记录的引用。预览只读，不传请求 ID。逐项核对版本、差异、资源 UID、后端数量及回退限制。每个 Service 最多展示 32 个 Pod UID，`liveDigest` 覆盖所有后端。
+
+```bash
+work=$(mktemp -d)
+agentctl app inspect shop/shipping --view live
+agentctl app rebaseline shop/shipping --mode preview --release-version v2 \
+  --evidence-refs "$EVIDENCE" > "$work/preview.json"
+jq '{previous,proposed,differences,backends,evidenceRefs,generation,liveDigest,rollbackAvailable,previewDigest}' "$work/preview.json"
+jq -e 'select(.allowed) | {target,mode:"apply",releaseVersion:.proposed.version,
+  previewDigest,evidenceRefs,reason:"Verified the v2 binary on all shipping backends"}' \
+  "$work/preview.json" > "$work/apply.json"
+```
+
+若要求独立或双人[审批](autonomy.md#从预览到执行)，先执行下面的提案步骤。评审者在自己的会话核实证据并投票。原发起者确认 `Approved` 且变更窗口开放后，将 `proposal.approvalDigest` 写入 `apply.json` 的 `approvalDigest` 字段，保留原理由、版本、预览摘要和证据顺序。无需投票时跳过这一步。
+
+```bash
+jq '.mode="rebaseline"' "$work/apply.json" > "$work/proposal.json"
+agentctl approval request -f "$work/proposal.json"
+agentctl approval get shop/shipping
+```
+
+确认后检查回执和现场。若丢失响应，用原请求 ID 和原内容重试。授权、目标代数、Pod 身份或资源版本变化后需重新预览并按策略重新审批。拒绝或过期不会改写原基线。Kubernetes 没有跨对象事务，提交后仍应复查。
+
+```bash
+agentctl app rebaseline -f "$work/apply.json"
+agentctl app inspect shop/shipping --view live
+agentctl release history shop/shipping
+```
+
+成功时 `deliveryOutcome=Rebaselined`、`driftStatus=Healthy`、`stableVerified=true`。业务结果仍为 `NotEvaluated`。在 `run.release.rebaseline` 查完整预览，在历史记录中查 `from` 和前序发布。旧版本只留作审计，不能直接回退。以后正常发布成功后，才可从那次发布回退到本次确认的基线。
+
+普通发布会沿用原模板的环境变量。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。已确认的历史版本不能改指其他制品，新制品要登记新版本。后续回退时，若原槽位再次漂移，控制器会先阻止切流，修正后可继续回退。
 
 [API 契约](api.md)包含 HTTP、CLI 与 MCP 的等价调用。[平台可观测性](observability.md)列出同步、任务、熔断和回退相关指标。

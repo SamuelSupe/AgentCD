@@ -1,11 +1,11 @@
 SHELL := /bin/bash
-VERSION ?= 1.1.1
+VERSION ?= 1.1.2
 IMAGE ?= agentcd:$(VERSION)
 GO ?= go
 BUILD := $(GO) build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$(VERSION)"
 export VERSION IMAGE
 
-.PHONY: all build image fmt check test race verify e2e e2e-ops e2e-ha e2e-platform e2e-maintenance e2e-autonomy e2e-effects e2e-hooks demo demo-progressive demo-agent site-check package package-all
+.PHONY: all build image fmt check test race verify e2e e2e-ops e2e-ha e2e-platform e2e-maintenance e2e-autonomy e2e-effects e2e-hooks e2e-rebaseline demo demo-progressive demo-agent site-check package package-all
 all: build
 build:
 	mkdir -p bin
@@ -43,6 +43,8 @@ e2e-effects: image
 	AGENTCD_EFFECTS=1 bash test/e2e/run.sh
 e2e-hooks: image
 	AGENTCD_HOOKS=1 bash test/e2e/run.sh
+e2e-rebaseline: image
+	AGENTCD_REBASELINE=1 bash test/e2e/run.sh
 e2e-ops: image
 	AGENTCD_OPERATIONS=1 bash test/e2e/run.sh
 e2e-ha: image

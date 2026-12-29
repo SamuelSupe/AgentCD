@@ -14,6 +14,8 @@ Use [artifact and approval policies](autonomy.md) for protected releases. `rollb
 
 Use `spec.retention` for history and `spec.patrol` for drift. Inspect `app_inspect(view=permissions)` for policy and `canSubscribe`. Compare a fresh `app_repair(mode=preview)` with the last background check in `app_inspect(view=live).lastInspection`. See [lifecycle management](maintenance.md).
 
+After an external emergency update to an adopted application, independently verify every backend before [rebaselining](onboarding.md#rebaseline-an-adopted-application). In release history, `Rebaselined` means the controller accepted the live version. The `from` field retains the prior baseline for audit. With `rollbackAvailable=false`, direct rollback to that baseline is unavailable.
+
 `app_control` supports `active`, `suspended` and `archived`. Suspend for maintenance or archive to retire releases. Both preserve resources and history, block new template Jobs and allow reactivation. Use `run_control` for unfinished work and resolve recovery locks first. To archive an idle demo, supply the latest digest and a reason.
 
 ```bash

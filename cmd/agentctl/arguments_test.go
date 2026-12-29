@@ -4,12 +4,36 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/client"
 	"agentcd/internal/contract"
 )
+
+func TestRebaselineEvidenceAcrossPreviewAndApply(t *testing.T) {
+	op, _ := contract.Lookup("app rebaseline")
+	argv := []string{"shop/orders", "--release-version", "v2", "--evidence-refs", "incident/42,build/2"}
+	preview, err := parseArgs(op, append(argv, "--mode", "preview"), &client.Config{})
+	if err != nil || op.Validate(preview) != nil || !op.Preview(preview) || preview.Target == nil || preview.Target.String() != "shop/orders" ||
+		!slices.Equal(preview.EvidenceRefs, []string{"incident/42", "build/2"}) {
+		t.Fatal(preview, err)
+	}
+	file := filepath.Join(t.TempDir(), "apply.json")
+	if err := os.WriteFile(file, []byte(`{"mode":"apply","reason":"verified artifact","evidenceRefs":["incident/42","build/2"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	apply := append(argv, "-f", file, "--preview-digest", strings.Repeat("a", 64))
+	args, err := parseArgs(op, apply, &client.Config{})
+	if err != nil || op.Validate(args) != nil || op.Preview(args) || contract.ValidateCommand(op.Command(args)) != nil || !slices.Equal(args.EvidenceRefs, preview.EvidenceRefs) {
+		t.Fatal(args, err)
+	}
+	if _, err := parseArgs(op, append(apply, "--evidence-refs", "different"), &client.Config{}); err == nil {
+		t.Fatal("overwrote evidence supplied by file")
+	}
+}
 
 func TestHistoricalRollbackArguments(t *testing.T) {
 	op, _ := contract.Lookup("release rollback")

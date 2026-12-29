@@ -268,6 +268,7 @@ type Preview struct {
 	Findings      []Finding             `json:"findings"`
 }
 type Application struct {
+	Rebaseline     *RebaselinePolicy `json:"rebaseline,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
 	Approval       ApprovalPolicy    `json:"approval,omitzero"`
 	ArtifactPolicy ArtifactPolicy    `json:"artifactPolicy,omitzero"`
@@ -400,6 +401,8 @@ type OriginalBackend struct {
 	SelectorDigest string `json:"selectorDigest"`
 }
 type VersionRef struct {
+	VersionEnv     string    `json:"versionEnv,omitempty"`
+	VersionPin     string    `json:"versionPin,omitempty"`
 	Adopted        *Adoption `json:"adopted,omitempty"`
 	Version        string    `json:"version"`
 	Image          string    `json:"image"`
@@ -420,6 +423,7 @@ type ApplicationState struct {
 	LastRelease    string      `json:"lastReleaseId,omitempty"`
 }
 type ReleaseRecord struct {
+	Rebaseline        *RebaselinePlan       `json:"rebaseline,omitempty"`
 	FinalOutcome      *DeliveryOutcome      `json:"finalOutcome,omitempty"`
 	RollbackLimits    []RollbackLimit       `json:"rollbackLimits,omitempty"`
 	ApprovalPolicy    ApprovalPolicy        `json:"approvalPolicy,omitzero"`
@@ -474,6 +478,7 @@ type ChangeSummary struct {
 	Fields   []string `json:"fields,omitempty"`
 }
 type Proposal struct {
+	Rebaseline     *RebaselinePlan `json:"rebaseline,omitempty"`
 	ID             string          `json:"id"`
 	Target         Target          `json:"target"`
 	Scope          string          `json:"scope"`
@@ -557,6 +562,7 @@ type RollbackLimit struct {
 	ReceiptRecorded bool   `json:"receiptRecorded"`
 }
 type DeliveryOutcome struct {
+	DriftStatus            string `json:"driftStatus,omitempty"`
 	ExternalTaskID         string `json:"externalTaskId,omitempty"`
 	PreviousVersion        string `json:"previousVersion,omitempty"`
 	DurationSeconds        int64  `json:"durationSeconds"`
@@ -730,24 +736,25 @@ type Run struct {
 	EndedAt        *time.Time     `json:"endedAt,omitempty"`
 }
 type TargetState struct {
-	RollbackLimits  []RollbackLimit   `json:"rollbackLimits,omitempty"`
-	Approval        *Approval         `json:"approval,omitempty"`
-	Readiness       *Readiness        `json:"readiness,omitempty"`
-	FailedRepair    string            `json:"failedRepair,omitempty"`
-	PinHistory      PinHistory        `json:"pinHistory,omitzero"`
-	Feed            EventLog          `json:"feed,omitzero"`
-	Inspection      *Inspection       `json:"inspection,omitempty"`
-	OpenDrift       string            `json:"openDrift,omitempty"`
-	CapacityWarning bool              `json:"capacityWarning,omitempty"`
-	HistoryFloor    string            `json:"historyFloor,omitempty"`
-	AdoptionClaims  []Resource        `json:"adoptionClaims,omitempty"`
-	Catalog         []Registration    `json:"catalog,omitempty"`
-	TraceParent     string            `json:"traceParent,omitempty"`
-	Application     *ApplicationState `json:"application,omitempty"`
-	Run             *Run              `json:"run,omitempty"`
-	Pending         *Receipt          `json:"pending,omitempty"`
-	Cutoff          *time.Time        `json:"cutoff,omitempty"`
-	RestoredAt      *time.Time        `json:"restoredAt,omitempty"`
+	ExternalPins    map[string]ExternalPin `json:"externalPins,omitempty"`
+	RollbackLimits  []RollbackLimit        `json:"rollbackLimits,omitempty"`
+	Approval        *Approval              `json:"approval,omitempty"`
+	Readiness       *Readiness             `json:"readiness,omitempty"`
+	FailedRepair    string                 `json:"failedRepair,omitempty"`
+	PinHistory      PinHistory             `json:"pinHistory,omitzero"`
+	Feed            EventLog               `json:"feed,omitzero"`
+	Inspection      *Inspection            `json:"inspection,omitempty"`
+	OpenDrift       string                 `json:"openDrift,omitempty"`
+	CapacityWarning bool                   `json:"capacityWarning,omitempty"`
+	HistoryFloor    string                 `json:"historyFloor,omitempty"`
+	AdoptionClaims  []Resource             `json:"adoptionClaims,omitempty"`
+	Catalog         []Registration         `json:"catalog,omitempty"`
+	TraceParent     string                 `json:"traceParent,omitempty"`
+	Application     *ApplicationState      `json:"application,omitempty"`
+	Run             *Run                   `json:"run,omitempty"`
+	Pending         *Receipt               `json:"pending,omitempty"`
+	Cutoff          *time.Time             `json:"cutoff,omitempty"`
+	RestoredAt      *time.Time             `json:"restoredAt,omitempty"`
 }
 type Binding struct {
 	Target   Target   `json:"target"`

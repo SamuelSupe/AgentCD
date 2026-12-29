@@ -7,6 +7,20 @@ import (
 	v "agentcd/api/v1alpha1"
 )
 
+func TestRebaselinePinsMustIdentifyOneLiteralArtifact(t *testing.T) {
+	app := hookTestBGApp(nil)
+	app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "ARTIFACT_ID", Pins: map[string]string{"v1": "build-1", "v2": "build-2"}}
+	if err := Application(app); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"build-1", "$(CURRENT_VERSION)", "build$$2", ""} {
+		app.Rebaseline.Pins["v2"] = value
+		if Application(app) == nil {
+			t.Errorf("accepted ambiguous or non-literal pin %q", value)
+		}
+	}
+}
+
 func TestCanaryRecoveryBeforeAndAfterRouteNormalization(t *testing.T) {
 	// The old Service must select stable before the controller waits for
 	// stable traffic. Reversing the preview or its deployment is always last.

@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1">Download v1.1.1</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2">Download v1.1.2</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.1.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -44,7 +44,7 @@ Start `agentctl mcp` over stdio, use the [CLI skill](skills/agentcd-cli/SKILL.md
 
 > Deploy v2 of shop/catalog. At each stage, compare the candidate with the stable version in our observability platform. Require at least 98% order acceptance. Roll back on confirmed failure. Report the final stable version and evidence references.
 
-The default MCP session has **15 tools** (**40 tools** across all roles). Additional roles cover adoption, registration, approvals, collaboration, operations (including `NotificationPolicy` diagnostics and delivery recovery), diagnostics and repair. The server checks authorization again before a change.
+The default MCP session has **15 tools**. Enabling all 26 role extensions brings the total to **41 tools**. Roles cover adoption, rebaselining, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
 
 | Step | Tools | What to verify |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ agentctl openapi
 ## What a release protects
 
 - **An existing application.** [Adopt its live baseline](docs/onboarding.md) without restarting Pods—including multi-port and existing `LoadBalancer` blue-green frontends with `externalTrafficPolicy: Local` verification and sidecar preservation. Register digest-pinned builds from CI or poll an OCI registry.
+- **After an emergency update.** Independently verify the running version on each backend. Use [`app_rebaseline`](docs/onboarding.md#rebaseline-an-adopted-application) to accept that version without restarting Pods or switching traffic. The previous baseline stays in the audit trail and cannot be used for direct rollback.
 - **Every traffic change and lifecycle hook.** Blue-green switches and canary stages require explicit decisions, including the 100% gate. Policy-approved Kubernetes Job [lifecycle hooks](docs/applications.md#release-lifecycle-hooks) (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) run fail-closed checks with anchored cutover deadlines and zero-loop post-rollback verification. Inspect [a complete version chain](docs/applications.md) from v1 through v3, restore v2 and ship v4.
 - **The work between sessions and notifications.** [Transfer a run](docs/autonomy.md) with its original deadline. Recover by request ID, consume durable events, route alerts through declarative [`NotificationPolicy`](docs/maintenance.md#notification-policies-and-feishu) to signed Feishu custom bots and HTTPS webhooks with SSRF protection, and inspect [drift repair previews](docs/maintenance.md).
 - **The recovery boundary.** [Rollback](docs/workflows.md#rollback) restores managed Kubernetes resources across single or multiple Services. External effects such as a database migration require independent verification and, where necessary, compensation.
@@ -80,10 +81,11 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make verify` | Check formatting, modules, vet, unit tests and the race detector |
 | `make e2e` | Exercise two isolated Kind clusters and release recovery |
 | `make e2e-hooks` | Test preview routing, lost hook evidence and rollback in Kind |
+| `make e2e-rebaseline` | Verify rebaselining after an emergency update in Kind |
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.1.1** fixes controller shutdown, inbox validation, blue-green adoption, hook execution and notification replay. See the [verification results](docs/verification.md) and [upgrade instructions](docs/operations.md). The CRDs and RBAC are unchanged from 1.1.0. Upgrade the controller and `agentctl` together.
+**1.1.2** adds audited rebaselining for previously adopted applications ([#4](https://github.com/SamuelSupe/AgentCD/issues/4)). Apply the updated CRDs, upgrade the controller and `agentctl`, then grant `rebaseline` to the intended operators. See the [verification results](docs/verification.md) and [upgrade instructions](docs/operations.md).
 
 The controller runs per cluster and delegates traffic weighting to your Gateway implementation. See [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md).
 

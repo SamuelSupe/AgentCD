@@ -100,7 +100,7 @@ spec:
     intervalSeconds: 300
 ```
 
-- 省略策略时按需查询。`monitor` 额外周期检查并通知。`enforce` 还会在计划和提交时检查，未通过时阻止新的托管发布。已接管应用登记和修复只核对各自所需镜像及原有现场约束。紧急回退仍可尝试。
+- 省略策略时按需查询。`monitor` 额外周期检查并通知。`enforce` 还会在计划和提交时检查，未通过时阻止新的托管发布。接管、重新确认基线和修复分别核对各自所需镜像及现场约束。紧急回退仍可尝试。
 - 周期为 5 到 86400 秒，默认 300。主副本对有稳定版、启用且空闲的应用独立检查，结果见 `app_inspect(view=live)` 的 `lastReadiness`。状态变化产生 `application.rollback_changed`。制品检查与现场巡检分别配置。
 - 按[仓库配置](onboarding.md#管理员配置)启用 `AGENTCD_REGISTRY=1`。同一应用与仓库已有轮询来源时直接复用。仅需读取清单时，在 `agentcd-registry` 的 `sources.json` 合并以下来源，无需配置轮询间隔。一个目标可关联多个不同仓库，最多一个来源执行标签轮询。
 
@@ -138,7 +138,7 @@ spec:
     endUTC: "02:00"
 ```
 
-| 模式 | 托管发布、接管已有应用、稳定版修复 | 托管发布等待决策时 |
+| 模式 | 托管发布、接管已有应用、重新确认基线、稳定版修复 | 托管发布等待决策时 |
 |---|---|---|
 | 缺省或 `autonomous` | 遵守原操作的预览、理由、授权与变更窗口 | 执行方判断业务证据 |
 | `evidence` | 另需非空的 `reason` 和 `evidenceRefs` | 执行方按门禁逐次提交理由和外部引用 |
@@ -164,10 +164,12 @@ spec:
 
 ### 从预览到执行
 
-1. 用 `release_plan`、`app_adopt(mode=preview)` 或 `app_repair(mode=preview)` 检查实际变更，确认预览允许执行，保存精确的 `previewDigest`。准备可核实的证据引用，最多 8 条，每条 256 字节，整个数组序列化后最多 1024 字节。理由最多 512 字节。不要写入凭据。外部引用的业务含义由评审方核实。
-2. 需要独立审批时用 `approval_request` 提案，`mode` 为 `release`、`adopt` 或 `repair`。前两种要传 `releaseVersion`，修复时省略。每个应用同时只允许一张待审或已批准的提案。收到回执后用 `approval_get` 查看顶层 `status`、`required`、`windowOpen` 以及 `proposal` 中的发起人、变更资源、摘要、截止时间与已有投票。
+1. 用 `release_plan`、`app_adopt(mode=preview)`、`app_rebaseline(mode=preview)` 或 `app_repair(mode=preview)` 检查实际变更，确认预览允许执行，保存精确的 `previewDigest`。准备可核实的证据引用，最多 8 条，每条 256 字节，整个数组序列化后最多 1024 字节。理由最多 512 字节。不要写入凭据。外部引用的业务含义由评审方核实。
+2. 需要独立审批时用 `approval_request` 提案，`mode` 为 `release`、`adopt`、`rebaseline` 或 `repair`。除 `repair` 外均须传 `releaseVersion`。每个应用同时只允许一张待审或已批准的提案。收到回执后用 `approval_get` 查看顶层 `status`、`required`、`windowOpen` 以及 `proposal` 中的发起人、变更资源、摘要、截止时间与已有投票。
 3. 其他身份核对后用 `approval_review` 传入 `approvalDigest`、`reason` 与 `mode=approve` 或 `reject`。同一身份只能投一次，任一拒绝终止本提案。仅原发起者可用 `withdraw` 撤回待审或已批准的提案。
 4. 原发起者在窗口内把同一个 `previewDigest` 与 `proposal.approvalDigest` 交给原操作。服务端校验目标、身份、操作、版本、现场预览、权限版本与有效期。启动后状态为 `Consumed`，`consumedBy` 指向执行任务。丢失回复时用原请求 ID 和原内容找回结果。发生拒绝、撤回、过期或现场变化后重新评估变更，不能用旧票批准新计划。
+
+[重新确认已接管应用的基线](onboarding.md#重新确认已接管应用的基线)从预览开始就需要至少一条独立核验的证据引用，`autonomous` 模式也一样。需要独立审批时，评审者应将 `approval_get` 中的 `proposal.rebaseline` 与各后端的验收证据比对，核实版本变化、资源 UID、具体差异和无法回退的限制。确认时须保留获批的理由、证据引用及其原始顺序。
 
 以下是提案方的 CLI 示例。已读取 `preview`，并核实 `evidence` 能定位到本次版本的验收记录。评审和提交分别执行，不能以收到提案回执代替审批结果。
 
@@ -237,4 +239,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.2/test/e2e/autonomy.py)和[验收记录](verification.md)。

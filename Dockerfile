@@ -5,7 +5,7 @@ RUN go mod download
 COPY api api
 COPY internal internal
 COPY cmd cmd
-ARG VERSION=1.1.1
+ARG VERSION=1.1.2
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /agentcd ./cmd/agentcd
 
 FROM scratch

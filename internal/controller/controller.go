@@ -49,9 +49,9 @@ var (
 	staleWorker, errRescan, errTargetMismatch, errRunMismatch, errArchiveVerify, errArchivePage = errors.New("attempt is no longer active"), errors.New("target changed during retention scan"), errors.New("target identity mismatch"), errors.New("current run target mismatch"), errors.New("archive write verification failed"), errors.New("archive page integrity mismatch")
 	metaCache                                                                                   = boundCache[v.Target, *targetMeta]{cap: 512}
 	externalTaskPattern, keyPattern                                                             = regexp.MustCompile(ct.ExternalTaskPattern), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
-	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "repair": "app_repair"}
+	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "rebaseline": "app_rebaseline", "repair": "app_repair"}
 	workPri, gateDiagMap                                                                        = map[string]int{"resolution": 0, "recovery": 0, "intervention": 1, "offer": 1, "drift": 3}, map[string][2]string{"Pending": {"APPROVAL_REQUIRED", "Inspect run_context.reviews and collect independent votes on this gate before continuing."}, "Rejected": {"APPROVAL_REJECTED", "Read the review reason. Keep traffic unchanged and consider rollback before the deadline."}}
-	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
+	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve coordinate delivery repair register adopt rebaseline manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation"), []string{"submit", "operation", "logs", "takeover", "rollback"}
 	chClaim, chWithdrawRel, chOfferRenewRel, chAccept, reqModeReason, reqDecision, reqAction    = []string{"claim"}, []string{"withdraw", "release"}, []string{"offer", "renew", "release"}, []string{"accept"}, []string{"mode", "reason"}, []string{"decision"}, []string{"action"}
 	reqReview, chReview, reqResolve, chResolve, reqContRelease, reqEmpty                        = []string{"mode", "reason", "evidenceRefs"}, []string{"approve", "reject"}, []string{"resolution", "evidence"}, []string{v.Succeeded, v.Failed}, []string{"reason", "evidenceRefs"}, []string{}
 	offerInputs                                                                                 = map[string]choiceInput{"offer": {Required: []string{"assignee"}}}
@@ -1099,7 +1099,7 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 		if rel, app := r.Release, state.Application; rel != nil && r.Finished() && (before.Run == nil || before.Run.ID != r.ID || !before.Run.Finished()) {
 			req(app == nil || app.LastRelease != r.ID, errors.New("inconsistent release head"))
 			switch {
-			case rel.Result == "Adopted":
+			case ct.OneOf(rel.Result, "Adopted", "Rebaselined"):
 				req(r.State != v.Completed || app.Stable == nil || app.Stable.Adopted == nil || app.Stable.RunID != r.ID || rel.PromotedAt != nil || rel.Stable != nil || r.Restore != nil, errors.New("inconsistent adoption"))
 			case r.State == v.Completed && r.Restore == nil:
 				req(rel.Incident != nil || !approvedRelease(r) || app.Generation != rel.Generation || r.EndedAt == nil, errors.New("incomplete release reached promotion"))
@@ -1113,7 +1113,7 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 				recov := r.Restore != nil || workflow.HasRestorableWrite(r)
 				app.RecoveryRun, rel.Result = ct.Pick(recov, r.ID, ""), ct.Pick(recov, "RecoveryRequired", "NotPromoted")
 			}
-			ct.DoIf(rel.Result != "Adopted", func() { app.Generation, rel.Protection = app.Generation+1, nil })
+			ct.DoIf(!ct.OneOf(rel.Result, "Adopted", "Rebaselined"), func() { app.Generation, rel.Protection = app.Generation+1, nil })
 		}
 		ct.EachPtr(r.Steps, func(a *v.Attempt) {
 			p := ct.Pick(before.Run != nil && before.Run.ID == r.ID, func() *v.Attempt { return before.Run.Find(a.ID) }, func() *v.Attempt { return nil })()
@@ -1571,9 +1571,10 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
 		ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 	}
-	if t.InRestore && t.Release != nil && t.Action.Type == "job" {
+	if t.InRestore && t.Release != nil && (t.Action.Type == "job" || t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute") && t.Release.Stable != nil && t.Release.Stable.VersionEnv != "") {
 		app, _, aerr := e.appSpec(ctx, t.Target)
 		fail(aerr != nil || workflow.Topology(app) != t.Release.TopologyDigest, 409, "APP_STALE", "application topology changed during rollback")
+		t.ApplicationContainer = app.Container
 	}
 	grant := ct.Must(auth.Check(ctx, t.Actor, t.Target, t.Action))
 	fail(t.Action.Type == "job" && (grant.Job == nil || v.Digest(grant.Job) != t.Op.TemplateDigest || t.Hook != nil && !policy.HookTemplateEligible(grant.Job)), 409, "TEMPLATE_CHANGED", "registered Job changed since admission; inspect and submit a new request")
@@ -1893,7 +1894,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	req := v.Request{ExternalTaskID: inp.ExternalTaskID, TraceParent: e.Telemetry.Parent(ctx), ID: id, Subject: who, Digest: digest, Command: c, Received: now, Expires: ct.Must(e.validNewID(ctx, id, now)), RunID: inp.RunID}
 	ct.Check(validateCommand(c))
 	if inp.RunID == "" {
-		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "repair"), "target or runId required")
+		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "rebaseline", "repair"), "target or runId required")
 		req.Target, req.RunID = *inp.Target, "run-"+name[4:]
 		ct.Check(tMeta(req.Target).err)
 	} else {
@@ -1905,7 +1906,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	isJob := inp.Action != nil && inp.Action.Type == "job"
 	fail(isJob && grant.Job == nil, 403, "FORBIDDEN", "missing Job template")
 	ct.DoIf(isJob, func() { req.TemplateDigest = v.Digest(grant.Job) })
-	if ct.OneOf(c.Kind, "release", "repair", "adopt") {
+	if ct.OneOf(c.Kind, "release", "repair", "adopt", "rebaseline") {
 		if spec, _, aerr := e.appSpec(ctx, req.Target); aerr == nil && spec.ArtifactPolicy.Mode == "enforce" {
 			a := ct.Must(e.application(ctx, who, req.Target))
 			fail(a.busy(), 409, "TARGET_BUSY", "application is busy")
@@ -2161,6 +2162,8 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			failAny(!p.Allowed || inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the catalog, stable version, policy or target changed. Request a new release_plan", p.Release.Generation != state.Application.Generation, 409, "PREVIEW_STALE", "release generation changed")
 			p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = ct.Must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
 			ct.Check(e.setPlan(ctx, r, p.Plan, actor))
+		case "rebaseline":
+			e.applyRebaseline(ctx, state, r, reqRow)
 		case "adopt":
 			p, a := e.buildAdoptionPlan(ctx, actor, reqRow.Target, inp.ReleaseVersion)
 			e.checkProof(a, reqRow)
@@ -2579,6 +2582,12 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 			}
 			ct.AddIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: ef, UID: x.UID})
 		})
+	case "rebaseline":
+		plan, _ := e.buildRebaselinePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, p.EvidenceRefs)
+		preview, p.Image, p.ConfigDigest, p.Rebaseline = plan.PreviewDigest, plan.Proposed.Image, plan.Proposed.ConfigDigest, &plan
+		for _, d := range plan.Differences {
+			addC(d.Resource.String(), "rebaseline", d.UID, []string{d.Field})
+		}
 	case "adopt":
 		plan, _ := e.buildAdoptionPlan(ctx, p.Subject, p.Target, p.ReleaseVersion)
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Stable.Image, plan.Stable.ConfigDigest
@@ -2641,6 +2650,7 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	a = s.Approval
 	fail(inp.ApprovalDigest == "" || a == nil || a.Status != "Approved", 409, "APPROVAL_REQUIRED", "obtain independent review using approval_request")
 	fail(approvalStatus(a, now) != "Approved" || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Subject != reqRow.Subject || a.Target != reqRow.Target || a.Policy != p || a.Scope != reqRow.Command.Kind || a.PreviewDigest != inp.PreviewDigest || a.ReleaseVersion != inp.ReleaseVersion, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
+	fail(a.Scope == "rebaseline" && (a.Reason != inp.Reason || !slices.Equal(a.EvidenceRefs, inp.EvidenceRefs)), 409, "APPROVAL_STALE", "reason and evidence must match the reviewed rebaseline")
 	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	g, gerr := auth.Check(ctx, a.Subject, a.Target, v.Action{Type: "propose"})
 	fail(gerr != nil || g.Version != a.PolicyVersion, 409, "APPROVAL_STALE", "proposer authority changed")
@@ -2810,6 +2820,9 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	d, artDigest := driverAs[applicationDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor does not support application releases"), vArtifactDigest(*art)
 	failAny(a.state.Stable != nil && a.state.Stable.Version == version, 409, "ALREADY_STABLE", "this version is already stable", a.state.Previous != nil && a.state.Previous.Version == version && a.state.Previous.ArtifactDigest != artDigest, 409, "ARTIFACT_CHANGED", "previous version points to a different artifact")
 	ct.DoIf(a.state.Stable != nil && !a.busy(), func() { ct.Check(d.CheckStable(ctx, app, *a.state.Stable)) })
+	// A normal release changes the image and managed config, but inherits
+	// literal environment variables. Reusing a loader could run the wrong binary.
+	fail(a.requiresExternalPin(*art), 409, "EXTERNAL_PIN_REQUIRED", "this version needs an external artifact pin. Use a self-contained image or verify the external change with app_rebaseline")
 	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
 	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
 	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, a.state.Stable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
@@ -2988,6 +3001,13 @@ func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, 
 	ref := ct.Must(driverAs[interface {
 		InspectAdoption(context.Context, v.Application, string) (v.VersionRef, error)
 	}](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot inspect existing applications").InspectAdoption(ctx, a.spec, version))
+	e.checkBaselineResources(ctx, who, a, ref, false)
+	p := v.AdoptPlan{Target: t, Stable: ref, AppDigest: a.appDigest(), Allowed: true}
+	p.PreviewDigest = v.Digest(p)
+	return p, a
+}
+func (e *Engine) checkBaselineResources(ctx context.Context, who string, a application, ref v.VersionRef, requireBound bool) (versions []string) {
+	t := a.spec.Target
 	req(ref.Adopted == nil || len(ref.Adopted.Resources) < 2, errors.New("missing adoption fingerprints"))
 	for _, b := range ref.Adopted.Resources {
 		k, action := b.Resource.Kind, v.Action{Name: b.Resource.Name}
@@ -3001,16 +3021,18 @@ func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, 
 		default:
 			ct.Check(errors.New("unsupported adoption resource"))
 		}
-		ct.Must(a.auth.Check(ctx, who, t, action))
-		ct.DoIf(k == "Service", func() { ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "endpoints", Name: b.Resource.Name})) })
+		versions = append(versions, ct.Must(a.auth.Check(ctx, who, t, action)).Version)
+		if k == "Service" {
+			versions = append(versions, ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "endpoints", Name: b.Resource.Name})).Version)
+		}
 		if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, b.Resource.BindingName(t.Namespace))); found {
 			ct.Check(checkClaim(row, t, b))
 			fail(decStat[v.BindingState](row).UID == "", 409, "OWNERSHIP_CONFLICT", "%s has an unconfirmed owner", b.Resource)
+		} else {
+			fail(requireBound, 409, "OWNERSHIP_CONFLICT", "%s is no longer bound", b.Resource)
 		}
 	}
-	p := v.AdoptPlan{Target: t, Stable: ref, AppDigest: a.appDigest(), Allowed: true}
-	p.PreviewDigest = v.Digest(p)
-	return p, a
+	return versions
 }
 func (e *Engine) clearAdoption(ctx context.Context, rec store.Record, state *v.TargetState) store.Record {
 	t := decSpec[v.Target](rec)
@@ -3226,7 +3248,14 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	retIf(oerr != nil, func() { view.Blocked, view.Status = "OBSERVATION_UNAVAILABLE", "Unknown" }, func() { ct.Check(oerr) })
 	obs.Target, obs.CheckedAt, obs.Since, obs.Mode, obs.Generation, obs.StableImage, obs.StableVersion, obs.StableRunID, obs.Differences = app.Target, now, now, mode, view.Generation, ref.Image, ref.Version, ref.RunID, ct.Pick(obs.Differences == nil, []v.Difference{}, obs.Differences)
 	view, catalog := obs, map[[2]string]string(nil)
+	// A matching loader image doesn't identify the downloaded binary.
+	unverifiedPin := ref.Adopted != nil && slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
+		return d.Field == "runningVersionPin" || d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint"
+	})
 	match := func(img, cfg string) string {
+		if unverifiedPin {
+			return ""
+		}
 		if img == "" || img == ref.Image && cfg == ref.ConfigMap {
 			return ct.Pick(img == "", "", ref.Version)
 		}
@@ -3648,6 +3677,9 @@ func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.
 		out := deliveryOutcome(r, e.now())
 		ver := out.ResourceVerification == "Passed"
 		act, srcRun, auto := rel.Strategy, "", false
+		if rel.Rebaseline != nil {
+			act, srcRun = "rebaseline", rel.Rebaseline.Previous.RunID
+		}
 		if r.Restore != nil {
 			act, srcRun, auto = "rollback", r.Restore.SourceRunID, rel.Incident != nil && rel.Incident.Action == "rollback"
 		}
@@ -5673,7 +5705,10 @@ func (r *releaseView) buildHist() {
 	if rel := r.Release; rel != nil {
 		m := M{"runId": r.ID, "runState": r.State, "createdAt": r.Created, "endedAt": r.EndedAt, "result": rel.Result, "candidate": rel.Candidate, "from": rel.Stable, "promotedAt": rel.PromotedAt, "restoredAt": rel.RestoredAt}
 		putOpt(m, "externalTaskId", r.ExternalTaskID, "outcome", rel.FinalOutcome, "rollbackLimits", rel.RollbackLimits, "incident", rel.Incident, "protection", rel.Protection, "rollback", r.Restore)
-		putIf(m, len(rel.RollbackLimits) > 0, "rollbackScope", v.RollbackScope, ct.OneOf(rel.Result, "Adopted", "Promoted"), "effectiveVersion", rel.Candidate.Version, rel.Result == "Restored" && rel.Stable != nil, "effectiveVersion", ct.Deref(rel.Stable).Version, r.Restore != nil && r.Restore.SourceRunID != "", "from", rel.Candidate, r.Restore != nil && r.Restore.SourceRunID != "", "restoredTarget", rel.Stable)
+		putIf(m, len(rel.RollbackLimits) > 0, "rollbackScope", v.RollbackScope, ct.OneOf(rel.Result, "Adopted", "Rebaselined", "Promoted"), "effectiveVersion", rel.Candidate.Version, rel.Result == "Restored" && rel.Stable != nil, "effectiveVersion", ct.Deref(rel.Stable).Version, r.Restore != nil && r.Restore.SourceRunID != "", "from", rel.Candidate, r.Restore != nil && r.Restore.SourceRunID != "", "restoredTarget", rel.Stable)
+		if rel.Rebaseline != nil {
+			m["from"], m["rollbackAvailable"] = rel.Rebaseline.Previous, false
+		}
 		r.histTmpl = m
 	}
 }
@@ -5978,6 +6013,7 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		allowed := make([]string, 0, len(allPermActions))
 		ct.Each(allPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, a.auth, who, t, k), k) })
 		has := func(k string) bool { return slices.Contains(allowed, k) }
+		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == ""
 		out["grants"], out["managedPlan"], out["canSubscribe"], out["rules"], out["patrol"], out["retention"], out["constraints"], out["canRegister"], out["canAdoptPlan"], out["canPlan"] = allowed, true, has("subscribe"), ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention), "Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.", a.state.Mode == "active" && app.ArtifactSource != nil && has("register"), a.canAdopt() && has("adopt"), a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		req(!all, nil)
 	}
@@ -6604,13 +6640,16 @@ func deliveryOutcome(r *v.Run, now time.Time) v.DeliveryOutcome {
 	if rel := r.Release; rel != nil {
 		out.RollbackScope, out.RequestedVersion, out.DeliveryOutcome = v.RollbackScope, rel.Candidate.Version, cmp.Or(rel.Result, out.DeliveryOutcome)
 		ct.SetIf2(&out.PreviousVersion, &out.StableVersion, rel.Stable != nil, ct.Deref(rel.Stable).Version, ct.Deref(rel.Stable).Version)
-		ct.SetIf(&out.StableVersion, rel.PromotedAt != nil && rel.Result != "Restored" || rel.Result == "Adopted", rel.Candidate.Version)
+		ct.SetIf(&out.StableVersion, rel.PromotedAt != nil && rel.Result != "Restored" || ct.OneOf(rel.Result, "Adopted", "Rebaselined"), rel.Candidate.Version)
 		ct.DoIf(r.Restore != nil && r.Restore.SourceRunID != "", func() { out.PreviousVersion, out.RequestedVersion = rel.Candidate.Version, out.StableVersion }, func() { ct.SetIf(&out.StableVersion, rel.Result != "Restored", rel.Candidate.Version) })
+		if rel.Rebaseline != nil {
+			out.PreviousVersion, out.DriftStatus = rel.Rebaseline.Previous.Version, "Healthy"
+		}
 		ct.SetIf(&out.Circuit, rel.Incident != nil, ct.Deref(rel.Incident).Code)
 		ct.Each(r.Steps, func(a v.Attempt) {
 			ct.SetIf2(&out.BusinessVerdict, &out.VerdictSource, a.Type == "decision" && a.State == v.Succeeded && a.BusinessVerdict != "" && (a.BusinessVerdict != "Passed" || a.StepID == "review100" && a.Decision == "continue"), a.BusinessVerdict, "ExternalAgent")
 		})
-		ct.SetIf(&out.ResourceVerification, rel.Result == "Promoted" && r.Finished() && r.State == v.Completed && r.Restore == nil && rel.Incident == nil || rel.Result == "Adopted" && r.Finished() || rel.Result == "Restored" && out.Recovery == v.Succeeded, "Passed")
+		ct.SetIf(&out.ResourceVerification, rel.Result == "Promoted" && r.Finished() && r.State == v.Completed && r.Restore == nil && rel.Incident == nil || ct.OneOf(rel.Result, "Adopted", "Rebaselined") && r.Finished() || rel.Result == "Restored" && out.Recovery == v.Succeeded, "Passed")
 		ct.SetIf2(&out.RequiresAction, &out.Recovery, rel.Result == "RecoveryRequired", true, ct.Pick(r.Restore == nil, "Required", out.Recovery))
 	}
 	return out

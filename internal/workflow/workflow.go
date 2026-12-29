@@ -509,6 +509,18 @@ func validateStrategy(app v.Application) error {
 	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })(), validateHooks(app))
 }
 func Application(app v.Application) error {
+	if p := app.Rebaseline; p != nil {
+		if !matchBytes(p.VersionEnv, 128, cAlpha|cUnd, cAlnum|cUnd) || len(p.Pins) > MaxVersions || p.Pins != nil && len(p.Pins) == 0 {
+			return v.Err(422, "INVALID_PLAN", "invalid rebaseline versionEnv or pins")
+		}
+		seen := make(map[string]bool, len(p.Pins))
+		for version, pin := range p.Pins {
+			if !Version(version) || len(pin) == 0 || len(pin) > 256 || strings.IndexFunc(pin, func(r rune) bool { return r < '!' || r > '~' || r == '$' }) >= 0 || seen[pin] {
+				return v.Err(422, "INVALID_PLAN", "rebaseline pins must map valid versions to unique nonempty public values")
+			}
+			seen[pin] = true
+		}
+	}
 	a, p, r := app.Approval, app.ArtifactPolicy, EffectiveRisk(app)
 	badWin := (a.StartUTC != "" || a.EndUTC != "" || a.Mode == "dual") && (a.StartUTC == a.EndUTC || slices.ContainsFunc([]string{a.StartUTC, a.EndUTC}, func(s string) bool {
 		_, err := time.Parse("15:04", s)

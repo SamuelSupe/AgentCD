@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -28,6 +29,8 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl app inspect NAMESPACE/APP [--view summary|permissions|live|diagnosis|all]
   agentctl app adopt NAMESPACE/APP --mode preview [--release-version VERSION]
   agentctl app adopt NAMESPACE/APP --mode apply --release-version VERSION --preview-digest DIGEST --reason TEXT
+  agentctl app rebaseline NAMESPACE/APP --mode preview --release-version VERSION --evidence-refs REF[,REF...]
+  agentctl app rebaseline NAMESPACE/APP --mode apply --release-version VERSION --evidence-refs REF[,REF...] --preview-digest DIGEST --reason TEXT [--approval-digest DIGEST]
   agentctl app control -f change.json
   agentctl artifact list NAMESPACE/APP
   agentctl artifact register NAMESPACE/APP --release-version VERSION --image REPO@sha256:DIGEST
@@ -128,7 +131,18 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	fs := flag.NewFlagSet(op.Name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	file := fs.String("f", "", "")
-	extra := contract.Pick(op.Name == "artifact_register", " image", contract.Pick(op.Name == "app_repair" || op.Name == "app_adopt", " preview-digest reason", contract.Pick(op.Name == "notification_control" || op.Name == "webhook_control", " from-route to-route reason", "")))
+	extra := ""
+	switch {
+	case op.Name == "artifact_register":
+		extra = " image"
+	case op.SupportsPreview():
+		extra = " preview-digest reason"
+		if op.Kind == "rebaseline" {
+			extra += " evidence-refs"
+		}
+	case op.Name == "notification_control" || op.Name == "webhook_control":
+		extra = " from-route to-route reason"
+	}
 	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision policy destination event-type event-id run-id" + extra) {
 		fs.String(k, "", "")
 	}
@@ -171,9 +185,12 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 			*cfgFlags[name] = val
 		case name == "f" || name == "timeout":
 		case fld.Kind() == reflect.Slice:
-			contract.DoIf(val != "", func() {
-				contract.Ensure(len(args.EventTypes) == 0 || val == strings.Join(args.EventTypes, ","), v.Err(400, "INVALID_ARGUMENT", "conflicting event types"))
-			}, func() { args.EventTypes = strings.Split(val, ",") })
+			if val != "" {
+				values := strings.Split(val, ",")
+				dst := fld.Addr().Interface().(*[]string)
+				contract.Ensure(len(*dst) == 0 || slices.Equal(*dst, values), v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+				*dst = values
+			}
 		case fld.Kind() == reflect.Int:
 			n := contract.Must(contract.Number(contract.Pick(name == "wait-seconds", "waitSeconds", name), val))
 			contract.Ensure(fld.Int() == 0 || int(fld.Int()) == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))

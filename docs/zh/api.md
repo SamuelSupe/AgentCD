@@ -1,6 +1,8 @@
 # Agent 接入契约
 
-`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 25 个角色扩展（共 40 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 39 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+在 AgentCD 1.1.2 中，`agentctl schema` 输出默认的 15 个工具，`agentctl schema --all` 另含 26 个角色扩展（共 41 个工具）。`agentctl schema run_decide` 可单独查询输入约束和输出结构。`agentctl openapi` 列出 40 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+
+1.1.2 在 `onboarding` 角色中新增 `app_rebaseline`。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
 ## 接口速查
 
@@ -24,6 +26,7 @@
 | `inbox_ack` | `inbox ack` | `POST /v1/inbox/ack` | `core` | `target`, `cursor` |
 | `request_get` | `request get` | `GET /v1/requests/{requestId}` | `core` | — |
 | `app_adopt` | `app adopt` | `POST /v1/apps/adopt` | `onboarding` | `target`, `mode` |
+| `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
@@ -73,6 +76,14 @@
 - `resourceVerification` 给出资源核验结果。`businessVerdict` 和 `verdictSource=ExternalAgent` 只记录外部声明。中间阶段的通过不会变成最终通过。拒绝后即使回退成功也保留原拒绝结论。
 - `recovery`、`requiresAction`、`circuit` 和 `rollbackScope` 描述恢复与待办。`rollbackLimits` 和 `externalReviewRequired` 提醒核实数据库等外部副作用。
 
+### 紧急更新后重新确认基线
+
+独立核实已接管应用每个后端的实际版本后，按[重新确认基线的步骤](onboarding.md#重新确认已接管应用的基线)操作。先查看 `app_inspect(view=permissions).canRebaselinePlan`，预览时还会核对具体资源权限和现场状态。
+
+1. `mode=preview` 只传 `target`、`mode`、`releaseVersion` 和 1 至 8 条 `evidenceRefs`。HTTP 请求不带 `Idempotency-Key`。核对 `previous`、`proposed`、`differences`、`backends` 和 `liveDigest`。本次操作不提供回退到旧基线的能力（`rollbackAvailable=false`）。
+2. `mode=apply` 保留同一目标、版本和原顺序的证据引用，补上获准预览的 `previewDigest` 和非空 `reason`。若需[独立审批](autonomy.md#从预览到执行)，先以 `mode=rebaseline` 提案，通过后在确认请求中加入 `approvalDigest`。每个 HTTP 变更请求携带一个 `Idempotency-Key`。预览失效后重新检查现场、预览并按策略重新审批。
+3. 成功时返回 `outcome.deliveryOutcome=Rebaselined` 和 `outcome.driftStatus=Healthy`。在 `run_context(view=full).run.release.rebaseline` 查看审计记录，在 `release_history` 的 `from` 查看先前版本。完成后再次核对应用现场。
+
 ### 回退
 
 `release_rollback` 只选择下表中的一种形式。三种形式保留各自的授权检查和目标约束。响应丢失后，按最初的业务请求 ID 查询。
@@ -101,7 +112,7 @@
 
 `agentctl mcp --roles approval,collaboration` 或 `AGENTCD_MCP_ROLES` 选择角色。`all` 选择全部角色。`identity_get(view=permissions)` 查看身份可用的扩展。授权变化后重新请求 `tools/list`。客户端按当前授权过滤扩展，并在调用时复核。服务端继续对每个目标、动作和资源授权。默认工具的可见性也不代表拥有对应权限。
 
-- `onboarding`、`management`、`artifacts`、`governance` 分别用于接管已有应用、管理生命周期、登记制品和修复漂移。
+- `onboarding` 用于接管已有应用和重新确认基线，分别需要 `adopt` 和 `rebaseline` 授权。`management`、`artifacts`、`governance` 分别用于管理生命周期、登记制品和修复漂移。
 - `approval` 负责变更审批与独立门禁评审，`collaboration` 用于认领、转交和续租。参见[协作与审批](autonomy.md)。
 - `operations` 负责订阅、`NotificationPolicy` 路由预览/状态诊断与单目标投递恢复（`notification_preview`、`notification_status`、`notification_control`）、旧版 Webhook 投递、归档、容量与回退检查。`diagnostics` 可读取现场、运行增量、计划版本及请求记录。
 
@@ -233,6 +244,8 @@ macOS 上的 MCP 宿主可以使用 `orb` 启动 Ubuntu 内的客户端。先在
 | 410 | `RUN_ARCHIVED` | 通过 `archive_list` 查摘要，原始步骤不在归档中 |
 | 404 | `APP_NOT_FOUND`、`VERSION_NOT_FOUND` | 重新读取可见应用与版本目录 |
 | 409 | `APP_STALE`、`PREVIEW_STALE`、`STALE_RELEASE` | 使用新的应用快照和计划，核对稳定版来源 |
+| 409 | `REBASELINE_CONFLICT`、`AMBIGUOUS_VERSION`、`ARTIFACT_MISMATCH` | 对照接管指纹和版本声明，核对现场镜像、版本变量和模板其他字段，查清额外变更 |
+| 409 | `BACKENDS_CONVERGING` | 等待所有 Service 指向同一组就绪 Pod，重新核实每个后端后再预览 |
 | 409 | `APP_INACTIVE`、`RECOVERY_REQUIRED`、`CIRCUIT_OPEN` | 查询生命周期和恢复任务，先恢复现场 |
 | 409 | `MANAGED_APPLICATION`、`GATE_REQUIRED` | 按托管发布入口操作，保留门禁和证据 |
 | 409 | `DECISION_STALE`、`TARGET_BUSY` | 刷新运行、步骤和控制权，确认是否已过期或正在恢复 |

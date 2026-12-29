@@ -175,6 +175,8 @@ Inspect `stableVersion`, `stableRunId`, `generation` and `observedVersion`. Temp
 - Grant the confirmer `read`, `repair` and the relevant resource actions. Grant `system:agentcd:repair` separately for automatic repairs. Limit it to the intended application and resources.
 - A preview digest binds the caller, grants, declaration, stable generation and differences. Use a fresh preview for this identity. `lastInspection` is diagnostic only. Execution rechecks leadership and permissions and reads back ambiguous writes. Repair runs have a five-minute limit.
 
+Patrol never accepts a changed adoption fingerprint as the new baseline. For this drift, an explicit repair preview reports `POLICY_READ_ONLY` in `notify` or `ignore` mode and `MANUAL_INTERVENTION` in `approval` or `auto` mode. If a loader downloads the application at startup, `observedVersion` alone cannot verify the running binary. To keep an intentional emergency update, independently verify each backend and [rebaseline the adopted application](onboarding.md#rebaseline-an-adopted-application). Leave the patrol policy in place.
+
 In approval mode `CONFIRMATION_REQUIRED` prompts a caller-specific preview. The patrol subject needs no automatic write permission for this mode. Respect any additional [approval policy](autonomy.md). Set `preview` to the reviewed digest.
 
 ```bash

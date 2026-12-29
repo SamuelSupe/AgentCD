@@ -453,6 +453,16 @@ spec:
                   message: Set both UTC window bounds and use distinct times
                 - rule: "self.mode != 'dual' || has(self.startUTC)"
                   message: Dual review requires a change window
+              rebaseline:
+                type: object
+                required: [versionEnv]
+                properties:
+                  versionEnv: {type: string, maxLength: 128, pattern: '^[A-Za-z_][A-Za-z0-9_]*$'}
+                  pins:
+                    type: object
+                    minProperties: 1
+                    maxProperties: 1024
+                    additionalProperties: {type: string, minLength: 1, maxLength: 256, pattern: '^[!-#%-~]+$'}
               artifactPolicy:
                 type: object
                 required: [mode]

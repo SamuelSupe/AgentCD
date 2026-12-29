@@ -195,7 +195,14 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 	contract.Check(op.Validate(args))
 	if op.Preview(args) {
 		contract.Ensure(len(keys) == 0, v.Err(400, "INVALID_ARGUMENT", "omit Idempotency-Key for read-only previews"))
-		return contract.Pick(op.Kind == "adopt", func() (any, error) { return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion) }, func() (any, error) { return s.Engine.Inspect(r.Context(), who, *args.Target) })()
+		switch op.Kind {
+		case "adopt":
+			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
+		case "rebaseline":
+			return s.Engine.RebaselinePlan(r.Context(), who, *args.Target, args.ReleaseVersion, args.EvidenceRefs)
+		default:
+			return s.Engine.Inspect(r.Context(), who, *args.Target)
+		}
 	}
 	contract.Ensure(len(keys) == 1 && keys[0] != "", v.Err(400, "REQUEST_ID_REQUIRED", "supply one Idempotency-Key"))
 	return s.Engine.Submit(r.Context(), who, keys[0], op.Command(args))

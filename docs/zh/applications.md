@@ -14,6 +14,8 @@ AgentCD 把稳定版、发布历史、保护期限和恢复状态保存在集群
 
 应用的 `spec.retention` 控制动态版本、运行记录和归档的保留。`spec.patrol` 控制稳定版巡检。`app_inspect(view=permissions)` 提供生效策略与 `canSubscribe`。`app_repair(mode=preview)` 检查当前差异，`app_inspect(view=live)` 的 `lastInspection` 是上次后台巡检的记录。详见[长期运行与修复](maintenance.md)。
 
+若已接管的应用在外部完成紧急更新，并已独立核实所有后端，可[重新确认基线](onboarding.md#重新确认已接管应用的基线)。历史记录中的 `Rebaselined` 表示已接受现场版本，`from` 保留旧基线用于审计，`rollbackAvailable=false` 表示不能直接回退到旧基线。
+
 `app_control` 支持 `active`、`suspended` 和 `archived`。暂停适用于维护窗口，归档用于停止后续发布并保留现场，二者都允许重新启用和查询历史，均禁止发起新的模板 Job。模式切换不会删除集群资源。对存在未结束任务的应用，先通过 `run_control` 管理当前任务。存在恢复锁时先处理恢复。可按以下方式归档，使用最新的 `appDigest` 和明确原因。
 
 ```bash

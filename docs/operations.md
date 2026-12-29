@@ -1,22 +1,22 @@
 # Installation and operations
 
-Version 1.1.1 supports fresh installations and in-place upgrades from 1.1.0 and 1.0.0. In-place migration from prerelease state is unsupported.
+Version 1.1.2 supports fresh installations and in-place upgrades from 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is unsupported.
 
 ## Choose a distribution
 
 - For a local cluster, use the source tree on Linux. `make demo` prepares a standalone orders service. `make demo-agent` starts with empty `shop/catalog` and `shop/shipping` applications. `make e2e` creates and deletes two isolated clusters. These use dedicated kubeconfigs. See [quickstart](quickstart.md).
-- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.1) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
+- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.2) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
 - The skills archive contains `agentcd-cli` and `agentcd-mcp` with `SKILL.md` and `agents/openai.yaml`. Install the desired directory intact. The skills require the CLI or a connected MCP server.
 - Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.
 
 ## Verify and load
 
-`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.1.1-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
+`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.1.2-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
 
 This example uses Linux ARM64. Substitute `amd64` for AMD64. Verify the inner contents after extraction. `images/image.txt` specifies the image tag in the bundle.
 
 ```bash
-bundle=agentcd-1.1.1-linux-arm64
+bundle=agentcd-1.1.2-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -27,7 +27,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.1.1`. The manifest uses `IfNotPresent`.
+Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.1.2`. The manifest uses `IfNotPresent`.
 
 ## Install into an existing cluster
 
@@ -100,8 +100,10 @@ Templates, parameters, configuration, IDs and evidence references can appear in 
 
 The default Deployment uses `RollingUpdate` with two replicas.
 
-- **From 1.1.0** the CRDs, RBAC and `management-v3` backup format are unchanged. Load the 1.1.1 image and rerun `deploy/install.sh` with its `AGENTCD_IMAGE`, the original cluster ID, namespace and enabled options. Update `agentctl` and restart MCP sessions so inbox validation uses the new output schema. If you copied the checkout hook example, include `checkout-hook-creds` in the rule's `resources.Secret` list.
-- **From 1.0.0** apply the 1.1.1 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts `management-v2` snapshots.
+- **From 1.1.1**, load the 1.1.2 image and set `AGENTCD_IMAGE`. Keep the original cluster ID, namespace and enabled options. Run `bash deploy/install.sh` from the new bundle. It updates the CRDs before rolling out the controller. Upgrade `agentctl` and restart MCP sessions. RBAC and the `management-v3` backup format are unchanged.
+- **To enable rebaselining**, wait for both controller replicas to finish upgrading. Grant `rebaseline` explicitly in the target's `ReleasePolicy`. Existing adoption records remain valid. Set `DeliveryApplication.spec.rebaseline` only if you need to name a version variable or map versions to artifact IDs. See the [rebaselining procedure](onboarding.md#rebaseline-an-adopted-application).
+- **From 1.1.0**, follow the same steps. If you copied the checkout hook example, include `checkout-hook-creds` in the rule's `resources.Secret` list.
+- **From 1.0.0** apply the 1.1.2 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts `management-v2` snapshots.
 - `/healthz` checks the process. `/readyz` also checks standby access to the leader. `/leaderz` succeeds only on a recovered leader. Check `kubectl -n agentcd get deployment,pod,lease` and `agentctl identity get`. Recover lost responses by original ID. Control leases and protection deadlines keep running.
 - Use `agentcd backup`, `verify-backup` and `restore` for [cold backups](resilience.md#cold-management-backup) in the same cluster. Protect workload resources, keys, RBAC and external effects separately.
 - Request retention checks run on startup and hourly. A cutoff is persisted before deletion. Active and unresolved work retains its requests. Monitor `retention status`, Kubernetes storage and [OTLP metrics](observability.md). The [retention policy](maintenance.md#retention-policy) handles history, plan revisions, delivered incidents and eligible bindings. Versioned ConfigMaps are retained by default.
