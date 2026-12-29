@@ -827,7 +827,8 @@ agentctl release plan shop/shipping <span class="hljs-attr">--release-version</s
 <li>原发起者在窗口内把同一个 <code>previewDigest</code> 与 <code>proposal.approvalDigest</code> 交给原操作。服务端校验目标、身份、操作、版本、现场预览、权限版本与有效期。启动后状态为 <code>Consumed</code>，<code>consumedBy</code> 指向执行任务。丢失回复时用原请求 ID 和原内容找回结果。发生拒绝、撤回、过期或现场变化后重新评估变更，不能用旧票批准新计划。</li>
 </ol>
 <p><a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认已接管应用的基线</a>从预览开始就需要至少一条独立核验的证据引用，<code>autonomous</code> 模式也一样。需要独立审批时，评审者应将 <code>approval_get</code> 中的 <code>proposal.rebaseline</code> 与各后端的验收证据比对，核实版本变化、资源 UID、具体差异和无法回退的限制。确认时须保留获批的理由、证据引用及其原始顺序。</p>
-<p>1.1.4 的<a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">模板变更确认</a>始终要求 <code>independent</code> 或 <code>dual</code> 审批。对照各后端变更前后的证据核实 <code>proposal.templateReconciliation</code>，检查新旧模板摘要、所有新增项、适用时的 Secret UID 和同步变化的版本变量。预览时提供 1 至 8 条不重复的 <code>sha256:</code> 引用，直到确认时都要保留原顺序。</p>
+<p><a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">模板变更确认</a>始终要求 <code>independent</code> 或 <code>dual</code> 审批。对照各后端变更前后的证据核实 <code>proposal.templateReconciliation</code>，检查新旧模板摘要、所有新增项、适用时的 Secret UID 和同步变化的版本变量。预览时提供 1 至 8 条不重复的 <code>sha256:</code> 引用，直到确认时都要保留原顺序。</p>
+<p>审核 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>时，独立计算已评审探针的摘要，与提案中的 <code>proposed.template.policy.execStartupProbe.digest</code> 核对。请勿将命令和参数写入审批意见。后续每次继承该探针的托管发布，都须针对候选镜像重新进行发布审批。</p>
 <p>以下是提案方的 CLI 示例。已读取 <code>preview</code>，并核实 <code>evidence</code> 能定位到本次版本的验收记录。评审和提交分别执行，不能以收到提案回执代替审批结果。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -1148,7 +1149,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 <h2 id="紧急恢复" data-alternate="emergency-recovery">紧急恢复<a class="anchor" aria-label="本节链接" href="#紧急恢复">#</a></h2>
 <p>优先读 <code>app_inspect(view=diagnosis)</code>、<code>run_context</code> 和 <code>rollback_readiness</code>。核实当前控制方、已完成的写入、未知副作用、来源快照及线上后端。按<a href="../../../zh/docs/applications/">回退流程</a>选择当前任务的回退或以历史任务为来源发起恢复。</p>
 <p>回退独立检查原有的 <code>rollback</code>、必要时的 <code>rollbackCreated</code>、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。</p>
-<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
+<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1190,12 +1191,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.4</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD 验收记录 · AgentCD 文档</title>
-  <meta name="description" content="使用 1.1.4 控制器、CLI 和 CRD，按确认已接管应用的模板变更操作。Issue #6 的测试会创建临时 Kind 集群，运行两个控制器副本和每个应用的两个就绪 Pod。升级测试需要先单独解压 1.1.3 发行包，确保目录包含 bi">
+  <meta name="description" content="针对 Issue #7，在临时 Kind 集群中验证 exec 启动探针。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。 make e2e-exec-startup IMAGE=agentcd:ex">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../../docs/verification/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,6 +183,72 @@ EN</a>
 </svg>
  版本</div>
         <article><h1>AgentCD 验收记录</h1>
+<h2 id="115-经审核的-exec-启动探针" data-alternate="115-reviewed-exec-startup-probes">1.1.5 经审核的 exec 启动探针<a class="anchor" aria-label="本节链接" href="#115-经审核的-exec-启动探针">#</a></h2>
+<p>针对 <a href="https://github.com/SamuelSupe/AgentCD/issues/7">Issue #7</a>，在临时 Kind 集群中验证 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>make e2e-exec-startup IMAGE=agentcd:exec-check
+old=/absolute/path/to/unpacked-agentcd-1.1.4
+AGENTCD_OLD_ROOT=<span class="hljs-string">&quot;<span class="hljs-variable">$old</span>&quot;</span> AGENTCD_OLD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat <span class="hljs-string">&quot;<span class="hljs-variable">$old</span>/images/image.txt&quot;</span>)</span>&quot;</span> \
+  make e2e-exec-startup IMAGE=agentcd:exec-check
+</code></pre>
+  </div><p>在 <code>results.jsonl</code> 核对以下结果。</p>
+<ul>
+<li>参数顺序或时序变更、单个就绪 Pod 的探针不一致、审批失效时均应拒绝。普通基线确认和只声明遥测挂载的模板确认都不能接纳新增探针。</li>
+<li>在版本不变时单独确认探针，再用另一个应用验证共享制品版本和遥测挂载的组合。核对原 Deployment、Service 和 Pod 的 UID、流量抽样、前序发布和请求重放结果。</li>
+<li>继承探针前须重新进行发布审批。验证发布转正和回退，并在移除声明后检查漂移。确认控制器日志和管理记录不含测试命令及参数，控制器无 <code>pods/exec</code> 权限。</li>
+</ul>
+<p>在 OrbStack 的 Linux ARM64 虚拟机中，用 Kind 0.30.0 分别创建单节点 Kubernetes 1.34.0 集群，测试全新安装和从 1.1.4 原地升级。每个集群运行两个控制器副本，每个应用有两个提供服务的 Pod。两轮均在 v1 上单独确认探针，在 v2 上同时确认探针、共享制品版本和遥测挂载。确认前后 Deployment 与 Service 的规格和 UID、Pod 的 UID 均未改变，发布历史保留。全新安装抽样 22 次，升级抽样 21 次，均返回预期版本。</p>
+<p>测试程序独立校验了运行中的二进制文件。控制器没有 <code>pods/exec</code> 权限。测试使用模拟探针和空的遥测 Secret。流量抽样无法覆盖两次请求之间的时段，也未验证云负载均衡或跨节点故障切换。</p>
 <h2 id="114-模板确认验收" data-alternate="114-template-reconciliation">1.1.4 模板确认验收<a class="anchor" aria-label="本节链接" href="#114-模板确认验收">#</a></h2>
 <p>使用 1.1.4 控制器、CLI 和 CRD，按<a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认已接管应用的模板变更</a>操作。<a href="https://github.com/SamuelSupe/AgentCD/issues/6">Issue #6</a> 的测试会创建临时 Kind 集群，运行两个控制器副本和每个应用的两个就绪 Pod。升级测试需要先单独解压 1.1.3 发行包，确保目录包含 <code>bin/agentctl</code> 和 <code>deploy/install.sh</code>，并在本地加载旧镜像。新镜像使用不同的标签。</p>
 <div class="code-block">
@@ -586,16 +652,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  上一篇</small>
     <strong>高可用与恢复</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#115-经审核的-exec-启动探针">1.1.5 经审核的 exec 启动探针</a><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.4</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -215,7 +215,7 @@
 </tr>
 <tr>
 <td>An external rollout added a startup probe or telemetry mount</td>
-<td><a href="../../docs/onboarding/#reconcile-an-adopted-template">Reconcile an adopted template</a> in 1.1.4.</td>
+<td><a href="../../docs/onboarding/#reconcile-an-adopted-template">Reconcile an adopted template</a>.</td>
 </tr>
 <tr>
 <td>Existing stable record, live release or recovery lock</td>
@@ -852,7 +852,7 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 <li><strong>Main container only.</strong> After confirmation, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in <code>pins</code> returns <code>EXTERNAL_PIN_REQUIRED</code>. Use a distinct self-contained image for a normal release or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.</li>
 </ul>
 <h2 id="reconcile-an-adopted-template" data-alternate="确认已接管应用的模板变更">Reconcile an adopted template<a class="anchor" aria-label="Section link" href="#reconcile-an-adopted-template">#</a></h2>
-<p>After an external rollout, use <code>app_reconcile_template</code> in 1.1.4 to accept a new HTTP startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline</a>. For other changes, follow <a href="../../docs/maintenance/#recover-an-adopted-template">template recovery</a>.</p>
+<p>After an external rollout, use <code>app_reconcile_template</code> to accept a new HTTP or <a href="../../docs/onboarding/#review-an-exec-startup-probe">exec startup probe</a>, a read-only telemetry Secret mount, or both a probe and a mount. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use <a href="../../docs/onboarding/#rebaseline-an-adopted-application">rebaseline</a>. For other changes, follow <a href="../../docs/maintenance/#recover-an-adopted-template">template recovery</a>.</p>
 <h3 id="declare-the-additions" data-alternate="声明新增项">Declare the additions<a class="anchor" aria-label="Section link" href="#declare-the-additions">#</a></h3>
 <p>Upgrade the CRDs, both controller replicas and CLI together. Start with an idle, adopted application in its original slot. Stop competing writers and wait for all backends to become ready. Merge these fields into the existing <code>DeliveryApplication</code> for <a href="../../files/examples/onboarding/shipping.yaml">shop/shipping</a>. Omit either addition if absent. The declaration describes what is already running.</p>
 <div class="code-block">
@@ -916,11 +916,127 @@ Wrap</button>
       <span class="hljs-attr">mountPath:</span> <span class="hljs-string">/etc/telemetry</span>
 </code></pre>
   </div><ul>
-<li>The main container’s <strong>startup probe</strong> must use HTTP GET on a public, canonical path and a declared numeric container port. The optional <code>initialDelaySeconds</code>, <code>timeoutSeconds</code>, <code>periodSeconds</code> and <code>failureThreshold</code> default to 0, 1, 10 and 3. Custom headers, hosts, query strings and other probe types are unsupported.</li>
+<li>For an <strong>HTTP startup probe</strong>, declare <code>startupProbe</code> with a public, canonical HTTP GET path and a declared numeric container port on the main container. The optional <code>initialDelaySeconds</code>, <code>timeoutSeconds</code>, <code>periodSeconds</code> and <code>failureThreshold</code> default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported. For an <strong>exec startup probe</strong>, replace that declaration with <code>execStartupProbe</code>. The two fields are mutually exclusive.</li>
 <li>For <strong>telemetry</strong>, use one non-optional Secret volume with default mode <code>0644</code>, no <code>items</code>, and one main-container mount with <code>readOnly: true</code> at the exact non-root path. The Secret must be in the workload namespace and have <code>immutable: true</code>. Avoid overlapping paths, <code>subPath</code>, projections, extra consumers and environment references to that Secret.</li>
 <li><strong>At least one field must be new.</strong> Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.</li>
 <li>Use the <strong>current catalog version</strong> for a template-only change. To also confirm a new literal artifact pin, follow the <a href="../../docs/onboarding/#verify-the-live-artifact">artifact checks</a> and grant <code>rebaseline</code> too. For a <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin</a>, preserve the loader binding and verify both values on every backend.</li>
 </ul>
+<h3 id="review-an-exec-startup-probe" data-alternate="审核-exec-启动探针">Review an exec startup probe<a class="anchor" aria-label="Section link" href="#review-an-exec-startup-probe">#</a></h3>
+<p>Version 1.1.5 adds <code>execStartupProbe</code>. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> first. In 1.1.4, template reconciliation supports only HTTP startup probes. Review the main container’s complete <code>startupProbe</code> object from a trusted manifest. Hashing a copy from the live cluster alone cannot establish what was approved.</p>
+<p>For example, save this synthetic probe as <code>reviewed-probe.json</code>. Supply only the object inside <code>startupProbe</code>.</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;exec&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;command&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-punctuation">[</span><span class="hljs-string">&quot;/app/check&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-string">&quot;ready&quot;</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;periodSeconds&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">5</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;failureThreshold&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">6</span><span class="hljs-punctuation">}</span>
+</code></pre>
+  </div><p>Run <code>agentctl exec-probe-digest -f reviewed-probe.json</code> offline, or use <code>-f -</code> to read JSON from stdin. Supply one object up to 2 MiB. Write numeric settings as JSON integers without a decimal point or exponent. The command prints one <code>sha256:</code> digest with 64 lowercase hex digits. For this example, merge the following fields into the application, retaining <code>telemetry</code> if applicable.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">templateReconciliation:</span>
+    <span class="hljs-attr">execStartupProbe:</span>
+      <span class="hljs-attr">digest:</span> <span class="hljs-string">sha256:aca21cd7c514812d32f65218d9c92cf75f02fd5e7bb01d608845d74118f92f79</span>
+</code></pre>
+  </div><p>The digest preserves the exact argument array, including whitespace, order and argument boundaries. Omitted <code>initialDelaySeconds</code>, <code>timeoutSeconds</code>, <code>periodSeconds</code>, <code>successThreshold</code> and <code>failureThreshold</code> default to 0, 1, 10, 1 and 3. A startup probe requires <code>successThreshold: 1</code>. Only an explicit <code>terminationGracePeriodSeconds</code> is included. The CLI and controller hash the normalized object with SHA-256 using Go’s <code>encoding/json.Marshal</code> on maps (compact JSON, sorted keys, default HTML escaping).</p>
+<p>Compare <code>proposed.template.policy.execStartupProbe.digest</code> with the offline result. The Deployment and every serving Pod must match. Each main container must be running, ready and have <code>started: true</code>. AgentCD never runs the probe or needs <code>pods/exec</code>. Keep commands and arguments out of the policy, requests, reasons and evidence references. Supply the independent evidence below even when the digest matches.</p>
+<p>After confirmation, a mismatch on even one serving Pod causes drift. Inspection withholds the observed version even if the image still matches. Before restoring an old image in a reused Deployment, AgentCD also checks that the probe still matches the reviewed digest.</p>
 <h3 id="authorize-the-operation" data-alternate="授予操作权限">Authorize the operation<a class="anchor" aria-label="Section link" href="#authorize-the-operation">#</a></h3>
 <p>Add this rule to <code>ReleasePolicy.spec.rules</code> alongside the operator's existing <code>read</code>, <code>deploy</code>, <code>service</code>, <code>endpoints</code> and applicable image, replica, configuration and route permissions. Name the current Deployment and the telemetry Secret explicitly in the same rule as <code>reconcileTemplate</code>. Wildcards do not opt in. Give each <a href="../../docs/autonomy/#from-preview-to-execution">independent reviewer</a> a separate identity with <code>read</code> and <code>approve</code> for this application. Use <code>independent</code> for one vote or <code>dual</code> for two.</p>
 <div class="code-block">
@@ -1235,6 +1351,7 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
   </div><p>Expect <code>TemplateReconciled</code>, <code>stableVerified=true</code> and a healthy inspection. Inspect <code>run.release.templateReconciliation</code> for the retained preview. Even at the same version, the generation advances and history links to the prior run. That entry remains audit evidence with no direct rollback. For a lost response, reuse the original request ID and payload. If the preview goes stale, recheck live state, withdraw any pending or approved proposal, then preview and review again.</p>
 <p>Patrol and cutover checks keep verifying the confirmed fields even if the declaration is removed. Replacing a Secret under the same name changes its UID and causes drift. A later eligible self-contained release inherits the confirmed fields. Include the telemetry Secret in the <code>deploy</code> rules for the candidate and the rollback destination. An existing slot must already have those fields. A later promotion can roll back to this verified baseline. <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">Shared pin restrictions</a> still apply.</p>
+<p>Every managed release inheriting a confirmed exec probe needs a fresh <code>mode=release</code> approval under <code>independent</code> or <code>dual</code>. Disabling approval blocks planning with <code>APPROVAL_REQUIRED</code>. Check <code>proposal.execStartupProbeDigest</code> alongside <code>proposal.image</code> because the same path can resolve to a different executable. Rollback retains the existing restore permissions and checks the destination’s binding.</p>
 <p>See the <a href="../../docs/api/">API reference</a> and <a href="../../docs/observability/">platform observability</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/operations/">
@@ -1273,16 +1390,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>Applications and releases</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#multi-port-and-loadbalancer-blue-green-adoption">Multi-port and LoadBalancer blue-green adoption</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a><a class="h2" href="#rebaseline-an-adopted-application">Rebaseline an adopted application</a><a class="h3" href="#verify-the-live-artifact">Verify the live artifact</a><a class="h3" href="#share-a-pin-with-an-init-container">Share a pin with an init container</a><a class="h3" href="#preview-review-and-apply">Preview, review and apply</a><a class="h2" href="#reconcile-an-adopted-template">Reconcile an adopted template</a><a class="h3" href="#declare-the-additions">Declare the additions</a><a class="h3" href="#authorize-the-operation">Authorize the operation</a><a class="h3" href="#preview-review-and-confirm">Preview, review and confirm</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#choose-an-entry-point">Choose an entry point</a><a class="h2" href="#administrator-setup">Administrator setup</a><a class="h3" href="#poll-the-registry-from-the-leader">Poll the registry from the leader</a><a class="h3" href="#register-from-ci">Register from CI</a><a class="h2" href="#adoption-procedure">Adoption procedure</a><a class="h3" href="#multi-port-and-loadbalancer-blue-green-adoption">Multi-port and LoadBalancer blue-green adoption</a><a class="h3" href="#scope-and-rejection-conditions">Scope and rejection conditions</a><a class="h2" href="#rebaseline-an-adopted-application">Rebaseline an adopted application</a><a class="h3" href="#verify-the-live-artifact">Verify the live artifact</a><a class="h3" href="#share-a-pin-with-an-init-container">Share a pin with an init container</a><a class="h3" href="#preview-review-and-apply">Preview, review and apply</a><a class="h2" href="#reconcile-an-adopted-template">Reconcile an adopted template</a><a class="h3" href="#declare-the-additions">Declare the additions</a><a class="h3" href="#review-an-exec-startup-probe">Review an exec startup probe</a><a class="h3" href="#authorize-the-operation">Authorize the operation</a><a class="h3" href="#preview-review-and-confirm">Preview, review and confirm</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

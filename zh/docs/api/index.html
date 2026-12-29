@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent 接入契约 · AgentCD 文档</title>
-  <meta name="description" content="1.1.4 的 agentctl schema 输出默认的 15 个 MCP 工具。agentctl schema --all 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。agentctl schema app_reconcile_template 可单独">
+  <meta name="description" content="1.1.5 的 agentctl schema 输出默认的 15 个 MCP 工具。agentctl schema --all 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。agentctl schema app_reconcile_template 可单独">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../../docs/api/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,7 +222,7 @@ EN</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>1.1.4 的 <code>agentctl schema</code> 输出默认的 15 个 MCP 工具。<code>agentctl schema --all</code> 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。<code>agentctl schema app_reconcile_template</code> 可单独查询一对输入输出定义。<code>agentctl openapi</code> 列出 41 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
+  </nav><p>1.1.5 的 <code>agentctl schema</code> 输出默认的 15 个 MCP 工具。<code>agentctl schema --all</code> 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。<code>agentctl schema app_reconcile_template</code> 可单独查询一对输入输出定义。<code>agentctl openapi</code> 列出 41 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
 <p>自 1.1.2 起，<code>onboarding</code> 角色提供 <code>app_rebaseline</code>。1.1.3 新增<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">共享制品版本</a>校验，调用参数不变。先<a href="../../../zh/docs/operations/#主备切换和维护">升级 CRD、控制器和 CLI</a>，再单独授予 <code>rebaseline</code> 权限。</p>
 <h2 id="接口速查" data-alternate="operation-lookup">接口速查<a class="anchor" aria-label="本节链接" href="#接口速查">#</a></h2>
 <p>表中列出无条件必填项。互斥的参数组合、条件必填字段、枚举、长度和分页上限见对应工具的 JSON Schema。CLI 用 <code>namespace/app</code> 表示应用，复杂输入可传 <code>-f</code>。HTTP 将路径参数放在 URL 中，其余查询字段放在查询字符串中，变更字段放在 JSON 正文中。</p>
@@ -495,12 +495,14 @@ EN</a>
 <li>成功时返回 <code>outcome.deliveryOutcome=Rebaselined</code> 和 <code>outcome.driftStatus=Healthy</code>。在 <code>run_context(view=full).run.release.rebaseline</code> 查看审计记录，在 <code>release_history</code> 的 <code>from</code> 查看先前版本。完成后再次核对应用现场。</li>
 </ol>
 <h3 id="确认模板新增项" data-alternate="confirm-template-additions">确认模板新增项<a class="anchor" aria-label="本节链接" href="#确认模板新增项">#</a></h3>
-<p>1.1.4 支持<a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认已接管应用的模板变更</a>。先查看 <code>app_inspect(view=permissions).canReconcileTemplatePlan</code>，预览仍会核验全部授权和现场资源。要通过 MCP 完成全流程，启用 <code>onboarding,approval</code> 角色。</p>
+<p><a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认已接管应用的模板变更</a>前，先查看 <code>app_inspect(view=permissions).canReconcileTemplatePlan</code>，预览仍会核验全部授权和现场资源。要通过 MCP 完成全流程，启用 <code>onboarding,approval</code> 角色。</p>
+<p>对于 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>，管理员在应用中声明 <code>spec.templateReconciliation.execStartupProbe.digest</code>。将已审核的探针对象以 JSON 格式交给 <code>agentctl exec-probe-digest -f FILE</code> 或 <code>-f -</code> 离线计算摘要。该计算没有 HTTP 或 MCP 接口。确认请求参数保持不变，须分别核对 <code>proposed.template.policy.execStartupProbe.digest</code> 和 <code>evidenceRefs</code>。Deployment 或任一后端的探针摘要不符时返回 HTTP 409 <code>TEMPLATE_CONFLICT</code>，不显示命令。</p>
 <ol>
 <li>以 <code>mode=preview</code> 调用 <code>app_reconcile_template</code>，不带请求 ID。传入 <code>target</code>、<code>releaseVersion</code>（可为当前版本）和 1 至 8 条符合 <code>^sha256:[0-9a-f]{64}$</code> 的不重复 <code>evidenceRefs</code>。对照现场核验结果检查 <code>templateChange.previousDigest</code> 和 <code>proposedDigest</code>、<code>proposed.template.policy</code>、适用时的 <code>secretUid</code>、<code>differences</code>、<code>backends</code> 与 <code>liveDigest</code>。</li>
 <li>以 <code>approval_request(mode=reconcileTemplate)</code> 提案，沿用同一目标、版本及原顺序的引用，加上 <code>previewDigest</code> 和 <code>reason</code>。必须采用独立或双人审批。审批人核对 <code>approval_get.proposal.templateReconciliation</code> 后用 <code>approval_review</code> 投票。</li>
 <li>原提案人以 <code>mode=apply</code> 调用 <code>app_reconcile_template</code>，提交获批的参数和 <code>approvalDigest</code>。缺少审批摘要时返回 HTTP 400 <code>INVALID_ARGUMENT</code>。每次 HTTP 变更各用一个 <code>Idempotency-Key</code>。成功后检查 <code>outcome.deliveryOutcome=TemplateReconciled</code>，在 <code>run_context(view=full).run.release.templateReconciliation</code> 查预览，在 <code>release_history</code> 查前序基线和 <code>rollbackAvailable=false</code>。</li>
 </ol>
+<p>后续托管发布若继承已确认的 exec 探针，须核对 <code>approval_get.proposal.execStartupProbeDigest</code> 和候选镜像。未启用独立或双人审批时，权限视图显示 <code>canPlan=false</code>，<code>release_plan</code> 返回 <code>APPROVAL_REQUIRED</code>。共享制品版本限制仍然有效，此时托管发布返回 <code>EXTERNAL_PIN_REQUIRED</code>。</p>
 <h3 id="回退" data-alternate="rollback">回退<a class="anchor" aria-label="本节链接" href="#回退">#</a></h3>
 <p><code>release_rollback</code> 只选择下表中的一种形式。三种形式保留各自的授权检查和目标约束。响应丢失后，按最初的业务请求 ID 查询。</p>
 <div class="table-scroll" tabindex="0"><table><thead>
@@ -1149,12 +1151,12 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.4</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

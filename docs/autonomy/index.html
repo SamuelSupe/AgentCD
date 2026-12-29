@@ -821,7 +821,8 @@ Wrap</button>
 <li>Within the window, the initiator submits the original operation with the exact preview and <code>proposal.approvalDigest</code>. The server verifies target, identity, operation, version, live preview, authorization version and validity. <code>Consumed</code> links to <code>consumedBy</code>. Recover by original ID and content. Reassess rejection, withdrawal, expiry or drift.</li>
 </ol>
 <p><a href="../../docs/onboarding/#rebaseline-an-adopted-application">Rebaselining an adopted application</a> requires at least one independent evidence reference starting at preview, even in <code>autonomous</code> mode. For independent approval, reviewers should compare <code>proposal.rebaseline</code> in <code>approval_get</code> with the evidence for each backend. Check the version change, resource UIDs, differences and lack of rollback. The initiator must keep the approved reason and the evidence references in their original order when applying.</p>
-<p><a href="../../docs/onboarding/#reconcile-an-adopted-template">Template reconciliation</a> in 1.1.4 always requires <code>independent</code> or <code>dual</code> approval. Compare <code>proposal.templateReconciliation</code> with the before-and-after evidence on every backend. Check both digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct <code>sha256:</code> references at preview and preserve their order through confirmation.</p>
+<p><a href="../../docs/onboarding/#reconcile-an-adopted-template">Template reconciliation</a> always requires <code>independent</code> or <code>dual</code> approval. Compare <code>proposal.templateReconciliation</code> with the before-and-after evidence on every backend. Check both template digests, all additions, the Secret UID if present and any simultaneous pin changes. Supply 1–8 distinct <code>sha256:</code> references at preview and preserve their order through confirmation.</p>
+<p>For an <a href="../../docs/onboarding/#review-an-exec-startup-probe">exec startup probe</a>, independently compute the reviewed probe digest and compare it with <code>proposed.template.policy.execStartupProbe.digest</code> in the proposal. Keep the command and arguments out of review text. Each later managed release inheriting the probe requires a new release approval covering the candidate image.</p>
 <p>The initiator creates a proposal with the reviewed preview and external evidence.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -1141,7 +1142,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.4/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1183,12 +1184,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

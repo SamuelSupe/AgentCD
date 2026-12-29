@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD verification · AgentCD Docs</title>
-  <meta name="description" content="Use the template reconciliation guide with the 1.1.4 controller, CLI and CRDs. The issue #6 suite uses a disposable Kind">
+  <meta name="description" content="For issue #7, run the exec probe suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Lin">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,6 +183,72 @@
 </svg>
  Release</div>
         <article><h1>AgentCD verification</h1>
+<h2 id="115-reviewed-exec-startup-probes" data-alternate="115-经审核的-exec-启动探针">1.1.5 reviewed exec startup probes<a class="anchor" aria-label="Section link" href="#115-reviewed-exec-startup-probes">#</a></h2>
+<p>For <a href="https://github.com/SamuelSupe/AgentCD/issues/7">issue #7</a>, run the <a href="../../docs/onboarding/#review-an-exec-startup-probe">exec probe</a> suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Linux release separately and load its controller image locally.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>make e2e-exec-startup IMAGE=agentcd:exec-check
+old=/absolute/path/to/unpacked-agentcd-1.1.4
+AGENTCD_OLD_ROOT=<span class="hljs-string">&quot;<span class="hljs-variable">$old</span>&quot;</span> AGENTCD_OLD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat <span class="hljs-string">&quot;<span class="hljs-variable">$old</span>/images/image.txt&quot;</span>)</span>&quot;</span> \
+  make e2e-exec-startup IMAGE=agentcd:exec-check
+</code></pre>
+  </div><p>Check <code>results.jsonl</code> for the following outcomes.</p>
+<ul>
+<li>Reject reordered arguments, changed timings, a divergent ready Pod and stale approvals. Check that ordinary rebaseline and a telemetry-only declaration cannot accept the probe.</li>
+<li>Confirm the probe alone at the same version, then verify a separate application with shared pins and a telemetry mount. Check the original Deployment, Service and Pod UIDs, sampled traffic, release parent and replay behavior.</li>
+<li>Require a new release approval before inheriting the probe. Verify promotion and rollback, then check drift after removing the declaration. Check that controller logs and management records omit the test command and arguments and that the controller cannot use <code>pods/exec</code>.</li>
+</ul>
+<p>We tested a fresh install and an in-place upgrade from 1.1.4 on separate single-node Kubernetes 1.34.0 clusters in OrbStack (Linux ARM64, Kind 0.30.0). Each cluster ran two controller replicas and two serving Pods per application. Each run confirmed the probe alone on v1 and the probe with a shared artifact pin and telemetry mount on v2. Deployment and Service specs and UIDs, Pod UIDs and release history were preserved. All 22 fresh-install samples and 21 upgrade samples returned the expected versions during confirmation.</p>
+<p>The test harness independently checked the running binaries. The controller had no <code>pods/exec</code> permission. The probe was synthetic and the telemetry Secret was empty. Traffic samples do not cover the intervals between requests, cloud load balancers or cross-node failover.</p>
 <h2 id="114-template-reconciliation" data-alternate="114-模板确认验收">1.1.4 template reconciliation<a class="anchor" aria-label="Section link" href="#114-template-reconciliation">#</a></h2>
 <p>Use the <a href="../../docs/onboarding/#reconcile-an-adopted-template">template reconciliation guide</a> with the 1.1.4 controller, CLI and CRDs. The <a href="https://github.com/SamuelSupe/AgentCD/issues/6">issue #6</a> suite uses a disposable Kind cluster, two controller replicas and two ready Pods per application. For the upgrade run, unpack the 1.1.3 release into a separate directory containing <code>bin/agentctl</code> and <code>deploy/install.sh</code>. Load the old image locally. Build the new image under a different tag.</p>
 <div class="code-block">
@@ -586,16 +652,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#115-reviewed-exec-startup-probes">1.1.5 reviewed exec startup probes</a><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.4</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.4">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
