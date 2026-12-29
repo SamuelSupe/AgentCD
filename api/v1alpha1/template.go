@@ -4,7 +4,13 @@ package v1alpha1
 // the main container. It does not instruct AgentCD to patch a workload.
 type TemplatePolicy struct {
 	StartupProbe *HTTPStartupProbe `json:"startupProbe,omitempty"`
-	Telemetry    *TelemetryMount   `json:"telemetry,omitempty"`
+	// ExecStartupProbeDigest pins the entire admitted probe, including argv.
+	ExecStartupProbeDigest string          `json:"execStartupProbeDigest,omitempty"`
+	Telemetry              *TelemetryMount `json:"telemetry,omitempty"`
+}
+
+func (p TemplatePolicy) HasStartupProbe() bool {
+	return p.StartupProbe != nil || p.ExecStartupProbeDigest != ""
 }
 
 // Zero timing values refer to the Kubernetes HTTP startup probe defaults.

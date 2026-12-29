@@ -86,3 +86,21 @@ func TestTemplateReconciliationDeclaration(t *testing.T) {
 		}
 	}
 }
+
+func TestExecStartupProbeDeclaration(t *testing.T) {
+	app := hookTestBGApp(nil)
+	app.TemplateReconciliation = &v.TemplatePolicy{ExecStartupProbeDigest: v.Hash("reviewed probe")}
+	if err := Application(app); err != nil {
+		t.Fatal(err)
+	}
+	app.TemplateReconciliation.StartupProbe = &v.HTTPStartupProbe{Path: "/health", Port: 8080}
+	if Application(app) == nil {
+		t.Fatal("accepted both HTTP and exec startup probes")
+	}
+	for _, digest := range []string{"abc", "sha256:" + v.Hash("probe"), "A" + v.Hash("probe")[1:]} {
+		app.TemplateReconciliation = &v.TemplatePolicy{ExecStartupProbeDigest: digest}
+		if Application(app) == nil {
+			t.Fatal("accepted invalid exec probe digest")
+		}
+	}
+}

@@ -52,11 +52,19 @@ func checkTemplateDeployment(ctx context.Context, auth policy.Access, actor stri
 	return nil
 }
 
-func verifyTemplateChange(prev v.VersionRef, obs v.RebaselineObservation) {
+func verifyTemplateChange(prev v.VersionRef, cfg *v.TemplatePolicy, obs v.RebaselineObservation) {
 	change, next := obs.TemplateChange, obs.Proposed
+	old := ct.Deref(prev.Template).Policy
+	pin := old.ExecStartupProbeDigest
+	if cfg != nil && cfg.HasStartupProbe() {
+		fail(old.HasStartupProbe() && pin != cfg.ExecStartupProbeDigest, 409, "TEMPLATE_CONFLICT", "the verified startup probe cannot be changed")
+		pin = cfg.ExecStartupProbeDigest
+	}
 	fail(change == nil || !ct.IsHex64(change.PreviousDigest) || !ct.IsHex64(change.ProposedDigest) ||
 		change.PreviousDigest == change.ProposedDigest || next.Template == nil || next.Image != prev.Image ||
-		next.ConfigDigest != prev.ConfigDigest || next.Template.Policy.StartupProbe == nil && next.Template.Policy.Telemetry == nil ||
+		next.ConfigDigest != prev.ConfigDigest || !next.Template.Policy.HasStartupProbe() && next.Template.Policy.Telemetry == nil ||
+		next.Template.Policy.ExecStartupProbeDigest != pin ||
+		pin != "" && (!ct.IsHex64(pin) || next.Template.ProbeDigest != pin || next.Template.Policy.StartupProbe != nil) ||
 		next.Template.Policy.Telemetry != nil && next.Template.SecretUID == "",
 		409, "TEMPLATE_CONFLICT", "missing or inconsistent template verification")
 }

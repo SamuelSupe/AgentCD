@@ -85,3 +85,29 @@ func TestHistoricalRollbackArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestExecProbeDigest(t *testing.T) {
+	// The helper and unstructured Kubernetes objects must agree even for
+	// shell operators, JSON whitespace and a different key order.
+	want := v.Digest(map[string]any{"exec": map[string]any{"command": []any{"check", "a&&b", ""}}, "periodSeconds": int64(10)})
+	got, err := execProbeDigest(strings.NewReader(`{ "periodSeconds":10, "exec": {"command":["check","a&&b",""]} }`))
+	if err != nil || got != want {
+		t.Fatal("offline digest disagrees with the admitted object")
+	}
+	for _, input := range []string{
+		`{"exec":{"command":["private"]},"exec":{"command":["other"]}}`,
+		`{"exec":{"command":["private"]}} {}`,
+		`{"exec":{"command":["private"]},"timeoutSeconds":0}`,
+		`{"exec":{"command":["private"]},"successThreshold":2}`,
+		`{"exec":{"command":["private"]},"periodSeconds":1.5}`,
+		`{"exec":{"command":["private"]},"initialDelaySeconds":-1}`,
+		`{"exec":{"command":["private"]},"unknown":1}`,
+		`{"exec":{"command":["private"]}`,
+		`{"exec":{"command":["","private"]}}`,
+	} {
+		got, err := execProbeDigest(strings.NewReader(input))
+		if err == nil || got != "" || strings.Contains(err.Error(), "private") {
+			t.Fatal("invalid input must fail without disclosing probe contents")
+		}
+	}
+}

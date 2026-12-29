@@ -222,7 +222,7 @@ agentctl release history shop/shipping
 
 ## 确认已接管应用的模板变更
 
-外部滚动更新完成后，1.1.4 可通过 `app_reconcile_template` 确认新增的 HTTP 启动探针、只读遥测 Secret 挂载或两者。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
+外部滚动更新完成后，可通过 `app_reconcile_template` 确认新增的 HTTP 或 exec 启动探针、只读遥测 Secret 挂载或两者。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
 
 ### 声明新增项
 
@@ -239,10 +239,23 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- 主容器的**启动探针**必须使用 HTTP GET，指定公开的规范路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机、查询参数或其他类型的探针。
+- 主容器的 **HTTP 启动探针**必须使用 HTTP GET，指定公开的规范路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。
+- 对于 **exec 启动探针**，将整个 `startupProbe` 声明替换为 `execStartupProbeDigest: "<64 位小写十六进制摘要>"`。CRD、控制器和 CLI 均须支持此字段。原版 1.1.4 只支持 HTTP。不要把命令或参数写入声明、证据或工单。
 - **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷为必需，使用默认权限 `0644`，不设 `items`。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。
 - 探针和挂载中**至少有一项是新增的**。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。
 - 只改模板时，**制品版本**填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按[制品核验步骤](#核对现场和制品)检查并另授 `rebaseline` 权限。[与初始化容器共享制品版本](#与初始化容器共享制品版本)时须保持原绑定，逐个核实后端的两处版本值。
+
+### 核对已有的 exec 启动探针
+
+根据可信的发布清单，核对主容器经准入后的完整 `startupProbe` 对象，包括参数顺序和 Kubernetes 补齐的默认值。在受控环境中仅将该对象的 JSON 传入标准输入。
+
+```sh
+agentctl exec-probe-digest < reviewed-startup-probe.json
+```
+
+离线工具使用 Go 的 `encoding/json.Marshal` 序列化非结构化对象，按键排序且不附加换行，再输出 SHA-256 摘要。保留原有字段的省略状态。重复键、额外的探测方式或未知字段都会被拒绝。仅与现网匹配不足以证明可以批准。低熵参数可通过摘要猜测，探针中不得包含凭据。
+
+控制器核对 Deployment 和每个提供服务的 Pod，不执行探针命令。参数、时间配置或准入结果有变化时，确认会被阻止。确认后移除声明仍会保留原绑定。如需变更已确认的探针，请遵循[模板恢复流程](maintenance.md#恢复已接管应用的模板)。
 
 ### 授予操作权限
 

@@ -458,7 +458,11 @@ spec:
               templateReconciliation:
                 type: object
                 minProperties: 1
+                x-kubernetes-validations:
+                - rule: "!(has(self.startupProbe) && has(self.execStartupProbeDigest))"
+                  message: Choose one startup probe type
                 properties:
+                  execStartupProbeDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
                   startupProbe:
                     type: object
                     required: [path, port]

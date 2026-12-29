@@ -220,7 +220,7 @@ Normal releases inherit the original Pod template. The following rules prevent a
 
 ## Reconcile an adopted template
 
-After an external rollout, use `app_reconcile_template` in 1.1.4 to accept a new HTTP startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
+After an external rollout, use `app_reconcile_template` to accept a new HTTP or exec startup probe, a read-only telemetry Secret mount, or both. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
 
 ### Declare the additions
 
@@ -237,10 +237,23 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- The main container’s **startup probe** must use HTTP GET on a public, canonical path and a declared numeric container port. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts, query strings and other probe types are unsupported.
+- The main container’s **HTTP startup probe** must use HTTP GET on a public, canonical path and a declared numeric container port. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported.
+- For an **exec startup probe**, replace the entire `startupProbe` declaration with `execStartupProbeDigest: "<64 lowercase hex digits>"`. This requires a CRD, controller and CLI with exec support. Stock 1.1.4 only supports HTTP. Keep commands and arguments out of declarations, evidence and tickets.
 - For **telemetry**, use one non-optional Secret volume with default mode `0644`, no `items`, and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret.
 - **At least one field must be new.** Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.
 - Use the **current catalog version** for a template-only change. To also confirm a new literal artifact pin, follow the [artifact checks](#verify-the-live-artifact) and grant `rebaseline` too. For a [shared pin](#share-a-pin-with-an-init-container), preserve the loader binding and verify both values on every backend.
+
+### Review an existing exec startup probe
+
+Review the admitted main container’s complete `startupProbe` object against the trusted rollout manifest, including the ordered arguments and Kubernetes defaults. Pass just that JSON object on standard input in a private environment.
+
+```sh
+agentctl exec-probe-digest < reviewed-startup-probe.json
+```
+
+The offline helper prints the SHA-256 digest of the unstructured object serialized by Go’s `encoding/json.Marshal` with sorted map keys and no trailing newline. Preserve omitted fields exactly. The helper rejects duplicate keys, extra handlers and unknown fields. Never approve a digest solely because it matches the live workload. A digest can reveal guessable inputs, so keep credentials out of probes.
+
+The controller compares the reviewed digest with the Deployment and each serving Pod. It never executes the probe. A changed argument, timing or admission mutation blocks confirmation. Once confirmed, the binding survives removal of the declaration. Changing the probe requires [template recovery](maintenance.md#recover-an-adopted-template).
 
 ### Authorize the operation
 

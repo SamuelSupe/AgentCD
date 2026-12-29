@@ -190,7 +190,7 @@ agentctl app inspect shop/catalog --view live
 
 An added `volume` or `volumeMount` changes the adopted fingerprint, even for a reviewed, read-only telemetry mount. The recorded UID and digest cannot reconstruct the original template. A `rebaseline` grant covers artifact changes only.
 
-In 1.1.4, if the only additions are a supported HTTP startup probe, a read-only telemetry mount or both, follow [template reconciliation](onboarding.md#reconcile-an-adopted-template) to keep them after independent review. A new artifact pin may be confirmed at the same time. For 1.1.3 or any unsupported changes, use the recovery steps below.
+If the only additions are a supported startup probe, a read-only telemetry mount or both, follow [template reconciliation](onboarding.md#reconcile-an-adopted-template) to keep them after independent review. A new artifact pin may be confirmed at the same time. For 1.1.3 or any unsupported changes, use the recovery steps below.
 
 1. Pause competing writers. Compare the live Deployment with the last confirmed manifest from your deployment system. Review the volume source, mount path and affected containers. Obtain separate authorization for the workload change.
 2. If you can remove the mount, use that system to restore the confirmed template in place. To keep a verified new artifact, retain only the supported version changes relative to that template. Preserve Deployment and Service UIDs and selectors. Expect a rollout when the Pod template changes.

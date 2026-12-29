@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	j2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"io"
@@ -59,6 +60,7 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl notification status NAMESPACE/APP [--policy NAME] [--destination NAME] [--lane standard|incident] [--run-id RUN] [--event-id ID]
   agentctl notification control NAMESPACE/APP -f control.json
 
+  agentctl exec-probe-digest < startupProbe.json    (offline)
   agentctl skill list | skill get [cli|mcp]    (English, offline)
   agentctl schema [--all|TOOL] | openapi | version
   agentctl mcp [--roles approval,collaboration,operations,diagnostics,onboarding,management,artifacts,governance|all]
@@ -89,6 +91,9 @@ func run(ctx context.Context, argv []string) (err error) {
 	switch argv[0] {
 	case "version", "--version":
 		return writeOut(version + "\n")
+	case "exec-probe-digest":
+		contract.Ensure(len(argv) == 1, v.Err(400, "INVALID_ARGUMENT", "supply one startup probe on stdin"))
+		return writeOut(contract.Must(execProbeDigest(os.Stdin)) + "\n")
 	case "openapi":
 		return enc.Encode(contract.OpenAPI(version))
 	case "schema":
@@ -126,6 +131,21 @@ func run(ctx context.Context, argv []string) (err error) {
 	contract.Check(perr)
 	return writeOut(string(contract.Must(contract.Must(client.New(cfg)).Call(ctx, op, args))) + "\n")
 }
+
+// Keep potentially sensitive probe arguments off the command line. JSON v2
+// rejects duplicate keys. Never forward parser errors or input to the client.
+func execProbeDigest(r io.Reader) (string, error) {
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	var probe map[string]any
+	if err == nil && len(data) <= limit && j2.Unmarshal(data, &probe) == nil {
+		if digest := contract.ExecStartupProbeDigest(probe); digest != "" {
+			return digest, nil
+		}
+	}
+	return "", v.Err(400, "INVALID_ARGUMENT", "expected a single exec startupProbe JSON object on stdin (up to 1 MiB)")
+}
+
 func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args contract.Args, err error) {
 	defer contract.Catch(&err)
 	pos := ""

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	v "agentcd/api/v1alpha1"
+	c "agentcd/internal/contract"
 )
 
 // Only public, canonical paths can appear in the reviewed declaration.
@@ -19,8 +20,11 @@ func ValidateTemplatePolicy(app v.Application) error {
 	if p == nil {
 		return nil
 	}
-	if p.Telemetry == nil && p.StartupProbe == nil {
-		return Invalid("declare a startupProbe or telemetry mount for template reconciliation")
+	if p.Telemetry == nil && !p.HasStartupProbe() {
+		return Invalid("declare a startup probe or telemetry mount for template reconciliation")
+	}
+	if d := p.ExecStartupProbeDigest; d != "" && (p.StartupProbe != nil || !c.IsHex64(d)) {
+		return Invalid("use a single HTTP startupProbe or a lowercase SHA-256 execStartupProbeDigest")
 	}
 	if h := p.StartupProbe; h != nil {
 		if !templatePath(h.Path) || !slices.ContainsFunc(app.EffectivePorts(), func(port v.PortSpec) bool { return h.Port == port.ContainerPort }) ||

@@ -1,5 +1,7 @@
 """Real-cluster template reconciliation, optionally starting on AgentCD v1.1.3."""
 from contextlib import closing
+import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -13,6 +15,8 @@ from rebaseline import PATH as ARTIFACT
 from rebaseline import check_traffic, install, serve, setup, shared_loader, verify_binary
 
 SHARED = "parcel"
+EXEC = "freight"
+EXEC_PROBE = {"exec": {"command": ["/bin/busybox", "test", "-x", "/artifact/orders"]}}
 PATH = "apps/reconcile-template"
 TOOL = "app_reconcile_template"
 SECRET = "fixture-telemetry"
@@ -67,7 +71,7 @@ def rollout(folder, name, version, probe, mount):
         pin["value"] = version
     app.pop("startupProbe", None)
     if probe:
-        app["startupProbe"] = {"httpGet": PROBE}
+        app["startupProbe"] = EXEC_PROBE if name == EXEC else {"httpGet": PROBE}
     volumes = [v for v in spec.get("volumes", []) if v["name"] != MOUNT["name"]]
     mounts = [m for m in app.pop("volumeMounts", []) if m["name"] != MOUNT["name"]]
     if mount:
@@ -84,10 +88,11 @@ def rollout(folder, name, version, probe, mount):
 def matrix(folder, loader, next_image):
     setup(folder, loader, next_image)
     host = get("pod", "artifacts", "shop")["status"]["podIP"]
-    install(SHARED, loader, next_image, shared_loader(loader, host, "v1", "v1"))
-    patch("deliveryapplication", "shop." + SHARED,
-          {"rebaseline": {"versionEnv": "BINARY_VERSION", "initContainer": "fetch"}})
-    states = {name: adopt(name, folder) for name in (APP, SHARED)}
+    for name in (SHARED, EXEC):
+        install(name, loader, next_image, shared_loader(loader, host, "v1", "v1"))
+        patch("deliveryapplication", "shop." + name,
+              {"rebaseline": {"versionEnv": "BINARY_VERSION", "initContainer": "fetch"}})
+    states = {name: adopt(name, folder) for name in (APP, SHARED, EXEC)}
     previews = {}
     for name in (APP, SHARED):
         pins = rollout(folder, name, "v2", False, False)
@@ -105,6 +110,8 @@ def matrix(folder, loader, next_image):
     # Keep the combined v2 rollout in place. The main-only app returns to its
     # original artifact with both safeguards added, exercising same-version use.
     previews[APP] = rollout(folder, APP, "v1", True, True)
+    previews[EXEC] = rollout(folder, EXEC, "v2", True, True)
+    assert http(ARTIFACT, previews[EXEC], status=409)["error"]["code"] == "REBASELINE_CONFLICT"
     return states, previews
 
 
@@ -143,7 +150,7 @@ def authorize(name, args):
     operator["resources"]["Secret"] = [SECRET]
     operator["actions"].remove("rebaseline")
     patch("releasepolicy", rule_name, policy)
-    if name == SHARED:
+    if name != APP:
         assert http(PATH, args, status=403)["error"]["code"] == "FORBIDDEN"
         operator["actions"].append("rebaseline")
         patch("releasepolicy", rule_name, policy)
@@ -209,7 +216,7 @@ def reject_stale(client, args, before):
          extraDeploymentChangeRejected=True, staleApprovalRejected=True, oldBaselineIntact=True)
 
 
-def confirm(client, node, name, args, before, secret_uid):
+def confirm(client, node, name, args, before, secret_uid, policy=POLICY):
     version = args["releaseVersion"]
     snapshot = originals(name)
     url = "http://" + snapshot[0][1][1]["clusterIP"] + ":8080/" + name
@@ -223,9 +230,9 @@ def confirm(client, node, name, args, before, secret_uid):
         digests = info["templateChange"]
         assert digests["previousDigest"] and digests["proposedDigest"] != digests["previousDigest"]
         assert info["proposed"]["template"]["secretUid"] == secret_uid
-        assert info["proposed"]["template"]["policy"] == POLICY
+        assert info["proposed"]["template"]["policy"] == policy
         fields = {"containers[app].startupProbe", "volumes[telemetry]", "containers[app].volumeMounts[telemetry]"}
-        if name == SHARED:
+        if name != APP:
             fields.update({"containers[app].env[BINARY_VERSION].value", "initContainers[fetch].env[BINARY_VERSION].value"})
         assert {d["field"] for d in info["differences"]} == {"spec.template.spec." + field for field in fields}
         assert all(d["uid"] == snapshot[0][0][0] for d in info["differences"])
@@ -249,6 +256,9 @@ def confirm(client, node, name, args, before, secret_uid):
         record = run(reply["runId"])["run"]["release"]
         assert record["previousReleaseId"] == before["lastReleaseId"] and record["templateReconciliation"] == info
         assert record["approval"]["status"] == "Consumed"
+        if name == EXEC:
+            assert info["proposed"]["template"]["probeDigest"] == policy["execStartupProbeDigest"]
+            assert "/bin/busybox" not in json.dumps([info, record, current])
         assert originals(name) == snapshot and serve(node, url) == version
     if name == SHARED:
         old, new = restart_service()
@@ -264,6 +274,20 @@ def confirm(client, node, name, args, before, secret_uid):
          workloadsAndTrafficUnchanged=True, replayed=True, leaderChanged=name == SHARED,
          evidenceSubstitutionRejected=True, requests=samples.result(), httpErrors=0)
     return url
+
+
+def confirm_exec(client, node, args, before, secret_uid):
+    # Compare to an independently specified fixture, including the API server's probe defaults.
+    probe = {**EXEC_PROBE, "timeoutSeconds": 1, "periodSeconds": 10, "successThreshold": 1, "failureThreshold": 3}
+    digest = hashlib.sha256(json.dumps(probe, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    authorize(EXEC, args)
+    assert http(PATH, args, status=409)["error"]["code"] == "TEMPLATE_CONFLICT"
+    policy = {"startupProbe": None, "execStartupProbeDigest": "0" * 64}
+    patch("deliveryapplication", "shop." + EXEC, {"templateReconciliation": policy})
+    assert http(PATH, args, status=409)["error"]["code"] == "TEMPLATE_CONFLICT"
+    patch("deliveryapplication", "shop." + EXEC, {"templateReconciliation": {"execStartupProbeDigest": digest}})
+    confirm(client, node, EXEC, args, before, secret_uid,
+            {"execStartupProbeDigest": digest, "telemetry": POLICY["telemetry"]})
 
 
 def followup(client, node, url):
@@ -320,6 +344,7 @@ def main(folder, loader, next_image):
             args[SHARED] = separate_additions(folder, states[SHARED])
         reject_stale(client, args[SHARED], states[SHARED])
         confirm(client, node, SHARED, args[SHARED], states[SHARED], secret_uid)
+        confirm_exec(client, node, args[EXEC], states[EXEC], secret_uid)
         authorize(APP, args[APP])
         url = confirm(client, node, APP, args[APP], states[APP], secret_uid)
         followup(client, node, url)

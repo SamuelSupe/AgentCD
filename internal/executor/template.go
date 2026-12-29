@@ -32,15 +32,22 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	main := container(prior, app.Container, true)
 	prefix := "spec.template.spec.containers[" + app.Container + "]."
 	changes := len(p.Differences)
-	if probe := cfg.StartupProbe; probe != nil {
-		if old := accepted.Policy.StartupProbe; old != nil {
-			c.Ensure(*old == *probe, templateConflict("the verified startup probe cannot be changed"))
+	if cfg.HasStartupProbe() {
+		if old := accepted.Policy; old.HasStartupProbe() {
+			c.Ensure(old.ExecStartupProbeDigest == cfg.ExecStartupProbeDigest && v.JSONEqual(old.StartupProbe, cfg.StartupProbe),
+				templateConflict("the verified startup probe cannot be changed"))
 		} else {
-			next.Policy.StartupProbe = new(*probe)
 			next.ProbeDigest = v.Digest(main["startupProbe"])
 			delete(main, "startupProbe")
-			p.add(prefix+"startupProbe", "absent", fmt.Sprintf("HTTP GET %s on port %d, initialDelaySeconds=%d timeoutSeconds=%d periodSeconds=%d failureThreshold=%d",
-				probe.Path, probe.Port, probe.InitialDelaySeconds, cmp.Or(probe.TimeoutSeconds, 1), cmp.Or(probe.PeriodSeconds, 10), cmp.Or(probe.FailureThreshold, 3)))
+			description := "exec startup probe sha256:" + cfg.ExecStartupProbeDigest
+			if probe := cfg.StartupProbe; probe != nil {
+				next.Policy.StartupProbe = new(*probe)
+				description = fmt.Sprintf("HTTP GET %s on port %d, initialDelaySeconds=%d timeoutSeconds=%d periodSeconds=%d failureThreshold=%d",
+					probe.Path, probe.Port, probe.InitialDelaySeconds, cmp.Or(probe.TimeoutSeconds, 1), cmp.Or(probe.PeriodSeconds, 10), cmp.Or(probe.FailureThreshold, 3))
+			} else {
+				next.Policy.ExecStartupProbeDigest = cfg.ExecStartupProbeDigest
+			}
+			p.add(prefix+"startupProbe", "absent", description)
 		}
 	}
 	if mount := cfg.Telemetry; mount != nil {
@@ -165,7 +172,11 @@ func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
 	if main == nil {
 		return false
 	}
-	if probe := binding.Policy.StartupProbe; probe != nil {
+	if pin := binding.Policy.ExecStartupProbeDigest; pin != "" {
+		if binding.Policy.StartupProbe != nil || pin != binding.ProbeDigest || c.ExecStartupProbeDigest(at[M](main, "startupProbe")) != pin {
+			return false
+		}
+	} else if probe := binding.Policy.StartupProbe; probe != nil {
 		raw := at[M](main, "startupProbe")
 		if !matchesStartupProbe(raw, probe) || v.Digest(raw) != binding.ProbeDigest {
 			return false
@@ -174,7 +185,7 @@ func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
 	if binding.Policy.Telemetry != nil {
 		return matchesTelemetry(spec, mainName, binding)
 	}
-	return binding.Policy.StartupProbe != nil
+	return binding.Policy.HasStartupProbe()
 }
 
 // Keep Secret reads out of the generic managed-resource path. The read is
@@ -222,7 +233,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 	for i := range pods {
 		pod := &pods[i]
 		valid = valid && matchesTemplate(mapAt(pod, "spec"), mainName, b)
-		if b.Policy.StartupProbe != nil {
+		if b.Policy.HasStartupProbe() {
 			status := podContainer(pod, mainName, "status", "containerStatuses")
 			valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
 		}
@@ -231,7 +242,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 		return
 	}
 	if proof != nil {
-		c.Check(templateConflict("verify the declared HTTP startup probe, read-only mount and immutable Secret identity on every backend"))
+		c.Check(templateConflict("verify the declared startup probe, read-only mount and immutable Secret identity on every backend"))
 	}
 	r := res("Deployment", ref.Slot.Deployment)
 	if report != nil {

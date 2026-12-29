@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	v "agentcd/api/v1alpha1"
+	ct "agentcd/internal/contract"
 	"agentcd/internal/store"
 )
 
@@ -127,4 +128,32 @@ func TestTemplateReconciliationBindsVotesAndHistory(t *testing.T) {
 	if replay := applyCommand(t, e, id, cmd); replay.RunID != got.RunID {
 		t.Fatal("confirmation replay created a new release")
 	}
+}
+
+func TestTemplateChangeRequiresReviewedExecDigest(t *testing.T) {
+	pin := v.Hash("reviewed")
+	policy := v.TemplatePolicy{ExecStartupProbeDigest: pin}
+	binding := v.TemplateBinding{Policy: policy, ProbeDigest: pin}
+	obs := v.RebaselineObservation{
+		Proposed:       v.VersionRef{Template: &binding},
+		TemplateChange: &v.TemplateChange{PreviousDigest: v.Hash("before"), ProposedDigest: v.Hash("after")},
+	}
+	var prev v.VersionRef
+	verify := func(cfg v.TemplatePolicy) error {
+		return ct.Try(func() { verifyTemplateChange(prev, &cfg, obs) })
+	}
+	if err := verify(policy); err != nil {
+		t.Fatal(err)
+	}
+	other := v.TemplatePolicy{ExecStartupProbeDigest: v.Hash("other")}
+	checkError(t, verify(other), "TEMPLATE_CONFLICT")
+	binding.ProbeDigest = other.ExecStartupProbeDigest
+	checkError(t, verify(policy), "TEMPLATE_CONFLICT")
+	binding.ProbeDigest = pin
+	prev.Template = new(binding)
+	checkError(t, verify(other), "TEMPLATE_CONFLICT")
+	binding.Policy.ExecStartupProbeDigest = ""
+	binding.Policy.Telemetry = &v.TelemetryMount{SecretName: "telemetry"}
+	binding.SecretUID = "uid"
+	checkError(t, verify(v.TemplatePolicy{Telemetry: binding.Policy.Telemetry}), "TEMPLATE_CONFLICT")
 }
