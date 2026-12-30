@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" aria-current="page">Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" aria-current="page">Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -1142,7 +1142,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1184,12 +1184,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

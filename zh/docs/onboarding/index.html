@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" aria-current="page">制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" aria-current="page">制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -214,7 +214,11 @@ EN</a>
 <td><a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认已接管应用的基线</a></td>
 </tr>
 <tr>
-<td>已在外部新增启动探针或遥测挂载</td>
+<td>已接管的加载器应用每次发布需更新字面量版本变量（或共享 initContainer 制品版本）</td>
+<td><a href="../../../zh/docs/onboarding/#原生托管已声明的制品版本">原生托管已声明的制品版本</a></td>
+</tr>
+<tr>
+<td>已在外部新增启动探针、遥测挂载或受限非拓扑模板变更</td>
 <td><a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认已接管应用的模板变更</a></td>
 </tr>
 <tr>
@@ -582,7 +586,7 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </code></pre>
   </div><p>若已经从同一次预览核实了版本与摘要，也可用 <code>agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest &quot;$DIGEST&quot; --reason &quot;$REASON&quot;</code> 提交。文件和命令行参数中的目标必须一致。</p>
 <ol start="6">
-<li>确认 <code>stableVerified=true</code>。若<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">与初始化容器共享制品版本</a>，请在外部同步更新两处版本，核验后再确认基线。普通发布须为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 <code>LoadBalancer</code> Service 仅原地更新 <code>spec.selector</code>，完整保留 <code>type</code>、<code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code>、<code>externalTrafficPolicy</code>、<code>allocateLoadBalancerNodePorts</code> 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。</li>
+<li>确认 <code>stableVerified=true</code>。若<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">与初始化容器共享制品版本</a>，可开启<a href="../../../zh/docs/onboarding/#原生托管已声明的制品版本">原生托管制品版本发布</a>（<code>spec.rebaseline.managed: true</code>），或保持默认（<code>managed: false</code>）在外部同步更新两处版本并核验后重新确认基线。普通发布须为下一版本独立执行 <code>release plan</code> 和 <code>release submit</code>。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 <code>LoadBalancer</code> Service 仅原地更新 <code>spec.selector</code>，完整保留 <code>type</code>、<code>clusterIP</code>、<code>nodePort</code>、<code>loadBalancerClass</code>、<code>externalTrafficPolicy</code>、<code>allocateLoadBalancerNodePorts</code> 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。</li>
 </ol>
 <h3 id="多端口与-loadbalancer-蓝绿接管" data-alternate="multi-port-and-loadbalancer-blue-green-adoption">多端口与 LoadBalancer 蓝绿接管<a class="anchor" aria-label="本节链接" href="#多端口与-loadbalancer-蓝绿接管">#</a></h3>
 <p>蓝绿应用可用 <code>spec.ports</code>（1 至 8 个命名 TCP 端口，含 <code>name</code>、<code>port</code>、<code>containerPort</code> 与可选 <code>targetPortName</code>）替代单个 <code>port</code>/<code>servicePort</code>，并用 <code>spec.services</code>（1 至 8 项，按端口名引用子集）替代单个 <code>service</code>。参见 <a href="../../../files/examples/onboarding/rgnix.yaml">rgnix.yaml</a>。</p>
@@ -849,11 +853,222 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
   </div><p>成功时 <code>deliveryOutcome=Rebaselined</code>、<code>driftStatus=Healthy</code>、<code>stableVerified=true</code>。业务结果仍为 <code>NotEvaluated</code>。在 <code>run.release.rebaseline</code> 查完整预览，在历史记录中查 <code>from</code> 和前序发布。旧版本只留作审计，不能直接回退。即使后来修改或删除声明，巡检与回退仍按已记录的版本变量和初始化容器核对实际 Pod。原槽位再次漂移时，控制器会阻止切流回该槽位。</p>
 <p>普通发布会沿用原 Pod 模板。为避免新版本误用旧制品，控制器按以下规则检查。</p>
 <ul>
-<li><strong>共享版本</strong>。已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 <code>EXTERNAL_PIN_REQUIRED</code>。后续须显式保留同一绑定，在外部同步更新两处版本，逐个核验后端，再重新确认基线。</li>
-<li><strong>仅主容器</strong>。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 <code>pins</code> 明确列出的版本，会返回 <code>EXTERNAL_PIN_REQUIRED</code>。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。</li>
+<li><strong>共享版本</strong>。默认（<code>spec.rebaseline.managed: false</code>）下，已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 <code>EXTERNAL_PIN_REQUIRED</code>。可开启<a href="../../../zh/docs/onboarding/#原生托管已声明的制品版本">原生托管制品版本发布</a>，或继续显式保留同一绑定，在外部同步更新两处版本，逐个核验后端后再重新确认基线。</li>
+<li><strong>仅主容器</strong>。在 <code>managed: false</code> 下，确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 <code>pins</code> 明确列出的版本，会返回 <code>EXTERNAL_PIN_REQUIRED</code>。可改用包含目标程序的独立镜像，开启 <code>spec.rebaseline.managed: true</code>，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。</li>
+</ul>
+<h3 id="原生托管已声明的制品版本" data-alternate="manage-declared-artifact-pins-natively">原生托管已声明的制品版本<a class="anchor" aria-label="本节链接" href="#原生托管已声明的制品版本">#</a></h3>
+<p>在已接管的 <code>DeliveryApplication</code> 上设置 <code>spec.rebaseline.managed: true</code>，即可直接通过标准的 <code>release_plan</code> -&gt; <code>release_submit</code> -&gt; <code>run_decide</code> -&gt; <code>release_rollback</code> 流程发布已声明的字面量版本变量，无需每个版本都在外部更新再执行 <code>app_rebaseline</code>。省略 <code>managed</code> 或设为 <code>false</code> 时，保持原有的 <code>EXTERNAL_PIN_REQUIRED</code> 行为。</p>
+<h4 id="单容器托管制品版本" data-alternate="single-container-managed-pin">单容器托管制品版本<a class="anchor" aria-label="本节链接" href="#单容器托管制品版本">#</a></h4>
+<p>当主容器自身通过公开字面量环境变量选择运行程序或制品包时，仅声明 <code>versionEnv</code>（省略 <code>initContainer</code>）：</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">container:</span> <span class="hljs-string">app</span>
+  <span class="hljs-attr">rebaseline:</span>
+    <span class="hljs-attr">managed:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">versionEnv:</span> <span class="hljs-string">ARTIFACT</span>
+    <span class="hljs-attr">pins:</span>
+      <span class="hljs-attr">v1:</span> <span class="hljs-string">build-41</span>
+      <span class="hljs-attr">v2:</span> <span class="hljs-string">build-42</span>
+      <span class="hljs-attr">v3:</span> <span class="hljs-string">build-43</span>
+  <span class="hljs-attr">versions:</span>
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v2</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v3</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+</code></pre>
+  </div><h4 id="共享初始化容器加载器托管制品版本" data-alternate="shared-initcontainer-loader-managed-pin">共享初始化容器加载器托管制品版本<a class="anchor" aria-label="本节链接" href="#共享初始化容器加载器托管制品版本">#</a></h4>
+<p>当一次性初始化容器负责下载制品、主容器使用同一版本标识校验或执行时，同时声明 <code>initContainer</code>：</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">container:</span> <span class="hljs-string">app</span>
+  <span class="hljs-attr">rebaseline:</span>
+    <span class="hljs-attr">managed:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">initContainer:</span> <span class="hljs-string">fetch</span>
+    <span class="hljs-attr">versionEnv:</span> <span class="hljs-string">ARTIFACT</span>
+    <span class="hljs-attr">pins:</span>
+      <span class="hljs-attr">v1:</span> <span class="hljs-string">build-41</span>
+      <span class="hljs-attr">v2:</span> <span class="hljs-string">build-42</span>
+      <span class="hljs-attr">v3:</span> <span class="hljs-string">build-43</span>
+  <span class="hljs-attr">versions:</span>
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v2</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+    <span class="hljs-bullet">-</span> {<span class="hljs-attr">version:</span> <span class="hljs-string">v3</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;registry.example.org/shop/loader@sha256:...&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}
+</code></pre>
+  </div><p>省略 <code>pins</code> 时，直接以 <code>versions</code> 中的版本名作为字面量值。在 <code>managed: true</code> 下配置 <code>pins</code> 时，<code>versions</code> 中每个已声明版本都须映射到唯一、非空的公开字面量（不含 <code>$</code>、空白字符或控制字符）。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-comment"># 1. 接管线上 v1 基线（记录 versionEnv、versionPin 与可选 initContainer）。</span>
+work=$(<span class="hljs-built_in">mktemp</span> <span class="hljs-attr">-d</span>)
+agentctl app adopt shop/shipping <span class="hljs-attr">--mode</span> preview <span class="hljs-attr">--release-version</span> v1 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt-preview.json&quot;</span>
+jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;select(.allowed) | {target,mode:&quot;apply&quot;,releaseVersion:.stable.version,previewDigest,reason:&quot;Adopt v1 build-41&quot;}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt-preview.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt.json&quot;</span> &amp;&amp;
+  agentctl app adopt <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/adopt.json&quot;</span>
+
+<span class="hljs-comment"># 2. 规划 v2，核对 impacts 与审批提案中完整的变更前后制品版本对。</span>
+agentctl release plan shop/shipping <span class="hljs-attr">--release-version</span> v2 &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan-v2.json&quot;</span>
+jq <span class="hljs-string">&#x27;{allowed,candidate:.release.candidate,deployImpact:(.impacts[] | select(.stepId==&quot;candidate&quot;) | {effect,before,after})}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan-v2.json&quot;</span>
+
+<span class="hljs-comment"># 3. 提交发布，核验候选 Pod，在 review100 推进转正，必要时回退。</span>
+jq <span class="hljs-attr">-e</span> <span class="hljs-string">&#x27;select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}&#x27;</span> \
+  <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/plan-v2.json&quot;</span> &gt; <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/release-v2.json&quot;</span> &amp;&amp;
+  agentctl release submit <span class="hljs-attr">-f</span> <span class="hljs-string">&quot;<span class="hljs-variable">$work</span>/release-v2.json&quot;</span>
+</code></pre>
+  </div><ul>
+<li><strong>默认拒绝的 Deployment 原地变更。</strong> 无论首次克隆接管槽位还是后续版本原地更新已有槽位（如 <code>v3</code>），AgentCD 仅修改主容器（及共享模式下 <code>initContainers[initContainer]</code>）中已声明的字面量 <code>env[versionEnv].value</code>。若变量缺失、重复或使用 <code>valueFrom</code>，或 <code>initContainer</code> 缺失/设置了 <code>restartPolicy: Always</code>，或任何其他容器、初始化容器、临时容器也声明了 <code>versionEnv</code>，一律以 <code>ARTIFACT_MISMATCH</code> 或 <code>AMBIGUOUS_VERSION</code> 拒绝。</li>
+<li><strong>切流前与巡检全量 Pod 核验。</strong> 候选 <code>ready</code>、<code>endpoints</code>、切流检查（<code>routingPods</code>）、门禁复核（<code>VerifyGate</code>）、转正确认（<code>CheckStable</code>）、冷回退扩容（<code>idleSlot</code>）及持续巡检（<code>ObserveStable</code>）都会在每个提供服务的 Pod 上核验字面量制品版本；共享模式下还要求 <code>initContainer</code> 的 <code>terminated.exitCode == 0</code>，使用标签镜像时要求运行时 <code>imageID</code> 非空且一致。任一 Pod 不匹配或初始化失败都会阻止切流与转正并报告漂移，且绝不泄露非预期现场值。</li>
+<li><strong>治理约束与不可变性。</strong> 审批策略（<code>Proposal</code> 绑定 <code>versionEnv</code>、<code>initContainer</code>、<code>previousVersionPin</code>、<code>versionPin</code> 与 <code>previewDigest</code>）、生命周期钩子以及 <code>execStartupProbe</code> 审核要求保持完整生效。已确认的绑定不得静默更改 <code>versionEnv</code> 或去掉 <code>initContainer</code>（<code>REBASELINE_CONFLICT</code>），已确认版本不得被重定义为其他制品版本（<code>ARTIFACT_CHANGED</code>），独立 <code>operation_submit</code> 严格拒绝传入 <code>versionEnv</code>、<code>versionPin</code> 和 <code>initContainer</code>。</li>
 </ul>
 <h2 id="确认已接管应用的模板变更" data-alternate="reconcile-an-adopted-template">确认已接管应用的模板变更<a class="anchor" aria-label="本节链接" href="#确认已接管应用的模板变更">#</a></h2>
-<p>外部滚动更新完成后，可通过 <code>app_reconcile_template</code> 确认新增的 HTTP 或 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>，也可单独或同时确认只读遥测 Secret 挂载。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线</a>。其他变更按<a href="../../../zh/docs/maintenance/#恢复已接管应用的模板">模板恢复流程</a>处理。</p>
+<p>外部滚动更新完成后，可通过 <code>app_reconcile_template</code> 确认新增的 HTTP 或 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>、只读遥测 Secret 挂载，或<a href="../../../zh/docs/onboarding/#使用-revieweddigest-审核受限非拓扑变更">通过 <code>reviewedDigest</code> 确认受限非拓扑 Deployment 变更</a>（也可与遥测挂载组合使用）。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线</a>。其他变更按<a href="../../../zh/docs/maintenance/#恢复已接管应用的模板">模板恢复流程</a>处理。</p>
 <h3 id="声明新增项" data-alternate="declare-the-additions">声明新增项<a class="anchor" aria-label="本节链接" href="#声明新增项">#</a></h3>
 <p>先升级 CRD、两个控制器副本和 CLI。应用须已接管且空闲，只有原槽位在用。暂停其他写入方，等所有后端就绪。以 <a href="../../../files/examples/onboarding/shipping.yaml">shop/shipping</a> 为例，将以下字段合并到已有的 <code>DeliveryApplication</code>。按现场已经生效的配置填写，可省略未新增的项。</p>
 <div class="code-block">
@@ -917,8 +1132,8 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
       <span class="hljs-attr">mountPath:</span> <span class="hljs-string">/etc/telemetry</span>
 </code></pre>
   </div><ul>
-<li>主容器的 <strong>HTTP 启动探针</strong>用 <code>startupProbe</code> 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。<code>initialDelaySeconds</code>、<code>timeoutSeconds</code>、<code>periodSeconds</code> 和 <code>failureThreshold</code> 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 <strong>exec 启动探针</strong>，改用 <code>execStartupProbe</code>，两个字段互斥。</li>
-<li><strong>遥测挂载</strong>须使用工作负载所在命名空间中 <code>immutable: true</code> 的 Secret。卷为必需，使用默认权限 <code>0644</code>，不设 <code>items</code>。只有主容器可以在指定的非根路径挂载一次，且 <code>readOnly: true</code>。不得重叠挂载路径、设置 <code>subPath</code>，或通过投射卷、其他容器和环境变量重复引用该 Secret。</li>
+<li>主容器的 <strong>HTTP 启动探针</strong>用 <code>startupProbe</code> 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。<code>initialDelaySeconds</code>、<code>timeoutSeconds</code>、<code>periodSeconds</code> 和 <code>failureThreshold</code> 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 <strong>exec 启动探针</strong>，改用 <code>execStartupProbe</code>。若需确认<strong>受限非拓扑变更</strong>（如 <code>minReadySeconds</code>、<code>resources</code>、探针、非敏感字面量 <code>env</code> 或有界磁盘 <code>emptyDir</code> 临时卷），改用 <code>reviewedDigest</code>（与 <code>startupProbe</code>、<code>execStartupProbe</code> 互斥）。</li>
+<li><strong>遥测挂载</strong>须使用工作负载所在命名空间中 <code>immutable: true</code> 的 Secret。卷须为非可选（省略 <code>optional</code> 或设为 <code>false</code>），默认权限 <code>0644</code> 且不设 <code>items</code>，也可显式声明<a href="../../../zh/docs/onboarding/#审核遥测-secret-权限与条目投影">受限只读 <code>defaultMode</code> 与/或审核过的 <code>itemsDigest</code></a>。只有主容器可以在指定的非根路径挂载一次，且 <code>readOnly: true</code>。不得重叠挂载路径、设置 <code>subPath</code>，或通过投射卷、其他容器和环境变量重复引用该 Secret。遥测 Secret 挂载绝不进入 <code>reviewedDigest</code>，且可与 <code>reviewedDigest</code> 组合声明。</li>
 <li>探针和挂载中<strong>至少有一项是新增的</strong>。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。</li>
 <li>只改模板时，<strong>制品版本</strong>填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按<a href="../../../zh/docs/onboarding/#核对现场和制品">制品核验步骤</a>检查并另授 <code>rebaseline</code> 权限。<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">与初始化容器共享制品版本</a>时须保持原绑定，逐个核实后端的两处版本值。</li>
 </ul>
@@ -1038,6 +1253,258 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
   </div><p>计算时完整保留参数数组的空格、顺序和边界。省略的 <code>initialDelaySeconds</code>、<code>timeoutSeconds</code>、<code>periodSeconds</code>、<code>successThreshold</code> 和 <code>failureThreshold</code> 分别按 0、1、10、1 和 3 计算。启动探针的 <code>successThreshold</code> 必须为 1。<code>terminationGracePeriodSeconds</code> 仅在显式设置时计入。CLI 和控制器将补齐默认值后的对象作为 Go 的 map 交给 <code>encoding/json.Marshal</code>，对生成的紧凑 JSON 计算 SHA-256，键按序排列，保留默认 HTML 转义。</p>
 <p>预览时将 <code>proposed.template.policy.execStartupProbe.digest</code> 与离线结果核对。Deployment 和所有提供服务的 Pod 都须匹配，且每个主容器都须处于运行、就绪状态并报告 <code>started: true</code>。AgentCD 不执行探针命令，也无需 <code>pods/exec</code> 权限。请勿将命令或参数填入策略、请求、理由和证据引用。摘要匹配后仍须提供下文要求的独立证据。</p>
 <p>确认后，即使只有一个提供服务的 Pod 探针不匹配，巡检也会报告漂移。此时即使镜像相同，巡检也不会推断现场版本。复用已有 Deployment 回退到旧镜像前，AgentCD 还会复核探针是否仍与审核过的摘要一致。</p>
+<h3 id="审核遥测-secret-权限与条目投影" data-alternate="review-telemetry-secret-mode-and-items">审核遥测 Secret 权限与条目投影<a class="anchor" aria-label="本节链接" href="#审核遥测-secret-权限与条目投影">#</a></h3>
+<p>当遥测 Secret 卷使用更严格的文件权限或通过 <code>items</code> 投影指定键时，可在 <code>spec.templateReconciliation.telemetry</code> 下声明 <code>defaultMode</code> 与/或 <code>itemsDigest</code>：</p>
+<ul>
+<li><strong><code>defaultMode</code></strong>（可选整数）：仅允许属主可读、无执行位且无组/其他写位的受限只读权限——八进制 <code>0400</code>（256）、<code>0404</code>（260）、<code>0440</code>（288）、<code>0444</code>（292）、<code>0600</code>（384）、<code>0604</code>（388）、<code>0640</code>（416）或 <code>0644</code>（420）。省略时沿用原有 <code>0644</code> 要求；声明非 <code>0644</code> 权限时，Deployment 与每个提供服务的 Pod 均须显式设置完全一致的 <code>defaultMode</code>。</li>
+<li><strong><code>itemsDigest</code></strong>（可选 <code>sha256:</code> 摘要）：绑定经审核的 <code>secret.items</code> 数组，同时确保 Secret 键名、挂载相对路径与文件内容绝不进入 <code>DeliveryApplication</code>、提案、预览、审计记录或日志。省略 <code>itemsDigest</code> 时，现场卷不得包含 <code>items</code>。</li>
+</ul>
+<p>从可信清单中取出完整的 <code>items</code> 数组（支持 JSON 数组 <code>[...]</code> 或仅含 <code>items</code> 键的对象 <code>{&quot;items&quot;:[...]}</code>），保存为 <code>reviewed-items.json</code>，并离线计算摘要：</p>
+<div class="code-block">
+    <div class="code-label">json
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-punctuation">[</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;key&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;agent.yaml&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;path&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;agent.yaml&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;key&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;tls.crt&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;path&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;certs/tls.crt&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;mode&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-number">256</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">]</span>
+</code></pre>
+  </div><p>运行 <code>agentctl telemetry-items-digest -f reviewed-items.json</code>（或 <code>-f -</code> 从标准输入读取）。输入上限 2 MiB，自动拒绝重复 JSON 键、浮点数、未知字段、<code>optional: true</code>、绝对路径或含 <code>..</code> 的路径穿越、重复或重叠的相对路径以及非受限单条目 <code>mode</code>。摘要按声明顺序对规范化数组生成紧凑、键有序的 JSON 并计算 SHA-256。将结果合并到 <code>DeliveryApplication</code>：</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">templateReconciliation:</span>
+    <span class="hljs-attr">telemetry:</span>
+      <span class="hljs-attr">volumeName:</span> <span class="hljs-string">telemetry</span>
+      <span class="hljs-attr">secretName:</span> <span class="hljs-string">shipping-telemetry</span>
+      <span class="hljs-attr">mountPath:</span> <span class="hljs-string">/etc/telemetry</span>
+      <span class="hljs-attr">defaultMode:</span> <span class="hljs-number">288</span>
+      <span class="hljs-attr">itemsDigest:</span> <span class="hljs-string">sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e</span>
+</code></pre>
+  </div><p>核验期间，AgentCD 要求 Deployment 与所有提供服务的 Pod 同时满足 <code>defaultMode</code> 与 <code>itemsDigest</code>，并检查每个被投影的键都存在于所读取的不可变 Secret 的 <code>data</code> 映射中，同时不记录任何键名或内容。</p>
+<p>**为何仍严格拒绝 <code>optional: true</code>：**当 Secret 卷声明 <code>optional: true</code> 时，即使 Pod 启动时该 Secret 或某个投影键并不存在，kubelet 仍会允许容器启动；事后检查当前不可变 Secret 无法证明运行中的每个 Pod 在启动时确实挂载了审核过的文件。若外部变更使用了 <code>optional: true</code>，请先在外部更新 Deployment 移除 <code>optional: true</code>（或改为 <code>optional: false</code>），确认不可变 Secret 包含全部投影键并等待滚动更新替换全部提供服务的 Pod，然后再执行 <code>app reconcile-template</code> 的预览、审批与确认（若还涉及其他模板改动，请按<a href="../../../zh/docs/maintenance/#恢复已接管应用的模板">模板恢复流程</a>处理）。</p>
+<h3 id="使用-revieweddigest-审核受限非拓扑变更" data-alternate="review-bounded-non-topological-edits-with-revieweddigest">使用 reviewedDigest 审核受限非拓扑变更<a class="anchor" aria-label="本节链接" href="#使用-revieweddigest-审核受限非拓扑变更">#</a></h3>
+<p>当外部滚动更新或运维 Job 调整了受限的非拓扑 Deployment 字段（如 <code>minReadySeconds</code>、<code>resources</code>、探针、非敏感字面量环境变量或有界磁盘 <code>emptyDir</code> 临时卷）时，可使用 <code>spec.templateReconciliation.reviewedDigest</code> 原地确认变更，无需重新接管。</p>
+<p>AgentCD 按默认拒绝原则将 Deployment <code>spec</code> 拆分为两份密码学摘要：</p>
+<ul>
+<li><strong>不可变核心摘要（<code>coreDigest</code>）：</strong> 对下述五类受限字段之外的全部字段求哈希——包括 <code>selector</code>、<code>replicas</code>、<code>paused</code>、Pod 标签/注解、所有 Sidecar/initContainer/ephemeralContainer、主容器 <code>image</code>、<code>ports</code>、<code>command</code>、<code>args</code>、<code>envFrom</code>、<code>valueFrom</code> 环境变量、声明的 <code>versionEnv</code>、<code>securityContext</code>、<code>lifecycle</code>、<code>serviceAccountName</code>、宿主机命名空间以及全部 Secret/ConfigMap/PVC/hostPath/projected 卷。任何核心或未知字段变动都会改变 <code>coreDigest</code> 并被拒绝。</li>
+<li><strong>已审核非拓扑投影（<code>reviewedDigest</code>）：</strong> 仅提取以下五类受限字段：
+<ol>
+<li><code>spec.minReadySeconds</code>（<code>0..600</code>，默认 <code>0</code>）以及可选的 <code>spec.template.spec.terminationGracePeriodSeconds</code>（<code>1..3600</code>，区分省略与显式设置）。</li>
+<li>主容器 <code>resources</code>（仅允许 <code>requests</code> 与 <code>limits</code>，且为合法的非负 Kubernetes 数量字符串）。</li>
+<li>主容器 <code>startupProbe</code>、<code>readinessProbe</code> 与 <code>livenessProbe</code>（<code>exec</code>、<code>httpGet</code>、<code>tcpSocket</code> 或 <code>grpc</code>；<code>startupProbe</code> 要求 <code>successThreshold: 1</code>，若 <code>startupProbe</code> 使用 <code>exec</code>，将记录 <code>hasExecStartupProbe: true</code>，后续托管发布仍强制要求 <code>independent</code> 或 <code>dual</code> 审批）。</li>
+<li>主容器非敏感字面量 <code>env</code>（<code>valueFrom == nil</code> 且 <code>name != versionEnv</code>），按变量名规范化排序。重复变量名及凭据/密钥特征一律拒绝，字面量值绝不进入报错、预览、提案或日志。</li>
+<li>有界磁盘 <code>emptyDir</code> 临时卷（<code>medium</code> 为空且显式声明 <code>sizeLimit</code> 满足 <code>&gt; 0</code> 且 <code>&lt;= 1Gi</code>），仅允许主容器在规范的非根 <code>mountPath</code> 挂载，禁止 <code>subPath</code>/<code>subPathExpr</code>，且不得与主容器上的任何其他挂载（含遥测挂载）路径重叠。无界 <code>emptyDir</code> 一律拒绝。</li>
+</ol>
+</li>
+</ul>
+<p>从可信 Deployment（或 <code>DeploymentSpec</code>）JSON 文件（上限 2 MiB）离线计算摘要：</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl template-digest <span class="hljs-attr">-f</span> reviewed-deployment.json <span class="hljs-attr">--container</span> app [--version-env ARTIFACT]
+</code></pre>
+  </div><p>将输出的 <code>sha256:</code> 摘要写入 <code>DeliveryApplication</code>（与 <code>startupProbe</code>、<code>execStartupProbe</code> 互斥，可与 <code>telemetry</code> 组合）：</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">approval:</span> {<span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>}
+  <span class="hljs-attr">templateReconciliation:</span>
+    <span class="hljs-attr">reviewedDigest:</span> <span class="hljs-string">sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</span>
+</code></pre>
+  </div><p>确认期间，AgentCD 在内存副本上反向还原已声明的制品版本变量及新增遥测挂载，同时强制校验 <code>coreDigest(prior) == adopted.coreDigest</code> 与 <code>reviewedDigest(live) == policy.reviewedDigest</code>，并核验每个提供服务的 Pod 与 Deployment 的 Pod 级审核投影一致（<code>hasExecStartupProbe</code> 为真时额外要求 <code>started: true</code>）。<code>reviewedDigest</code> 支持从旧版 <code>reviewedDigest</code> 原地更新，也支持从已确认的旧版 <code>startupProbe</code>/<code>execStartupProbe</code> 升级切换（替换旧探针字段并保留 <code>telemetry</code> 与 <code>hasExecStartupProbe</code> 审批约束）。存量 v1.1.6 接管应用在健康零漂移巡检时自动静默回填 <code>coreDigest</code>，无需重新接管；若回填前已发生漂移，则保持默认拒绝。</p>
+<p><strong>发布规划漂移分诊与单次审批收敛：</strong> 当已接管基线仅存在健康的非拓扑漂移（<code>coreDigest</code> 未变且全部后端就绪）时，<code>release plan</code> 返回结构化只读预览（<code>allowed: false</code>）并附带 <code>RECONCILABLE_TEMPLATE_DRIFT</code> 发现项，而核心/版本漂移仍保持强阻断（<code>RESOURCE_DRIFT</code>）。<code>app inspect --view diagnosis</code> 与 <code>agent inbox</code> 在已接管或不可自动修复漂移场景下不再推荐 <code>app_repair</code>，而是直接提示对应的 <code>onboarding</code> 动作（<code>app_reconcile_template</code> 或 <code>app_rebaseline</code>）。若已预先在 <code>spec.templateReconciliation.reviewedDigest</code> 声明与现场 Deployment 及所有提供服务的 Pod 完全匹配的摘要，且 <code>spec.approval.mode</code> 为 <code>independent</code> 或 <code>dual</code>，<code>release plan</code> 会输出 <code>BASELINE_TEMPLATE_CONVERGENCE</code>（含 <code>baselineTemplateTransition</code>），审批通过后的 <code>release submit</code> 将在同一次提交中原子收敛稳定基线并启动候选发布。</p>
+<p><strong>独立 Job 风险提示与漂移分诊：</strong> 当目标存在已接管基线且已授权的独立 Job 模板声明了 <code>direct: true</code> 或 <code>effect.type: cluster</code> 时，<code>app inspect --view permissions</code> 与 <code>operation submit</code> 回执会附带只读告警 <code>BASELINE_IMPACT_UNKNOWN</code>，提示控制面无法静态预测脚本改动、Job <code>Completed</code> 不会推进稳定基线，且任何模板改动都将触发需独立审批的漂移。若后续出现漂移，<code>app inspect --view diagnosis</code> 会只读计算 <code>coreDigest</code> 并分诊为 <code>RECONCILABLE_TEMPLATE_DRIFT</code>（可凭独立审批与如已核验 Job 回执摘要的 <code>sha256:</code> <code>evidenceRefs</code> 执行 <code>app reconcile-template</code>）或 <code>UNSUPPORTED_BASELINE_DRIFT</code>（涉及不可变核心/拓扑/安全或不支持字段，须在外部恢复模板）。</p>
 <h3 id="授予操作权限" data-alternate="authorize-the-operation">授予操作权限<a class="anchor" aria-label="本节链接" href="#授予操作权限">#</a></h3>
 <p>保留操作人原有的 <code>read</code>、<code>deploy</code>、<code>service</code>、<code>endpoints</code> 及对应镜像、副本、配置和路由权限，在 <code>ReleasePolicy.spec.rules</code> 中追加以下规则。<code>reconcileTemplate</code> 所在规则必须明确列出当前 Deployment 和遥测 Secret 名称，通配符无法开启此能力。为<a href="../../../zh/docs/autonomy/#从预览到执行">独立审批人</a>另授 <code>read</code> 和 <code>approve</code>，<code>independent</code> 需一人通过，<code>dual</code> 需两人通过。</p>
 <div class="code-block">
@@ -1391,16 +1858,16 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
 </small>
     <strong>应用与版本发布</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#多端口与-loadbalancer-蓝绿接管">多端口与 LoadBalancer 蓝绿接管</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a><a class="h2" href="#重新确认已接管应用的基线">重新确认已接管应用的基线</a><a class="h3" href="#核对现场和制品">核对现场和制品</a><a class="h3" href="#与初始化容器共享制品版本">与初始化容器共享制品版本</a><a class="h3" href="#预览审批与确认">预览、审批与确认</a><a class="h2" href="#确认已接管应用的模板变更">确认已接管应用的模板变更</a><a class="h3" href="#声明新增项">声明新增项</a><a class="h3" href="#审核-exec-启动探针">审核 exec 启动探针</a><a class="h3" href="#授予操作权限">授予操作权限</a><a class="h3" href="#预览审批与确认模板">预览、审批与确认模板</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#先选入口">先选入口</a><a class="h2" href="#管理员配置">管理员配置</a><a class="h3" href="#让主副本自动读取镜像仓库">让主副本自动读取镜像仓库</a><a class="h3" href="#从-ci-登记">从 CI 登记</a><a class="h2" href="#接管步骤">接管步骤</a><a class="h3" href="#多端口与-loadbalancer-蓝绿接管">多端口与 LoadBalancer 蓝绿接管</a><a class="h3" href="#支持范围与拒绝条件">支持范围与拒绝条件</a><a class="h2" href="#重新确认已接管应用的基线">重新确认已接管应用的基线</a><a class="h3" href="#核对现场和制品">核对现场和制品</a><a class="h3" href="#与初始化容器共享制品版本">与初始化容器共享制品版本</a><a class="h3" href="#预览审批与确认">预览、审批与确认</a><a class="h3" href="#原生托管已声明的制品版本">原生托管已声明的制品版本</a><a class="h4" href="#单容器托管制品版本">单容器托管制品版本</a><a class="h4" href="#共享初始化容器加载器托管制品版本">共享初始化容器加载器托管制品版本</a><a class="h2" href="#确认已接管应用的模板变更">确认已接管应用的模板变更</a><a class="h3" href="#声明新增项">声明新增项</a><a class="h3" href="#审核-exec-启动探针">审核 exec 启动探针</a><a class="h3" href="#审核遥测-secret-权限与条目投影">审核遥测 Secret 权限与条目投影</a><a class="h3" href="#使用-revieweddigest-审核受限非拓扑变更">使用 reviewedDigest 审核受限非拓扑变更</a><a class="h3" href="#授予操作权限">授予操作权限</a><a class="h3" href="#预览审批与确认模板">预览、审批与确认模板</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" aria-current="page">Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" aria-current="page">Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -245,50 +245,51 @@
 <tbody>
 <tr>
 <td>Wire types and schema</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/api/v1alpha1/types.go">types.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/contract/contract.go">contract.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/api/v1alpha1/types.go">types.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/api/v1alpha1/stateful.go">stateful.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/api/v1alpha1/bundle.go">bundle.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/contract/contract.go">contract.go</a></td>
 <td>One canonical definition drives MCP schemas, CLI flags, HTTP queries and OpenAPI. Path variables cannot be duplicated in the query.</td>
 </tr>
 <tr>
 <td>CLI, client, MCP and skills</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/cmd/agentctl/main.go">agentctl/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/client/client.go">client.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/skills/skills.go">skills.go</a></td>
-<td>Atomically record every mutation ID before sending. Embedded skills ship offline in both CLI and MCP.</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/cmd/agentctl/main.go">agentctl/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/cmd/agentctl/review.go">review.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/cmd/agentctl/discover.go">discover.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/client/client.go">client.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/skills/skills.go">skills.go</a></td>
+<td>Atomically record every mutation ID before sending. Dual-panel <code>agentctl review</code> strips control escapes; <code>agentctl discover</code> is strictly read-only.</td>
 </tr>
 <tr>
 <td>Server entrypoint, HTTP and HA</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/cmd/agentcd/main.go">agentcd/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/transport/transport.go">transport.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/leadership/lease.go">lease.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/cmd/agentcd/main.go">agentcd/main.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/transport/transport.go">transport.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/leadership/lease.go">lease.go</a></td>
 <td>TokenReview uses an isolated client budget (never consuming Lease fencing). Standbys forward one hop using identical leaf certificates.</td>
 </tr>
 <tr>
 <td>Policy, planning and rollback order</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/policy/policy.go">policy.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/workflow/workflow.go">workflow.go</a></td>
-<td>Authorize at admission and execution. Multi-port/Service blue-green plans and lifecycle hooks validate statically and reverse in dependency order.</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/policy/policy.go">policy.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/workflow/workflow.go">workflow.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/workflow/stateful.go">stateful.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/workflow/bundle.go">bundle.go</a></td>
+<td>Authorize at admission and execution. Multi-port/Service blue-green, StatefulSet partition, Operator CR, DaemonSet wave and ManifestBundle plans validate statically and reverse in dependency order.</td>
 </tr>
 <tr>
 <td>Controller, gates, dispatch and queries</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/controller/controller.go">controller.go</a></td>
-<td>Persist intent before dispatch. Anchor cutover deadlines across <code>postPromote</code>, prevent recursive <code>postRollback</code> loops, page only readable items and reauthorize every suggested action.</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/controller/controller.go">controller.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/controller/human.go">human.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/controller/stateful.go">stateful.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/controller/bundle.go">bundle.go</a></td>
+<td>Persist intent before dispatch. Enforce human identity isolation (<code>requireHuman: true</code>), anchor cutover deadlines across <code>postPromote</code>, prevent recursive <code>postRollback</code> loops and reauthorize every suggested action.</td>
 </tr>
 <tr>
 <td>Resource verification, adoption and Jobs</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/executor/kubernetes.go">kubernetes.go</a></td>
-<td>Patch existing ClusterIP/LoadBalancer selectors in place, preserve sidecars, verify <code>externalTrafficPolicy: Local</code> coverage, and parse fail-closed hook evidence from <code>/dev/termination-log</code>.</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/kubernetes.go">kubernetes.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/stateful.go">stateful.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/operator.go">operator.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/daemonset.go">daemonset.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/bundle.go">bundle.go</a></td>
+<td>Patch ClusterIP/LoadBalancer selectors in place, enforce HPA/KEDA ownership, apply scoped SSA to Operator CRs and OCI bundles with native readiness checks, and parse fail-closed hook evidence from <code>/dev/termination-log</code>.</td>
 </tr>
 <tr>
 <td>Notifications, Feishu and SSRF egress</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/notification/notification.go">notification.go</a></td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/notification/notification.go">notification.go</a></td>
 <td>Match <code>NotificationPolicy</code> tiers (<code>exact</code> &gt; <code>label</code> &gt; <code>wildcard</code>), resolve control-plane-only Secrets, validate every resolved IP against SSRF, and reject Feishu HTTP 200 nonzero codes.</td>
 </tr>
 <tr>
 <td>Storage, registry, telemetry and backup</td>
-<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/store/store.go">store.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/registry/registry.go">registry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/telemetry/telemetry.go">telemetry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/recovery/recovery.go">recovery.go</a></td>
-<td>Conditional CRD writes, digest-verified OCI polling, non-blocking OTLP export and <code>management-v3</code> cold backup/restore (backward-compatible with <code>management-v2</code>).</td>
+<td><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/store/store.go">store.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/registry/registry.go">registry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/telemetry/telemetry.go">telemetry.go</a>, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/recovery/recovery.go">recovery.go</a></td>
+<td>Conditional CRD writes, digest-verified OCI image and bundle polling, non-blocking OTLP export and 12-kind <code>management-v3</code> cold backup/restore (backward-compatible with 11-kind <code>management-v3</code> and <code>management-v2</code>).</td>
 </tr>
 </tbody>
-</table></div><p>Version 1.1.2 introduced rebaselining. The types in <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/api/v1alpha1/rebaseline.go"><code>api/v1alpha1</code></a> define the preview and audit record. The executor in <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/executor/rebaseline.go"><code>internal/executor</code></a> reads the adopted resources and ready backends. Before commit, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/internal/controller/rebaseline.go"><code>internal/controller</code></a> tests the proposed baseline under patrol rules, reads live state again and checks approval. One conditional <code>ReleaseTarget</code> update commits the new version, verified external artifact identities, inspection and link to the prior release. The superseded baseline stays in the audit record and never populates the previous rollback version. See <a href="../../docs/onboarding/#rebaseline-an-adopted-application">Rebaseline an adopted application</a>.</p>
+</table></div><p>Version 1.1.2 introduced rebaselining. The types in <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/api/v1alpha1/rebaseline.go"><code>api/v1alpha1</code></a> define the preview and audit record. The executor in <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/executor/rebaseline.go"><code>internal/executor</code></a> reads the adopted resources and ready backends. Before commit, <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/internal/controller/rebaseline.go"><code>internal/controller</code></a> tests the proposed baseline under patrol rules, reads live state again and checks approval. One conditional <code>ReleaseTarget</code> update commits the new version, verified external artifact identities, inspection and link to the prior release. The superseded baseline stays in the audit record and never populates the previous rollback version. See <a href="../../docs/onboarding/#rebaseline-an-adopted-application">Rebaseline an adopted application</a>.</p>
 <p>Starting with 1.1.3, the stable version records the <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin binding</a>. Even if an administrator later removes the loader name from the application spec, AgentCD still checks both containers during patrol and before switching traffic on rollback.</p>
 <p><a href="../../docs/onboarding/#reconcile-an-adopted-template">Template reconciliation</a> uses the same conditional commit after independent review. The stable version records the public policy, field digests and any bound Secret UID. The executor compares the Deployment and every serving Pod with that binding during patrol and before cutover or rollback. For an exec probe, the CLI and controller apply the same defaults and hash the ordered argument array and probe settings. AgentCD records digests and keeps command arguments and Secret data out of the audit trail.</p>
+<p>Version 1.2.0 adds <a href="../../docs/stateful/">human-gated stateful delivery and <code>ManifestBundle</code></a> (<code>StatefulSet</code> partitions, Operator <code>CustomResource</code> scoped Server-Side Apply, <code>DaemonSet</code> <code>OnDelete</code> waves, <code>forwardOnly</code>/<code>backwardCompatible</code> data compatibility, non-binding AI assessments and dual-panel review), blue-green HPA/KEDA ownership, CI-reviewed Pod templates, managed version pins and delegated environments while keeping all workload state and resource claims on the existing conditional <code>ReleaseTarget</code> and <code>ResourceBinding</code> primitives.</p>
 <p>See <a href="../../docs/verification/">verification</a> for release, rollback, property-based security/invariant and failover exercises.</p>
-<h2 id="eleven-custom-resources" data-alternate="十一类自定义资源">Eleven custom resources<a class="anchor" aria-label="Section link" href="#eleven-custom-resources">#</a></h2>
+<h2 id="twelve-custom-resources" data-alternate="十二类自定义资源">Twelve custom resources<a class="anchor" aria-label="Section link" href="#twelve-custom-resources">#</a></h2>
 <p>The <a href="../../files/deploy/crds.yaml">CRDs</a> use <code>agentcd.io/v1alpha1</code>. Product release numbers and Kubernetes API group versions are separate. Management state lives in the controller namespace.</p>
 <div class="table-scroll" tabindex="0"><table><thead>
 <tr>
@@ -300,8 +301,13 @@
 <tbody>
 <tr>
 <td><code>DeliveryApplication</code></td>
-<td>Target, <code>labels</code>, slots, single/multi-port &amp; <code>services</code> (<code>localTrafficMode</code>), lifecycle <code>hooks</code>, versions, sources, optional <code>rebaseline</code> mapping and <code>templateReconciliation</code> policy, thresholds, patrol and approval policy</td>
+<td>Target, <code>labels</code>, <code>workload</code> (<code>Deployment</code>, <code>StatefulSet</code>, <code>CustomResource</code>, <code>DaemonSet</code>), slots/partitions/waves, <code>autoscaling</code>, <code>idleSlot</code>, single/multi-port &amp; <code>services</code>, lifecycle <code>hooks</code>, <code>dataCompatibility</code>, versions, sources, <code>rebaseline</code>, <code>templateReconciliation</code>, thresholds, patrol and approval policy</td>
 <td>Administrator-owned <code>namespace.app</code> declaration. The controller reads it.</td>
+</tr>
+<tr>
+<td><code>ManifestBundle</code></td>
+<td>Target, OCI bundle source (<code>repository</code>, <code>tagPattern</code>), <code>scope</code> (<code>namespaces</code>, explicit <code>allowedGVKs</code>), <code>prunePolicy</code>, <code>waitReady</code>, <code>timeoutSeconds</code>, <code>healthChecks</code>, patrol and approval policy</td>
+<td>Administrator-owned <code>namespace.app</code> declaration for Track B static infrastructure bundles; hard-forbids <code>v1/Secret</code>, <code>&quot;*&quot;</code> GVKs and protected-kind deletion.</td>
 </tr>
 <tr>
 <td><code>ReleaseTarget</code></td>
@@ -515,16 +521,16 @@ Managed ←── verified ── Draining ←── handback ── Delegated
 </small>
     <strong>Events and drift checks</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#follow-a-request-through-the-code">Follow a request through the code</a><a class="h2" href="#eleven-custom-resources">Eleven custom resources</a><a class="h2" href="#events-retention-and-patrol">Events, retention and patrol</a><a class="h2" href="#authority-and-rollback-readiness">Authority and rollback readiness</a><a class="h2" href="#artifact-intake-adoption-and-telemetry">Artifact intake, adoption and telemetry</a><a class="h2" href="#promotion">Promotion</a><a class="h2" href="#leader-and-standby">Leader and standby</a><a class="h2" href="#submission-and-restart">Submission and restart</a><a class="h2" href="#delivery-checkpoints">Delivery checkpoints</a><a class="h2" href="#scheduling-and-read-consistency">Scheduling and read consistency</a><a class="h2" href="#control-and-progress">Control and progress</a><a class="h2" href="#native-writes-and-recovery-evidence">Native writes and recovery evidence</a><a class="h2" href="#preview-evidence-and-resumption">Preview, evidence and resumption</a><a class="h2" href="#executor-contract">Executor contract</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#follow-a-request-through-the-code">Follow a request through the code</a><a class="h2" href="#twelve-custom-resources">Twelve custom resources</a><a class="h2" href="#events-retention-and-patrol">Events, retention and patrol</a><a class="h2" href="#authority-and-rollback-readiness">Authority and rollback readiness</a><a class="h2" href="#artifact-intake-adoption-and-telemetry">Artifact intake, adoption and telemetry</a><a class="h2" href="#promotion">Promotion</a><a class="h2" href="#leader-and-standby">Leader and standby</a><a class="h2" href="#submission-and-restart">Submission and restart</a><a class="h2" href="#delivery-checkpoints">Delivery checkpoints</a><a class="h2" href="#scheduling-and-read-consistency">Scheduling and read consistency</a><a class="h2" href="#control-and-progress">Control and progress</a><a class="h2" href="#native-writes-and-recovery-evidence">Native writes and recovery evidence</a><a class="h2" href="#preview-evidence-and-resumption">Preview, evidence and resumption</a><a class="h2" href="#executor-contract">Executor contract</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

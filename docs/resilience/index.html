@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" aria-current="page">High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" aria-current="page">High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -374,7 +374,7 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
 </code></pre>
   </div><h2 id="cold-management-backup" data-alternate="管理数据冷备份">Cold management backup<a class="anchor" aria-label="Section link" href="#cold-management-backup">#</a></h2>
-<p>The backup retains names, specs and state for all eleven management resource kinds (including <code>NotificationPolicy</code> and <code>NotificationDelivery</code> in <code>agentcd.io/management-v3</code>; v1.0.0 <code>management-v2</code> snapshots remain readable for restore). <strong>Treat the file as sensitive plaintext.</strong> It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and eleven resource types. Restore also requires updating the Lease, creating resources and writing status.</p>
+<p>The backup retains names, specs and state for all twelve management resource kinds (including <code>ManifestBundle</code>, <code>NotificationPolicy</code> and <code>NotificationDelivery</code> in <code>agentcd.io/management-v3</code>; older 11-kind <code>management-v3</code> and v1.0.0 <code>management-v2</code> snapshots remain readable for restore). <strong>Treat the file as sensitive plaintext.</strong> It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and twelve resource types. Restore also requires updating the Lease, creating resources and writing status.</p>
 <p>Freeze submissions and administrator changes to declarations and policy. Settle outstanding effects. Prefer an idle window. During shutdown protection and notification workers stop while absolute deadlines keep advancing. Check the cluster and choose a new file.</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -719,12 +719,12 @@ AGENTCD_ETCDUTL_BIN=/opt/etcd/etcdutl make e2e-ops
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent 接入契约 · AgentCD 文档</title>
-  <meta name="description" content="1.1.6 的 agentctl schema 输出默认的 15 个 MCP 工具。agentctl schema --all 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。agentctl schema app_reconcile_template 可单独">
+  <meta name="description" content="agentctl schema 输出默认的 15 个 MCP 工具。agentctl schema --all 另含 36 个角色扩展，共 51 个工具、102 份输入和输出 Schema。agentctl schema app_reconcile_template 可单独查询一对输入输">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../../docs/api/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" aria-current="page">API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" aria-current="page">API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -222,7 +222,7 @@ EN</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>1.1.6 的 <code>agentctl schema</code> 输出默认的 15 个 MCP 工具。<code>agentctl schema --all</code> 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。<code>agentctl schema app_reconcile_template</code> 可单独查询一对输入输出定义。<code>agentctl openapi</code> 列出 41 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
+  </nav><p><code>agentctl schema</code> 输出默认的 15 个 MCP 工具。<code>agentctl schema --all</code> 另含 36 个角色扩展，共 51 个工具、102 份输入和输出 Schema。<code>agentctl schema app_reconcile_template</code> 可单独查询一对输入输出定义。<code>agentctl openapi</code> 列出 50 个 HTTP 操作。<code>request_local</code> 读取客户端请求目录，因而没有 HTTP 路由。</p>
 <p>自 1.1.2 起，<code>onboarding</code> 角色提供 <code>app_rebaseline</code>。1.1.3 新增<a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">共享制品版本</a>校验，调用参数不变。先<a href="../../../zh/docs/operations/#主备切换和维护">升级 CRD、控制器和 CLI</a>，再单独授予 <code>rebaseline</code> 权限。</p>
 <h2 id="接口速查" data-alternate="operation-lookup">接口速查<a class="anchor" aria-label="本节链接" href="#接口速查">#</a></h2>
 <p>表中列出无条件必填项。互斥的参数组合、条件必填字段、枚举、长度和分页上限见对应工具的 JSON Schema。CLI 用 <code>namespace/app</code> 表示应用，复杂输入可传 <code>-f</code>。HTTP 将路径参数放在 URL 中，其余查询字段放在查询字符串中，变更字段放在 JSON 正文中。</p>
@@ -248,7 +248,7 @@ EN</a>
         <option value="">全部方法</option>
         <option value="GET">GET</option><option value="LOCAL">本地</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">42 项</output>
+      <output aria-live="polite">51 项</output>
     </div>
     <table aria-label="MCP 工具、HTTP 接口和 CLI 命令对照">
       <thead><tr><th>MCP 工具</th><th>HTTP 接口</th><th>CLI 命令</th></tr></thead>
@@ -348,6 +348,11 @@ EN</a>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/control</code></td>
       <td><code>agentctl app control</code><small>必填 · target, mode, appDigest, reason</small></td>
     </tr>
+    <tr id="app_environment" data-method="POST">
+      <th scope="row"><a href="#app_environment">app_environment</a> <small>management</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/environment</code></td>
+      <td><code>agentctl app environment</code><small>必填 · target, mode, environmentAction</small></td>
+    </tr>
     <tr id="artifact_register" data-method="POST">
       <th scope="row"><a href="#artifact_register">artifact_register</a> <small>artifacts</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/artifacts</code></td>
@@ -366,7 +371,7 @@ EN</a>
     <tr id="approval_request" data-method="POST">
       <th scope="row"><a href="#approval_request">approval_request</a> <small>approval</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/approvals</code></td>
-      <td><code>agentctl approval request</code><small>必填 · target, mode, previewDigest, reason, evidenceRefs</small></td>
+      <td><code>agentctl approval request</code><small>必填 · target, mode, reason, evidenceRefs</small></td>
     </tr>
     <tr id="approval_review" data-method="POST">
       <th scope="row"><a href="#approval_review">approval_review</a> <small>approval</small></th>
@@ -376,7 +381,7 @@ EN</a>
     <tr id="run_review" data-method="POST">
       <th scope="row"><a href="#run_review">run_review</a> <small>approval</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/reviews</code></td>
-      <td><code>agentctl run review</code><small>必填 · runId, baseRevision, controlEpoch, stepId, iteration, approvalDigest, mode, reason, evidenceRefs</small></td>
+      <td><code>agentctl run review</code><small>必填 · runId, baseRevision, controlEpoch, stepId, iteration, mode, reason, evidenceRefs</small></td>
     </tr>
     <tr id="run_coordinate" data-method="POST">
       <th scope="row"><a href="#run_coordinate">run_coordinate</a> <small>collaboration</small></th>
@@ -462,11 +467,56 @@ EN</a>
       <th scope="row"><a href="#request_local">request_local</a> <small>diagnostics</small></th>
       <td><span class="method">本地</span> <code></code></td>
       <td><code>agentctl request local</code></td>
+    </tr>
+    <tr id="bundle_list" data-method="GET">
+      <th scope="row"><a href="#bundle_list">bundle_list</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles</code></td>
+      <td><code>agentctl bundle list</code></td>
+    </tr>
+    <tr id="bundle_inspect" data-method="GET">
+      <th scope="row"><a href="#bundle_inspect">bundle_inspect</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles<wbr>/{namespace}<wbr>/{app}</code></td>
+      <td><code>agentctl bundle inspect</code><small>必填 · namespace, app</small></td>
+    </tr>
+    <tr id="bundle_plan" data-method="GET">
+      <th scope="row"><a href="#bundle_plan">bundle_plan</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles<wbr>/{namespace}<wbr>/{app}<wbr>/plan</code></td>
+      <td><code>agentctl bundle plan</code><small>必填 · namespace, app, bundleVersion</small></td>
+    </tr>
+    <tr id="bundle_register" data-method="POST">
+      <th scope="row"><a href="#bundle_register">bundle_register</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/artifacts</code></td>
+      <td><code>agentctl bundle register</code><small>必填 · target, bundleVersion, bundleDigest</small></td>
+    </tr>
+    <tr id="bundle_submit" data-method="POST">
+      <th scope="row"><a href="#bundle_submit">bundle_submit</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/apply</code></td>
+      <td><code>agentctl bundle submit</code><small>必填 · target, bundleVersion, previewDigest</small></td>
+    </tr>
+    <tr id="bundle_adopt" data-method="POST">
+      <th scope="row"><a href="#bundle_adopt">bundle_adopt</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/adopt</code></td>
+      <td><code>agentctl bundle adopt</code><small>必填 · target, mode</small></td>
+    </tr>
+    <tr id="bundle_repair" data-method="POST">
+      <th scope="row"><a href="#bundle_repair">bundle_repair</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/repair</code></td>
+      <td><code>agentctl bundle repair</code><small>必填 · target, mode</small></td>
+    </tr>
+    <tr id="bundle_rollback" data-method="POST">
+      <th scope="row"><a href="#bundle_rollback">bundle_rollback</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/rollback</code></td>
+      <td><code>agentctl bundle rollback</code><small>必填 · target, reason</small></td>
     </tr></tbody>
     </table>
     <div class="no-operations" hidden>没有匹配的操作。<button>清除筛选</button>
     </div>
-  </div><p><code>core</code> 是默认工具集。<code>request_get</code> 可以凭 <code>requestId</code> 查一条请求，或用 <code>view=unresolved</code>、<code>view=recent</code> 通过 <code>GET /v1/requests</code> 检索。<code>release_rollback</code> 需要下文所述的三组参数之一。</p>
+  </div><p><a href="../../../zh/docs/applications/#自助创建和回收">自助创建和回收</a>支持 <code>provision</code>、<code>detach</code> 和 <code>uninstall</code>。仅创建时传 <code>environmentTemplate</code>。先用 <code>mode=preview</code> 核对应用摘要和资源清单。再以同一身份和相同参数发送 <code>mode=apply</code>、<code>previewDigest</code>、<code>reason</code> 与幂等键。后两项需要先归档应用，再由人工身份执行。单独归档会保留所有资源。</p>
+<p>清单包统一用 <code>bundle_rollback</code> 回退到已生效且可核验的版本。对清单包运行调用 <code>release_rollback</code> 会返回 <code>BUNDLE_ROLLBACK_REQUIRED</code>。仅登记的版本不能用于回退。<code>NO_PREVIOUS_VERSION</code> 表示找不到对应的历史生效版本，<code>ROLLBACK_EXPIRED</code> 表示所需历史已过保留期。遇到 <code>OWNERSHIP_CONFLICT</code> 时应先核对现场 UID 和绑定。</p>
+<p>需要精确回退时，用 <code>bundle_plan</code> 的 <code>mode=rollback</code> 和上一版 <code>bundleVersion</code> 预览差异与健康条件，核对 <code>pruneList</code> 并完成人工审批。再用 <code>bundle_rollback</code> 提交所审版本、<code>previewDigest</code>、<code>approvalDigest</code> 和 <code>prune=true</code>。默认保留额外资源。</p>
+<p>用 <code>agentctl mcp --roles bundle</code> 启用清单包工具。先登记不可变的 OCI 摘要，再用 <code>bundle_plan</code> 核对变更。只有 <code>prunePolicy=manual</code> 且已核对本次删除清单时，才在提交时指定 <code>prune=true</code>。需要人工审批时，服务账号可以提案，不能代替审阅者确认。</p>
+<p>如果使用自定义 Kubernetes Role，为允许新建的资源授予 <code>create</code>，读取和应用还需要 <code>get</code>、<code>patch</code>。AgentCD 在对象缺失时执行创建。若同名对象被其他控制器抢先创建，操作会报告冲突。请重新检查对象归属并预览。</p>
+<p><code>core</code> 是默认工具集。<code>request_get</code> 可以凭 <code>requestId</code> 查一条请求，或用 <code>view=unresolved</code>、<code>view=recent</code> 通过 <code>GET /v1/requests</code> 检索。<code>release_rollback</code> 需要下文所述的三组参数之一。</p>
 <h2 id="从发现到确认" data-alternate="from-discovery-to-confirmation">从发现到确认<a class="anchor" aria-label="本节链接" href="#从发现到确认">#</a></h2>
 <ol>
 <li>先读 <code>identity_get</code> 和 <code>agent_inbox(view=actionable)</code>。通过 <code>app_list</code> 翻页发现应用。<code>app_inspect</code> 可用 <code>summary</code>、<code>permissions</code>、<code>live</code> 或 <code>diagnosis</code> 缩小响应。详见<a href="../../../zh/docs/applications/">应用登记和发现</a>。</li>
@@ -482,9 +532,15 @@ EN</a>
 <p>托管放行保留 <code>actions[].arguments</code>，加入 <code>decision=&quot;continue&quot;</code>、非空 <code>reason</code> 和 1 至 8 条 <code>evidenceRefs</code>。理由最多 512 字节，每条引用最多 256 字节、单行，数组 JSON 最多 1024 字节。只传外部持久标识，避免凭据和原始数据。AgentCD 仅限制格式和长度，不访问或解释引用。业务通过时可显式声明 <code>businessVerdict=&quot;Passed&quot;</code>。回退或停止可声明 <code>Failed</code> 或 <code>Inconclusive</code>。没有声明的最终业务结果保持 <code>NotEvaluated</code>，独立评审票不会自动填入业务结论。</p>
 <ul>
 <li><code>outcome.deliveryOutcome</code> 区分 <code>InProgress</code>、<code>Promoted</code>、<code>Restored</code>、<code>RecoveryRequired</code> 等状态。<code>previousVersion</code>、<code>requestedVersion</code>、<code>stableVersion</code> 和 <code>durationSeconds</code> 描述本次运行。</li>
+<li>对 ManifestBundle，<code>commandState=Applied</code> 表示命令已处理。要确认交付成功，请检查 <code>outcome.deliveryOutcome=Applied</code>。修复时跟踪运行结果从 <code>Repairing</code> 变为 <code>Repaired</code>。</li>
 <li><code>resourceVerification</code> 给出资源核验结果。<code>businessVerdict</code> 和 <code>verdictSource=ExternalAgent</code> 只记录外部声明。中间阶段的通过不会变成最终通过。拒绝后即使回退成功也保留原拒绝结论。</li>
 <li><code>recovery</code>、<code>requiresAction</code>、<code>circuit</code> 和 <code>rollbackScope</code> 描述恢复与待办。<code>rollbackLimits</code> 和 <code>externalReviewRequired</code> 提醒核实数据库等外部副作用。</li>
 </ul>
+<p>超时处理及经审批清理新增对象的步骤见 <a href="../../../zh/docs/applications/#manifestbundle-就绪检查与回退清理">ManifestBundle 就绪检查与回退清理</a>。</p>
+<h3 id="解除-bundle-接管或卸载" data-alternate="detach-or-uninstall-a-bundle">解除 Bundle 接管或卸载<a class="anchor" aria-label="本节链接" href="#解除-bundle-接管或卸载">#</a></h3>
+<p>使用 <code>management</code> 角色的 <code>app_environment</code>，传入 <code>target</code>、<code>mode=preview</code> 和 <code>environmentAction=bundleDetach</code> 或 <code>bundleUninstall</code>。<a href="../../../zh/docs/applications/#退出-manifestbundle-管理">核对全部绑定</a>后，由人工使用 <code>mode=apply</code>、原动作、目标、<code>reason</code> 和 <code>previewDigest</code> 提交。卸载须先用 <code>approval_request(mode=bundleUninstall)</code> 对同一摘要提案，执行时另传 <code>approvalDigest</code>。解除接管不会删除工作负载。</p>
+<h3 id="登记-pod-模板" data-alternate="register-a-pod-template">登记 Pod 模板<a class="anchor" aria-label="本节链接" href="#登记-pod-模板">#</a></h3>
+<p><code>artifact_register</code> 的请求可在 <code>target</code>、<code>releaseVersion</code> 和摘要镜像 <code>image</code> 之外携带 <code>podTemplate</code>。先检查 <code>app_inspect(view=permissions).canRegisterTemplate</code> 和镜像白名单。参见 <a href="../../../zh/docs/applications/#由-ci-登记模板">CI 示例与删除规则</a>。未指定的字段继承上一次审批值，因此登记内容和审批提案中的生效模板可能不同。</p>
 <h3 id="紧急更新后重新确认基线" data-alternate="rebaseline-after-an-emergency-update">紧急更新后重新确认基线<a class="anchor" aria-label="本节链接" href="#紧急更新后重新确认基线">#</a></h3>
 <p>独立核实已接管应用每个后端的实际版本后，按<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线的步骤</a>操作。先查看 <code>app_inspect(view=permissions).canRebaselinePlan</code>，预览时还会核对具体资源权限和现场状态。</p>
 <p><a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">共享制品版本</a>时，管理员在 <code>DeliveryApplication.spec.rebaseline.initContainer</code> 中指定初始化容器。请求参数保持不变。核对 <code>proposed.initContainer</code>、<code>proposed.versionEnv</code>、<code>proposed.versionPin</code> 和 <code>differences</code> 中两条对应的版本变化。</p>
@@ -1147,16 +1203,16 @@ agentcd_http <span class="hljs-string">&quot;<span class="hljs-variable">$AGENTC
 </small>
     <strong>架构与执行边界</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#接口速查">接口速查</a><a class="h2" href="#从发现到确认">从发现到确认</a><a class="h3" href="#关联等待与交付结论">关联、等待与交付结论</a><a class="h3" href="#紧急更新后重新确认基线">紧急更新后重新确认基线</a><a class="h3" href="#确认模板新增项">确认模板新增项</a><a class="h3" href="#回退">回退</a><a class="h3" href="#持续治理">持续治理</a><a class="h2" href="#按角色扩展">按角色扩展</a><a class="h2" href="#连接身份和请求记录">连接、身份和请求记录</a><a class="h3" href="#响应丢失或本机记录缺失">响应丢失或本机记录缺失</a><a class="h3" href="#返回值校验">返回值校验</a><a class="h2" href="#http-调用">HTTP 调用</a><a class="h2" href="#mcp-接入">MCP 接入</a><a class="h2" href="#错误处理">错误处理</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#接口速查">接口速查</a><a class="h2" href="#从发现到确认">从发现到确认</a><a class="h3" href="#关联等待与交付结论">关联、等待与交付结论</a><a class="h3" href="#解除-bundle-接管或卸载">解除 Bundle 接管或卸载</a><a class="h3" href="#登记-pod-模板">登记 Pod 模板</a><a class="h3" href="#紧急更新后重新确认基线">紧急更新后重新确认基线</a><a class="h3" href="#确认模板新增项">确认模板新增项</a><a class="h3" href="#回退">回退</a><a class="h3" href="#持续治理">持续治理</a><a class="h2" href="#按角色扩展">按角色扩展</a><a class="h2" href="#连接身份和请求记录">连接、身份和请求记录</a><a class="h3" href="#响应丢失或本机记录缺失">响应丢失或本机记录缺失</a><a class="h3" href="#返回值校验">返回值校验</a><a class="h2" href="#http-调用">HTTP 调用</a><a class="h2" href="#mcp-接入">MCP 接入</a><a class="h2" href="#错误处理">错误处理</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" aria-current="page">Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" aria-current="page">Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -185,6 +185,8 @@
         <article><h1>Retention, events and drift repair</h1>
 <p>Keep consuming events after a release. Each subscription has its own checkpoint. Background patrol defaults to <code>notify</code>, which records changes and emits events without modifying workloads.</p>
 <h2 id="retention-policy" data-alternate="保留策略">Retention policy<a class="anchor" aria-label="Section link" href="#retention-policy">#</a></h2>
+<p><code>ManifestBundle.spec.retention</code> also governs registration, periodic compaction and capacity warnings in <code>retention_status</code>. Stable and previous versions, unexpired reviews and in-flight work protect their referenced versions. After eviction the archived identity permits registration of the same version only with its original repository and digest. Restoring an older version also requires a verifiable promotion history.</p>
+<p>Only one DeliveryApplication or ManifestBundle can manage a namespace and application name. The first registration records the catalog owner. Deleting the declaration alone leaves that ownership in place. Use the original manager's uninstall or detach flow before handoff. Bundle planning, adoption, repair and rollback check the registered repository and digest. Using an existing registration after changing repositories returns <code>ARTIFACT_CONFLICT</code>. Patrol reports <code>BUNDLE_OBSERVATION_FAILED</code>. To restore an older version, restore its registered repository first.</p>
 <p>Merge the necessary fields into <code>DeliveryApplication.spec</code>. These are the defaults. See the <a href="../../files/examples/applications/catalog.yaml">catalog example</a>.</p>
 <div class="code-block">
     <div class="code-label">yaml
@@ -935,12 +937,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

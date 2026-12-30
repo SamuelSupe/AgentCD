@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stateful delivery and ManifestBundle · AgentCD Docs</title>
+  <meta name="description" content="Version 1.2.0 extends AgentCD beyond stateless Deployments to cover human-gated stateful workloads (StatefulSet, Operator-managed CustomResource">
+  <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/stateful/">
+  <link rel="alternate" hreflang="en" href="../../docs/stateful/">
+  <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../assets/base.css">
+  <link rel="stylesheet" href="../../assets/docs.css">
+  
+  <script src="../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="Main navigation">
+        <a data-page="home" href="../../" >Home</a><a data-page="demo" href="../../#demo" >Demo</a><a data-page="docs" href="../../docs/" aria-current="page">Docs</a><a data-page="api" href="../../docs/api/" >API reference</a><a data-page="reports" href="../../docs/verification/" >Verification</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="Search docs" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>Search docs</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../zh/docs/stateful/" hreflang="zh-CN" lang="zh-CN" title="简体中文"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+中文</a>
+        <button class="theme icon-btn" aria-label="Switch to dark mode"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="Main menu" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ Browse docs</button>
+      <button aria-controls="toc" aria-expanded="false">On this page <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" aria-current="page">Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ Release guides</div>
+        <article><h1>Stateful delivery and ManifestBundle</h1>
+<p>Version 1.2.0 extends AgentCD beyond stateless Deployments to cover human-gated stateful workloads (<code>StatefulSet</code>, Operator-managed <code>CustomResource</code>, <code>DaemonSet</code>) and OCI-backed infrastructure manifests (<code>ManifestBundle</code>) while preserving the control plane's core safety boundaries.</p>
+<h2 id="two-track-delivery-model" data-alternate="双轨交付模型">Two-track delivery model<a class="anchor" aria-label="Section link" href="#two-track-delivery-model">#</a></h2>
+<p>AgentCD separates workload rollouts from static cluster manifests using two tracks backed by the same durable state machine, approvals, control epochs, inbox, notifications and cold backup:</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Track</th>
+<th>CRD</th>
+<th>Workloads &amp; scope</th>
+<th>Execution strategy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Track A</td>
+<td><code>DeliveryApplication</code></td>
+<td><code>Deployment</code>, <code>StatefulSet</code>, Operator <code>CustomResource</code>, <code>DaemonSet</code></td>
+<td><code>blueGreen</code> / <code>canary</code>, <code>partition</code>, <code>operator</code>, <code>wave</code></td>
+</tr>
+<tr>
+<td>Track B</td>
+<td><code>ManifestBundle</code></td>
+<td>Static Kubernetes manifests packaged in immutable OCI artifacts (<code>@sha256:</code>)</td>
+<td>Server-Side Apply with <code>dryRun=All</code> preview and optional manual prune</td>
+</tr>
+</tbody>
+</table></div><p>Both tracks enforce four non-negotiable boundaries:</p>
+<ul>
+<li><strong>No Git pull or in-cluster rendering.</strong> CI renders manifests, charts or overlays and pushes digest-pinned container images or OCI bundles.</li>
+<li><strong>No plaintext workload Secrets.</strong> AgentCD never reads or writes <code>v1/Secret</code> objects in <code>ManifestBundle</code> or <code>CustomResource</code> operations.</li>
+<li><strong>No unattended self-healing.</strong> Patrol reports drift and health failures without silently overwriting live cluster state unless explicitly authorized under a bounded repair policy.</li>
+<li><strong>No silent deletion of stateful storage or cluster foundations.</strong> <code>PersistentVolumeClaim</code>, <code>PersistentVolume</code>, <code>Namespace</code> and <code>CustomResourceDefinition</code> are permanently blocked from deletion across all prune, rollback and uninstall paths.</li>
+</ul>
+<p>Existing <code>DeliveryApplication</code> objects that omit <code>spec.workload</code> default to <code>kind: Deployment</code> with full backward compatibility.</p>
+<h2 id="human-gated-governance-and-ai-copilot" data-alternate="人机协同治理与-ai-副驾">Human-gated governance and AI copilot<a class="anchor" aria-label="Section link" href="#human-gated-governance-and-ai-copilot">#</a></h2>
+<p>Stateful targets follow a <strong>zero-write AI copilot + human final key</strong> model: external AI agents inspect live state, run read-only diagnostics, draft proposals and attach telemetry assessments, while verified human operators hold exclusive approval, gate advancement, rollback and emergency-stop authority.</p>
+<h3 id="human-identity-isolation" data-alternate="人类身份硬隔离">Human identity isolation<a class="anchor" aria-label="Section link" href="#human-identity-isolation">#</a></h3>
+<p>Configure trusted human OIDC/SSO subjects at controller startup via <code>AGENTCD_HUMAN_PREFIXES</code> (<code>-human-prefixes</code>) and <code>AGENTCD_HUMAN_GROUPS</code> (<code>-human-groups</code>) in <a href="../../docs/operations/">installation and operations</a>. Call <code>agentctl identity get</code> to inspect <code>isHuman</code> and <code>principalClass</code>.</p>
+<ul>
+<li>Any subject starting with <code>system:serviceaccount:</code> (including whitespace/case variants), <code>system:anonymous</code>, or any principal carrying a <code>system:serviceaccounts</code> / <code>system:serviceaccounts:*</code> group is <strong>permanently non-human</strong> regardless of server flags or request context.</li>
+<li>When <code>approval.requireHuman: true</code> is set, non-human callers attempting <code>approval_review</code>, <code>run_review(approve|reject)</code> or human-gated writes always receive <code>403 HUMAN_APPROVAL_REQUIRED</code>.</li>
+<li><code>StatefulSet</code>, Operator <code>CustomResource</code> and <code>DaemonSet</code> declarations <strong>must</strong> set <code>approval.mode</code> to <code>independent</code> or <code>dual</code>, set <code>approval.requireHuman: true</code> and configure a UTC maintenance window (<code>startUTC</code> and <code>endUTC</code>). <code>autonomous</code> and <code>evidence</code> modes are rejected at validation time.</li>
+</ul>
+<h3 id="three-tier-permissions-and-single-step-approval" data-alternate="三层权限与单步审批">Three-tier permissions and single-step approval<a class="anchor" aria-label="Section link" href="#three-tier-permissions-and-single-step-approval">#</a></h3>
+<p>Separate <code>ReleasePolicy</code> grants into three roles:</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Tier</th>
+<th>Typical actions</th>
+<th>Subject</th>
+<th>Boundary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Read-only diagnostics</td>
+<td><code>read</code>, <code>subscribe</code>, <code>job:readOnly</code></td>
+<td>AI copilot</td>
+<td>Inspect state and run <code>readOnly: true</code> check templates with zero cluster writes</td>
+</tr>
+<tr>
+<td>Proposal &amp; assessment</td>
+<td><code>propose</code>, <code>assess</code></td>
+<td>AI copilot</td>
+<td>Draft <code>release</code>, <code>operation</code>, <code>bundle</code>, <code>repair</code> or <code>rebaseline</code> proposals and attach non-binding gate assessments</td>
+</tr>
+<tr>
+<td>Approval &amp; execution</td>
+<td><code>approve</code>, <code>submit</code>, <code>decide</code>, <code>rollback</code>, <code>control</code>, <code>resolve</code>, workload write actions</td>
+<td>Human DBA / SRE</td>
+<td>Approve proposals, advance individual gates, execute Day-2 operations, freeze or roll back</td>
+</tr>
+</tbody>
+</table></div><p>To eliminate double-click friction when a zero-write AI copilot drafts a proposal under <code>requireHuman: true</code>:</p>
+<ul>
+<li><strong><code>independent</code> (single human):</strong> One authorized human reviews the proposal and submits <code>release_submit</code> / <code>operation_submit</code> / <code>bundle_submit</code> (or decides a waiting gate via <code>run_decide</code> / <code>agentctl review decide</code>) in one step without needing a separate pre-vote.</li>
+<li><strong><code>dual</code> (two distinct humans):</strong> Human A approves the proposal or gate; a different verified human B executes the submission or final decision.</li>
+<li><strong>Per-step ticket:</strong> Every decision and approval binds to the exact <code>stepId</code>, <code>iteration</code>, <code>controlEpoch</code>, preview digest and resource UID. Approving one partition or wave never unlocks subsequent stages.</li>
+</ul>
+<h3 id="non-binding-assessments-and-dual-panel-review" data-alternate="非约束性评估与双面板审阅">Non-binding assessments and dual-panel review<a class="anchor" aria-label="Section link" href="#non-binding-assessments-and-dual-panel-review">#</a></h3>
+<p>AI agents attach telemetry findings to any open gate using <code>run_review(mode=&quot;assess&quot;)</code> (up to 4 assessments per gate). Assessments record <code>recommendation</code> (<code>proceed</code>, <code>pause</code>, <code>rollback</code> or <code>investigate</code>), <code>summary</code> and <code>evidenceRefs</code>, emit a <code>run.assessed</code> event, and <strong>never</strong> count toward approval quorum, advance state or extend deadlines.</p>
+<p>Human operators inspect and act on pending approvals or running gates with <code>agentctl review</code>:</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl review list
+agentctl review show data/redis
+agentctl review decide data/redis <span class="hljs-attr">--continue</span> \
+  <span class="hljs-attr">--reason</span> <span class="hljs-string">&quot;Verified replica lag &lt; 2ms and fresh backup&quot;</span> \
+  <span class="hljs-attr">--evidence-refs</span> <span class="hljs-string">&quot;grafana/redis-lag-9&quot;</span> \
+  <span class="hljs-attr">--confirm</span> data/redis
+</code></pre>
+  </div><p><code>agentctl review show</code> renders two physically separated panels and strips all ANSI/C0/C1 control sequences from untrusted text:</p>
+<ul>
+<li><strong>Panel 1 — Control-Plane Ground Truth:</strong> Cluster, target, object UIDs, immutable <code>@sha256:</code> image or bundle digests, <code>dataCompatibility</code>, affected partitions/waves, fail-closed hook evidence parsed from <code>/dev/termination-log</code>, maintenance window status and remaining deadline.</li>
+<li><strong>Panel 2 — AI Agent Assessment:</strong> Explicitly labeled untrusted advisory notes (<code>reason</code>, <code>assessments[].summary</code> and <code>evidenceRefs</code>) for independent human verification.</li>
+</ul>
+<p><code>agentctl review show</code> automatically falls back to <code>bundle_inspect</code> for <code>ManifestBundle</code> targets.</p>
+<h3 id="timeout-freeze-and-emergency-stop" data-alternate="超时冻结与紧急急停">Timeout freeze and emergency stop<a class="anchor" aria-label="Section link" href="#timeout-freeze-and-emergency-stop">#</a></h3>
+<ul>
+<li>Stateful targets default to <code>risk.onBreach: pause</code>, <code>risk.onDecisionTimeout: pause</code> and <code>risk.decisionTimeoutSeconds: 1800</code> (30 minutes). On timeout or window expiration, AgentCD freezes in place rather than auto-promoting or auto-rolling back, keeping updated and older Pods running while alerting incident channels.</li>
+<li>Any authorized human can immediately freeze an active release or preempt an agent lease with <code>agentctl review decide NAMESPACE/APP --freeze --reason &quot;...&quot;</code> (or <code>run_control(control=pause)</code>). In-flight writes settle safely under their active control epoch before the run enters <code>Suspended</code>.</li>
+</ul>
+<h2 id="data-compatibility-and-rollback-scope" data-alternate="数据兼容性与回退边界">Data compatibility and rollback scope<a class="anchor" aria-label="Section link" href="#data-compatibility-and-rollback-scope">#</a></h2>
+<p>Declare <code>spec.dataCompatibility</code> on stateful <code>DeliveryApplication</code> specs (defaults to <code>forwardOnly</code>):</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Value</th>
+<th><code>rollbackScope</code></th>
+<th>Behavior on failure, timeout or rollback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forwardOnly</code> (default)</td>
+<td><code>FreezeOnlyDataIrreversible</code></td>
+<td>Automatic image rollback and <code>release_rollback</code> are blocked (<code>409 FORWARD_ONLY_ROLLBACK</code>). Failures or timeouts freeze the rollout for human recovery via backup restore or forward fix. Under <code>artifactPolicy.mode: enforce</code>, subsequent forward versions remain plannable while reporting <code>rollbackReady: false</code>.</td>
+</tr>
+<tr>
+<td><code>backwardCompatible</code></td>
+<td><code>InPlaceCompatibleOnly</code></td>
+<td>Timeouts still default to freeze; an authorized human may explicitly trigger <code>release_rollback</code> to patch the prior image and roll back partitions or waves in reverse order, waiting for restored Pods to become ready.</td>
+</tr>
+</tbody>
+</table></div><h2 id="statefulset-partition-delivery" data-alternate="statefulset-分区灰度交付">StatefulSet partition delivery<a class="anchor" aria-label="Section link" href="#statefulset-partition-delivery">#</a></h2>
+<p>Use <code>workload.kind: StatefulSet</code> with <code>strategy: partition</code> to roll out StatefulSets in descending ordinal batches using Kubernetes native <code>RollingUpdate</code> partitions (2–6 stages).</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">data.redis</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">data</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">redis</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">StatefulSet</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">redis</span>
+    <span class="hljs-attr">serviceName:</span> <span class="hljs-string">redis-headless</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">partition</span>
+  <span class="hljs-attr">partitions:</span> [<span class="hljs-number">4</span>, <span class="hljs-number">2</span>, <span class="hljs-number">0</span>]
+  <span class="hljs-attr">container:</span> <span class="hljs-string">redis</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">forwardOnly</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">hooks:</span>
+    <span class="hljs-attr">preDeploy:</span>     {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-backup-quorum-check</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">180</span>}
+    <span class="hljs-attr">postPartition:</span> {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-repl-lag-check</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">120</span>, <span class="hljs-attr">onFailure:</span> <span class="hljs-string">pause</span>}
+    <span class="hljs-attr">postPromote:</span>   {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-cluster-verify</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">120</span>, <span class="hljs-attr">onFailure:</span> <span class="hljs-string">review</span>}
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+  <span class="hljs-attr">versions:</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">version:</span> <span class="hljs-string">v7.2.5</span>
+      <span class="hljs-attr">image:</span> <span class="hljs-string">registry.example.org/data/redis@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>
+      <span class="hljs-attr">replicas:</span> <span class="hljs-number">5</span>
+</code></pre>
+  </div><h3 id="partition-strategy-and-lifecycle-hooks" data-alternate="分区策略与生命周期钩子">Partition strategy and lifecycle hooks<a class="anchor" aria-label="Section link" href="#partition-strategy-and-lifecycle-hooks">#</a></h3>
+<ol>
+<li><strong><code>statefulPatch</code></strong> pins <code>rollingUpdate.partition</code> to <code>replicas</code> (or converts an <code>OnDelete</code> StatefulSet during bootstrap while preserving <code>OnDelete</code> rollback safety) and updates the target container image (and optional versioned ConfigMap) without immediately restarting any Pod.</li>
+<li><strong>Each partition step</strong> (<code>statefulPartition-N</code> → <code>statefulReady-N</code> → optional <code>hook_postPartition-N</code> → <code>reviewPartition-N</code>) lowers <code>partition</code> strictly monotonically down to <code>0</code>.</li>
+<li><strong><code>statefulReady</code></strong> verifies <code>observedGeneration</code>, <code>updateRevision</code>, matching runtime images and <code>imageID</code> on both updated and held-back Pods, <code>availableReplicas == replicas</code> whenever <code>spec.minReadySeconds &gt; 0</code>, and unchanged PVC UIDs.</li>
+<li><strong><code>hook_postPromote</code></strong> runs immediately <strong>before</strong> the final <code>reviewPartition-0</code> decision gate under the clamped cutover deadline so an <code>onFailure: review</code> outcome pauses for human judgment instead of auto-promoting.</li>
+<li><strong>Rollback (when <code>backwardCompatible</code>)</strong> restores the previous image and partition, verifies restored Pod readiness, and runs <code>hook_postRollback</code> once if configured.</li>
+</ol>
+<h3 id="adoption-ordinals-and-day-2-operations" data-alternate="接管起始序号与日常运维">Adoption, ordinals and Day-2 operations<a class="anchor" aria-label="Section link" href="#adoption-ordinals-and-day-2-operations">#</a></h3>
+<ul>
+<li><strong>Zero-downtime adoption:</strong> <code>agentctl app adopt data/redis --mode preview|apply</code> binds the existing StatefulSet UID without restarting Pods or modifying PVCs.</li>
+<li><strong>Custom start ordinals:</strong> When <code>spec.ordinals.start</code> is non-zero (for example <code>start: 7</code> with 3 replicas and <code>partitions: [2, 0]</code>), partition counts the replicas held back; AgentCD checks actual Pod and PVC ordinals (<code>redis-9</code>, <code>redis-8</code>, <code>redis-7</code>). See <a href="../../docs/applications/#statefulset-ordinals-and-custom-resources">StatefulSet ordinals and custom resources</a>.</li>
+<li><strong>Day-2 operational jobs:</strong> Administrators register operational Job templates (primary stepdown, backup snapshot, PVC expansion, controlled restart) in <code>ReleasePolicy</code>. AI copilots propose them via <code>approval_request(mode=&quot;operation&quot;, operationTemplate=&quot;...&quot;)</code>, humans verify the exact target and <code>JobTemplate</code> digest (mutations after approval fail closed), and execution shares the <code>ReleaseTarget</code> lock so maintenance never collides with a release.</li>
+</ul>
+<h2 id="operator-managed-customresource-delivery" data-alternate="operator-托管自定义资源交付">Operator-managed CustomResource delivery<a class="anchor" aria-label="Section link" href="#operator-managed-customresource-delivery">#</a></h2>
+<p>Use <code>workload.kind: CustomResource</code> with <code>strategy: operator</code> to update Operator-managed databases, caches or serving CRs (such as CloudNativePG <code>Cluster</code>, RedisCluster or Knative <code>Service</code>) without fighting the Operator controller.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">data.pg-main</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">data</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">pg-main</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">CustomResource</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">pg-main</span>
+    <span class="hljs-attr">apiVersion:</span> <span class="hljs-string">postgresql.cnpg.io/v1</span>
+    <span class="hljs-attr">resourceKind:</span> <span class="hljs-string">Cluster</span>
+    <span class="hljs-attr">managedFields:</span>
+      <span class="hljs-attr">imagePath:</span> <span class="hljs-string">.spec.imageName</span>
+      <span class="hljs-attr">configPath:</span> <span class="hljs-string">.spec.postgresql.parameters</span>
+    <span class="hljs-attr">readiness:</span>
+      <span class="hljs-attr">imagePath:</span> <span class="hljs-string">.status.image</span>
+      <span class="hljs-attr">conditions:</span>
+        <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">.status.phase</span>
+          <span class="hljs-attr">equals:</span> <span class="hljs-string">&quot;Cluster in healthy state&quot;</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">operator</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">forwardOnly</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">dual</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+</code></pre>
+  </div><h3 id="scoped-server-side-apply-and-readiness" data-alternate="白名单-ssa-与就绪校验">Scoped Server-Side Apply and readiness<a class="anchor" aria-label="Section link" href="#scoped-server-side-apply-and-readiness">#</a></h3>
+<ul>
+<li><strong>Strict <code>.spec.*</code> whitelist:</strong> <code>crPatch</code> sends Server-Side Apply (<code>application/apply-patch+yaml</code>, <code>force=true</code>, dedicated field manager <code>agentcd.io/operator:&lt;ns&gt;.&lt;app&gt;</code>) containing <strong>only</strong> the declared <code>imagePath</code>, <code>configPath</code> keys and operation marker annotation. Operator-defaulted sibling keys are preserved, and status-only <code>409 Conflict</code> races retry safely only when UID, generation, marker and spec are unchanged.</li>
+<li><strong>No CR creation or deletion:</strong> <code>crPatch</code> only updates an existing namespaced CR; creating or deleting CRs is rejected with <code>403 PROTECTED_RESOURCE</code>.</li>
+<li><strong>Scalar freshness checks:</strong> <code>crReady</code> validates <code>status.observedGeneration</code> (when present), per-condition <code>observedGeneration</code>, scalar <code>readiness.imagePath</code> and every <code>readiness.conditions</code> assertion, rejecting <code>nil</code> or non-scalar values.</li>
+<li><strong>Built-in kind collisions:</strong> Operator CRs whose <code>resourceKind</code> matches a core kind (for example <code>serving.knative.dev/v1</code> <code>Service</code>) are tracked and adopted strictly as <code>CustomResource</code> (<code>crPatch</code>), never confused with <code>v1/Service</code>.</li>
+</ul>
+<h2 id="daemonset-wave-delivery" data-alternate="daemonset-分波交付">DaemonSet wave delivery<a class="anchor" aria-label="Section link" href="#daemonset-wave-delivery">#</a></h2>
+<p>Use <code>workload.kind: DaemonSet</code> with <code>strategy: wave</code> for node-level agents, log collectors and CNI/CSI plugins requiring controlled blast radius.</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">ops.log-agent</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">ops</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">log-agent</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">DaemonSet</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">log-agent</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">wave</span>
+  <span class="hljs-attr">container:</span> <span class="hljs-string">agent</span>
+  <span class="hljs-attr">waves:</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">canary</span>
+      <span class="hljs-attr">nodeSelector:</span> {<span class="hljs-attr">agentcd.io/wave:</span> <span class="hljs-string">canary</span>}
+      <span class="hljs-attr">maxUnavailable:</span> <span class="hljs-number">1</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">fleet</span>
+      <span class="hljs-attr">percent:</span> <span class="hljs-number">100</span>
+      <span class="hljs-attr">maxUnavailable:</span> <span class="hljs-number">2</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">backwardCompatible</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+</code></pre>
+  </div><h3 id="ondelete-waves-and-full-cluster-restore" data-alternate="ondelete-分波与全量回退">OnDelete waves and full-cluster restore<a class="anchor" aria-label="Section link" href="#ondelete-waves-and-full-cluster-restore">#</a></h3>
+<ul>
+<li><strong>Mandatory <code>OnDelete</code> strategy:</strong> <code>daemonPatch</code> requires <code>updateStrategy.type: OnDelete</code> so patching the Pod template never triggers an uncontrolled cluster-wide rollout.</li>
+<li><strong>Controlled Pod replacement:</strong> Each <code>daemonWave-N</code> step selects eligible nodes by <code>nodeSelector</code> or <code>percent</code>, deletes outdated DaemonSet Pods while strictly respecting <code>maxUnavailable</code>, re-queues nodes on transient or <code>409 Conflict</code> delete errors, and waits until replacement Pods are running, ready and match <code>deprecated.daemonset.template.generation</code> (with <code>numberMisscheduled == 0</code>).</li>
+<li><strong>Final verification and rollback:</strong> <code>hook_postPromote</code> runs before the final <code>reviewWave-N</code> gate. On an approved rollback, <code>InRestore</code> bypasses wave <code>nodeSelector</code> restrictions so every updated node across the cluster is rolled back cleanly, followed by optional <code>hook_postRollback</code>.</li>
+</ul>
+<h2 id="manifestbundle-infrastructure-delivery" data-alternate="manifestbundle-基础设施清单包交付">ManifestBundle infrastructure delivery<a class="anchor" aria-label="Section link" href="#manifestbundle-infrastructure-delivery">#</a></h2>
+<p>Track B introduces the <code>ManifestBundle</code> CRD (<code>manifestbundles.agentcd.io</code>) for non-workload and supporting manifests (<code>ConfigMap</code>, <code>ServiceAccount</code>, <code>Role</code>, <code>RoleBinding</code>, <code>ClusterRole</code>, <code>ClusterRoleBinding</code>, <code>NetworkPolicy</code>, <code>PodDisruptionBudget</code>, <code>CronJob</code>, <code>Gateway</code>, <code>HTTPRoute</code>, <code>GRPCRoute</code>, <code>ReferenceGrant</code>, <code>ExternalSecret</code>, <code>SecretStore</code>, <code>CRD</code>, etc.).</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">ManifestBundle</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">shop.infra</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">shop</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">infra</span>}
+  <span class="hljs-attr">source:</span>
+    <span class="hljs-attr">repository:</span> <span class="hljs-string">registry.example.org/shop/infra-bundle</span>
+    <span class="hljs-attr">tagPattern:</span> <span class="hljs-string">&quot;^v[0-9]+\\.[0-9]+\\.[0-9]+$&quot;</span>
+  <span class="hljs-attr">scope:</span>
+    <span class="hljs-attr">namespaces:</span> [<span class="hljs-string">shop</span>]
+    <span class="hljs-attr">allowedGVKs:</span>
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">ConfigMap</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">networking.k8s.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">NetworkPolicy</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">external-secrets.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">SecretStore</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">external-secrets.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">ExternalSecret</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">batch</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">CronJob</span>}
+  <span class="hljs-attr">prunePolicy:</span> <span class="hljs-string">manual</span>
+  <span class="hljs-attr">waitReady:</span> <span class="hljs-literal">true</span>
+  <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">180</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+  <span class="hljs-attr">patrol:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">notify</span>
+    <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">300</span>
+</code></pre>
+  </div><h3 id="immutable-oci-bundles-and-tier-ordering" data-alternate="不可变-oci-清单包与分层顺序">Immutable OCI bundles and tier ordering<a class="anchor" aria-label="Section link" href="#immutable-oci-bundles-and-tier-ordering">#</a></h3>
+<ol>
+<li><strong>Package in CI:</strong> Render Helm charts, Kustomize overlays or plain YAML in CI, push as an OCI artifact (YAML, JSON, <code>.tar</code>, <code>.tar.gz</code> or <code>.tgz</code>), and register the immutable <code>@sha256:</code> digest via <code>agentctl bundle register</code>.</li>
+<li><strong>Preview with SSA <code>dryRun=All</code>:</strong> <code>agentctl bundle plan shop/infra --bundle-version v1.2.0</code> verifies every manifest against <code>scope.namespaces</code>, <code>scope.allowedGVKs</code> and existing <code>ResourceBinding</code> ownership without mutating the cluster.</li>
+<li><strong>Deterministic tier ordering:</strong> <code>bundle_submit</code> applies resources in fixed dependency tiers—<code>Namespace</code>/<code>CRD</code> (waiting for readiness and resetting the RESTMapper before higher tiers when <code>waitReady: true</code>) → RBAC (<code>ServiceAccount</code>/<code>Role</code>/<code>ClusterRole</code> → bindings) → <code>ConfigMap</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code>/<code>StorageClass</code>/<code>Quota</code> → <code>ExternalSecret</code> → <code>Service</code>/<code>PDB</code>/<code>NetworkPolicy</code> → <code>Gateway</code>/<code>HTTPRoute</code>/<code>GRPCRoute</code>/<code>ReferenceGrant</code>/<code>Ingress</code> → workloads—and prunes in strict reverse order.</li>
+</ol>
+<h3 id="readiness-checks-pruning-and-hard-bans" data-alternate="就绪检查手动清理与硬性禁区">Readiness checks, pruning and hard bans<a class="anchor" aria-label="Section link" href="#readiness-checks-pruning-and-hard-bans">#</a></h3>
+<ul>
+<li><strong>Native readiness checks (<code>waitReady: true</code>):</strong> Built-in checks verify <code>Deployment</code>, <code>StatefulSet</code>, <code>DaemonSet</code>, <code>Pod</code>, <code>PVC</code>, <code>Namespace</code>, <code>LoadBalancer Service</code>, <code>Job</code> (failing immediately on <code>Failed=True</code>), <code>CRD</code> (<code>Established=True</code>, <code>NamesAccepted=True</code>, <code>Terminating!=True</code>), <code>Gateway</code> (<code>Programmed=True</code>), <code>HTTPRoute</code>/<code>GRPCRoute</code> (<code>Accepted=True</code> and <code>ResolvedRefs=True</code> on all <code>parentRefs</code>), and <code>ExternalSecret</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code> (<code>Ready=True</code> at current generation), plus optional custom scalar <code>.status</code> <code>healthChecks</code>.</li>
+<li><strong>Hard security invariants:</strong> <code>v1/Secret</code> and <code>&quot;*&quot;</code> GVK wildcards are permanently blocked (<code>403 UNSUPPORTED_RESOURCE</code>). <code>PVC</code>, <code>PV</code>, <code>Namespace</code> and <code>CRD</code> are never deleted (<code>403 PROTECTED_RESOURCE</code>). Objects already bound to a <code>DeliveryApplication</code> or another bundle fail with <code>409 OWNERSHIP_CONFLICT</code>.</li>
+<li><strong>Least-privilege permissions &amp; rollback:</strong> Submitting a reviewed bundle requires <code>bundleApply</code> (not <code>bundlePlan</code>); rolling back requires <code>bundleRollback</code>. See <a href="../../docs/applications/#manifestbundle-readiness-and-rollback-cleanup">ManifestBundle readiness and rollback cleanup</a> and <a href="../../docs/applications/#retiring-a-manifestbundle">Retiring a ManifestBundle</a> for <code>bundleDetach</code> and <code>bundleUninstall</code>.</li>
+</ul>
+<h2 id="cluster-discovery-and-argo-cd-handoff" data-alternate="集群发现与-argo-cd-迁移交接">Cluster discovery and Argo CD handoff<a class="anchor" aria-label="Section link" href="#cluster-discovery-and-argo-cd-handoff">#</a></h2>
+<p>Before onboarding an existing namespace or migrating off Argo CD, run the read-only cluster scanner (never reads Secrets):</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl discover <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--output</span> text <span class="hljs-attr">--out-dir</span> ./agentcd-drafts
+</code></pre>
+  </div><p><code>agentctl discover</code> inspects <code>Deployment</code>, <code>StatefulSet</code>, <code>DaemonSet</code>, <code>CronJob</code>, <code>Service</code>, <code>HPA</code>, <code>PVC</code>, <code>PDB</code> and <code>NetworkPolicy</code>, normalizes Docker Hub short image references (<code>nginx:1.25</code> → <code>docker.io/library/nginx</code>), matches Services (including multi-port and <code>targetPort</code> mappings) across Deployments and DaemonSets, flags Argo CD tracking annotations, mutable tags, <code>RollingUpdate</code> DaemonSets or unsupported Service types (<code>green</code>/<code>yellow</code>/<code>red</code> readiness), and generates ready-to-edit <code>DeliveryApplication</code>, <code>ReleasePolicy</code> and <code>ManifestBundle</code> drafts.</p>
+<p>For non-cascading Argo CD transfer, adoption, leader failover during a gate, rollback and safe handback, see <a href="../../docs/verification/#round-trip-with-argo-cd">Round trip with Argo CD</a> and the <a href="../../docs/api/">API reference</a>.</p>
+</article>
+        <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/applications/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ Previous</small>
+    <strong>Applications and releases</strong></a><a href="../../docs/progressive-delivery/">
+    <small>Next <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>Progressive delivery</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#two-track-delivery-model">Two-track delivery model</a><a class="h2" href="#human-gated-governance-and-ai-copilot">Human-gated governance and AI copilot</a><a class="h3" href="#human-identity-isolation">Human identity isolation</a><a class="h3" href="#three-tier-permissions-and-single-step-approval">Three-tier permissions and single-step approval</a><a class="h3" href="#non-binding-assessments-and-dual-panel-review">Non-binding assessments and dual-panel review</a><a class="h3" href="#timeout-freeze-and-emergency-stop">Timeout freeze and emergency stop</a><a class="h2" href="#data-compatibility-and-rollback-scope">Data compatibility and rollback scope</a><a class="h2" href="#statefulset-partition-delivery">StatefulSet partition delivery</a><a class="h3" href="#partition-strategy-and-lifecycle-hooks">Partition strategy and lifecycle hooks</a><a class="h3" href="#adoption-ordinals-and-day-2-operations">Adoption, ordinals and Day-2 operations</a><a class="h2" href="#operator-managed-customresource-delivery">Operator-managed CustomResource delivery</a><a class="h3" href="#scoped-server-side-apply-and-readiness">Scoped Server-Side Apply and readiness</a><a class="h2" href="#daemonset-wave-delivery">DaemonSet wave delivery</a><a class="h3" href="#ondelete-waves-and-full-cluster-restore">OnDelete waves and full-cluster restore</a><a class="h2" href="#manifestbundle-infrastructure-delivery">ManifestBundle infrastructure delivery</a><a class="h3" href="#immutable-oci-bundles-and-tier-ordering">Immutable OCI bundles and tier ordering</a><a class="h3" href="#readiness-checks-pruning-and-hard-bans">Readiness checks, pruning and hard bans</a><a class="h2" href="#cluster-discovery-and-argo-cd-handoff">Cluster discovery and Argo CD handoff</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
+      <div class="foot-links">
+        <a href="../../docs/quickstart/">Quickstart</a>
+        <a href="../../docs/architecture/">Architecture</a>
+        <a href="../../docs/api/">API reference</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
+        <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="Search docs">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="Search docs, commands, or error codes…" aria-label="Search query" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="Close search" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> Select</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+  </dialog>
+</body>
+</html>

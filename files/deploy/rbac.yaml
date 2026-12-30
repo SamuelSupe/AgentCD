@@ -36,7 +36,7 @@ rules:
   resources: [changerequests, resourcebindings, workflowruns, workflowrevisions, incidentnotifications, notificationdeliveries, deliveryarchives]
   verbs: [delete]
 - apiGroups: [agentcd.io]
-  resources: [releasepolicies, deliveryapplications]
+  resources: [releasepolicies, deliveryapplications, manifestbundles]
   verbs: [get, list]
 - apiGroups: [agentcd.io]
   resources: [notificationpolicies]
@@ -80,6 +80,28 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: agentcd-token-review
+---
+# Optional. Bind in the control namespace only for application self-service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-environments
+  namespace: agentcd
+rules:
+- apiGroups: [agentcd.io]
+  resources: [deliveryapplications]
+  verbs: [create, delete]
+---
+# Optional. Grant separately from application self-service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-bundle-retirement
+  namespace: agentcd
+rules:
+- apiGroups: [agentcd.io]
+  resources: [manifestbundles]
+  verbs: [delete]
 ---
 # Bind this role with a RoleBinding in each permitted application namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -129,10 +151,10 @@ rules:
   resources: [configmaps]
   verbs: [delete]
 - apiGroups: [""]
-  resources: [replicationcontrollers, podtemplates]
+  resources: [pods, replicationcontrollers, podtemplates]
   verbs: [list]
 - apiGroups: [apps]
-  resources: [deployments, daemonsets, statefulsets]
+  resources: [deployments, replicasets, daemonsets, statefulsets]
   verbs: [list]
 - apiGroups: [batch]
   resources: [jobs, cronjobs]
@@ -151,3 +173,107 @@ rules:
 - apiGroups: [""]
   resources: [secrets]
   verbs: [get]
+---
+# Optional. Bind with a RoleBinding in namespaces hosting StatefulSet or
+# DaemonSet workloads. PersistentVolumeClaims are strictly read-only (NO delete
+# or mutation). For Operator CustomResources, bind a narrow namespace-scoped
+# Role granting access only to the specific CRD resource.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-stateful
+rules:
+- apiGroups: [apps]
+  resources: [statefulsets, daemonsets]
+  verbs: [get, list, update, patch]
+- apiGroups: [""]
+  resources: [services]
+  verbs: [get, list, create, update]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [list]
+- apiGroups: [""]
+  resources: [configmaps]
+  verbs: [get, list, create]
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, list, delete]
+- apiGroups: [""]
+  resources: [persistentvolumeclaims]
+  verbs: [get, list]
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [get, list, create, update]
+---
+# Optional. Bind with a ClusterRoleBinding ONLY when managing DaemonSet
+# wave rollouts (nodes is cluster-scoped; kept separate from agentcd-stateful
+# so namespace-scoped write roles are never bound cluster-wide).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-daemonset-nodes
+rules:
+- apiGroups: [""]
+  resources: [nodes]
+  verbs: [get, list]
+---
+# Optional. Bind in workload namespaces for Deployment uninstall preflight.
+# Namespaces using agentcd-autoscaling already grant these read permissions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-environment-inspection
+rules:
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [list]
+- apiGroups: [keda.sh]
+  resources: [scaledobjects]
+  verbs: [list]
+---
+# Optional. Bind only in application namespaces using spec.autoscaling.
+# KEDA manages its own child HPA. AgentCD patches only the declared scaler.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-autoscaling
+rules:
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, patch]
+- apiGroups: [keda.sh]
+  resources: [scaledobjects]
+  verbs: [get, list, patch]
+---
+# Optional. Bind with a RoleBinding in namespaces managed by ManifestBundle.
+# Explicitly excludes plaintext v1/Secrets and grants ZERO delete (or write)
+# permissions on PersistentVolumeClaims, PersistentVolumes, Namespaces, or CRDs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-bundle
+rules:
+- apiGroups: [""]
+  resources: [serviceaccounts, configmaps, services]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [networking.k8s.io]
+  resources: [networkpolicies, ingresses]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [batch]
+  resources: [cronjobs]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [roles, rolebindings]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [httproutes, gateways]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [external-secrets.io]
+  resources: [externalsecrets]
+  verbs: [get, list, create, update, patch, delete]

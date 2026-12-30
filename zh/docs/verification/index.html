@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD 验收记录 · AgentCD 文档</title>
-  <meta name="description" content="1.1.6 新增 OCI 镜像仓库标准 WWW-Authenticate: Bearer 令牌交换与管理员显式声明的受控重定向（authHosts、redirectHosts、useSystemRoots，内置 SSRF 出站 IP 校验与">
+  <meta name="description" content="1.2.0 新增人类把关的有状态交付与 ManifestBundle（StatefulSet 分区灰度、Operator CustomResource 白名单 SSA、DaemonSet OnDelete 分波、forwardOnly/ba">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../../docs/verification/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" aria-current="page">验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" aria-current="page">验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -183,6 +183,76 @@ EN</a>
 </svg>
  版本</div>
         <article><h1>AgentCD 验收记录</h1>
+<h2 id="120-有状态交付清单包与正确性加固" data-alternate="120-stateful-delivery-manifestbundle-and-hardening">1.2.0 有状态交付、清单包与正确性加固<a class="anchor" aria-label="本节链接" href="#120-有状态交付清单包与正确性加固">#</a></h2>
+<p>1.2.0 新增<a href="../../../zh/docs/stateful/">人类把关的有状态交付与 <code>ManifestBundle</code></a>（<code>StatefulSet</code> 分区灰度、Operator <code>CustomResource</code> 白名单 SSA、<code>DaemonSet</code> <code>OnDelete</code> 分波、<code>forwardOnly</code>/<code>backwardCompatible</code> 数据兼容性契约、零写权 AI 评估、双面板 <code>agentctl review</code> 与只读 <code>agentctl discover</code>），同时支持蓝绿 HPA/KEDA 共管、CI 审核 Pod 模板、托管版本变量、预授权环境（<code>provision</code>/<code>detach</code>/<code>uninstall</code>）、非级联 Argo CD 双向交接，并完成覆盖全部 17 个 Go 包与部署清单的深度正确性审计与修复。</p>
+<p>在 OrbStack（Linux ARM64，Go 1.27.5）中完成了格式检查、模块校验、<code>go vet ./...</code>、全部 17 个 Go 包的 <code>go test -count=1 ./...</code> 与 <code>-race</code> 竞态检测，以及 <code>make site-check</code> 和 <code>make package-all</code>（校验 15 个默认工具、51 个全量工具、50 个 HTTP 操作、12 类 CRD 及 Linux AMD64/ARM64 发行包 SHA-256 摘要）。1.2.0 新增回归测试覆盖：在途阻塞操作下人工急停不提前推进 <code>Epoch</code>、基于组的人类策略与审批后 <code>JobTemplate</code> 篡改拦截、<code>forwardOnly</code> 有状态应用在 <code>artifactPolicy.mode=enforce</code> 下的正常前滚、<code>directDecide</code> 保留原控制者、Knative <code>Service</code> CR 接管、<code>postPromote</code> 钩子位于终审门禁之前、Operator CR 的 <code>Observe</code>+<code>CheckStable</code> 与历史回滚校验、<code>Gateway</code>/<code>HTTPRoute</code>/<code>ExternalSecret</code>/<code>CRD</code> 清单包就绪检查、并发创建冲突清理空绑定、RFC 8288 分页与 <code>token68</code> 挑战解析、通知密钥 fail-closed 解析与 Warning 投递，以及 <code>agentctl review</code>/<code>discover</code> 边界修复。</p>
+<h2 id="真实-argo-cd-双向交接" data-alternate="round-trip-with-argo-cd">真实 Argo CD 双向交接<a class="anchor" aria-label="本节链接" href="#真实-argo-cd-双向交接">#</a></h2>
+<p>在下述隔离环境中另准备 Git（含 <code>git http-backend</code>）、curl、sha256sum 和可编译 Go 竞态测试的 C 工具链。运行 <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd</code>。测试使用 <a href="https://argo-cd.readthedocs.io/en/stable/getting_started/">Argo CD 官方安装清单</a>，固定 v3.6.7 和文件摘要。可用 <code>AGENTCD_ARGO_MANIFEST</code> 指向对应的本地副本。需要可拉取或预加载该版本和 Redis 镜像。Dex 与通知控制器不参与验收。</p>
+<p>测试在临时 Kind 集群建立只读 Git 服务、ApplicationSet、Application 和 OCI 仓库。验证 Git 同步、非级联交接、发布门禁换主、恢复原流量、保留及后续清理、人工卸载、交还后的新提交同步及自动纠偏。通过 Kubernetes Service 代理采样业务版本，记录失败次数。另在独立命名空间运行两轮竞态测试，覆盖 HPA 版本升级、审批后同名抢建、非标准资源复数和跨命名空间查询。这些定向测试以真实 API Server 为目标，使用测试制品，交接流程使用实际控制器和仓库。</p>
+<h2 id="有状态发布与清单包" data-alternate="stateful-delivery-and-manifest-bundles">有状态发布与清单包<a class="anchor" aria-label="本节链接" href="#有状态发布与清单包">#</a></h2>
+<p>在隔离的 Linux Docker 环境里准备 Kind、kubectl、Go、OpenSSL、Python 3 和 jsonschema。从源码目录运行以下命令，仓库程序使用本地 Distribution 可执行文件的绝对路径。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>make e2e-stateful
+AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-bundle
+make e2e-replacement
+make e2e-rebaseline
+</code></pre>
+  </div><p>前三组在一次性 Kind 集群中生成临时审阅者，通过 Kubernetes TokenReview 识别身份，不给该身份授予工作负载权限。请妥善保管证据目录。正常清理时会删除临时凭据和集群。</p>
+<p><code>e2e-replacement</code> 在两个预授权命名空间分别创建两个应用。强制终止 MCP 客户端后，使用空目录和服务端任务标识恢复，逐个核对门禁、Service 选择器、工作负载就绪、归档、过期预览、卸载、解除接管和重新创建。随后检查独立审批的 Pod 模板变更、复用旧槽、历史回退和 HPA 共管。默认用测试 ScaledObject CRD 和外部扩缩容操作检查 KEDA 契约。如需运行真实 KEDA，将 <code>AGENTCD_KEDA_DIR</code> 设为绝对目录，放入可信的 <code>keda-kind.yaml</code> 和每行一个预加载镜像标签的 <code>images</code>。联调使用 KEDA 2.18.3、本地镜像、cron 触发器及其生成的 HPA。</p>
+<p>替代验收会加入与候选 Service 标签匹配的其他 Deployment，确认错误后端无法切入正式流量。固定副本和 HPA 两组都在回退前改变就绪热备的镜像，验证拒绝后的正式请求版本，恢复原镜像后重试。清单包验收覆盖未生效版本、过期的通用回退、清理后同名重建，以及确认漂移事件后重启控制器并由新客户端找回待办。</p>
+<p>清单包验收还会检查健康超时阻止晋级和清理、审批回退只移除新增受管对象，以及限定策略下 MCP 客户端连续完成两轮事件驱动修复。设置 <code>AGENTCD_HELM_BIN</code> 为本地 Helm 的绝对路径，可追加 Helm 模板渲染、Kustomize 环境配置、OCI 登记与应用，核对最终配置和 UID。</p>
+<p>发布验收在审批前替换同一归属下的运行中 Pod 镜像，分别验证蓝绿和多容器 StatefulSet 门禁拒绝混合版本，并在修正后继续原任务。回退验收还会同名重建接管槽的不可变配置，核实 HPA、Service 和实际响应仍指向健康版本。清单包测试验证 Deployment 正常修订后可以清理，审批后新增属主则停止清理。Go 回归另覆盖清理中断后的统计恢复、历史绑定分页释放、版本过期和归档后重登。</p>
+<p>分区发布时核对 StatefulSet 的 Pod 身份、镜像和 PVC UID。执行器测试使用真实 DaemonSet 和测试 CRD，模拟 Operator 写入状态，详情见 <code>kind.log</code>。清单包测试通过本地 OCI 仓库验证应用、手动清理、PVC 保护、所有权冲突与回退。基线测试逐副本核验运行中的二进制，覆盖托管共享版本变量和旧槽缩容后的冷回退。</p>
 <h2 id="116-仓库令牌与重定向闲置槽缩容与安全加固" data-alternate="116-registry-auth-idle-slot-scale-down-and-hardening">1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固<a class="anchor" aria-label="本节链接" href="#116-仓库令牌与重定向闲置槽缩容与安全加固">#</a></h2>
 <p>1.1.6 新增 OCI 镜像仓库标准 <code>WWW-Authenticate: Bearer</code> 令牌交换与管理员显式声明的受控重定向（<code>authHosts</code>、<code>redirectHosts</code>、<code>useSystemRoots</code>，内置 SSRF 出站 IP 校验与跳转认证头剥离），新增转正后闲置槽位延迟缩容（<code>spec.idleSlot</code>）及 <code>warm</code>/<code>cold</code> 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。</p>
 <p>在 OrbStack（Linux ARM64，Go 1.27.5）中完成了格式检查、模块校验、<code>go vet ./...</code>、<code>go vet -tags=integration ./...</code>、全部 17 个 Go 包的 <code>go test -count=1 ./...</code> 与 <code>-race</code> 竞态检测，以及 <code>make site-check</code> 和 <code>make package-all</code>（校验 15 个默认工具、42 个全量工具、41 个 HTTP 操作及 Linux AMD64/ARM64 发行包 SHA-256 摘要）。专项单元与安全测试覆盖 Bearer 挑战解析、令牌缓存/并发去重/提前失效刷新、越权 <code>scope</code> 与 HTTPS 降级拦截、重定向认证头剥离与清单 SHA-256 校验、SSRF/混合 DNS 拦截、闲置槽 <code>ScalingDown</code> 意图持久化崩溃恢复、<code>appDigest</code> 不变性、冷回退前置 <code>scaleStable</code>/<code>readyStable</code> 顺序以及扩容前镜像/模板漂移阻断。</p>
@@ -655,16 +725,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  上一篇</small>
     <strong>高可用与恢复</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#116-仓库令牌与重定向闲置槽缩容与安全加固">1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固</a><a class="h2" href="#115-经审核的-exec-启动探针">1.1.5 经审核的 exec 启动探针</a><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#120-有状态交付清单包与正确性加固">1.2.0 有状态交付、清单包与正确性加固</a><a class="h2" href="#真实-argo-cd-双向交接">真实 Argo CD 双向交接</a><a class="h2" href="#有状态发布与清单包">有状态发布与清单包</a><a class="h2" href="#116-仓库令牌与重定向闲置槽缩容与安全加固">1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固</a><a class="h2" href="#115-经审核的-exec-启动探针">1.1.5 经审核的 exec 启动探针</a><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

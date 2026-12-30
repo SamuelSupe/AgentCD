@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" aria-current="page">应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" aria-current="page">应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -185,6 +185,8 @@ EN</a>
         <article><h1>长期运行与应用事件</h1>
 <p>外部 Agent 可以按应用接收事件、查看保留情况，并在发布结束后继续核对稳定版本。每个订阅独立保存进度。默认巡检模式为 <code>notify</code>，检测到异常时只记录差异并产生事件。</p>
 <h2 id="保留策略" data-alternate="retention-policy">保留策略<a class="anchor" aria-label="本节链接" href="#保留策略">#</a></h2>
+<p><code>ManifestBundle.spec.retention</code> 同样控制动态登记、定期整理和 <code>retention_status</code> 的容量预警。稳定版、前一版、有效审批与在途任务引用的版本受保护。移出活动目录后仍保留版本与制品摘要的绑定。同一版本只能用原仓库和原摘要重新登记。回退到更早版本还须有可核验的历史晋级记录。</p>
+<p>同一命名空间和应用名只能由 DeliveryApplication 或 ManifestBundle 中的一方管理。第一次登记版本就会记录目录归属。单独删除声明不会把已有目录转给另一方。交接前应按原管理方式完成卸载或解除接管。Bundle 预览、接管、修复和回退会核对登记的仓库与摘要。修改仓库后，沿用旧登记会返回 <code>ARTIFACT_CONFLICT</code>，巡检会记录 <code>BUNDLE_OBSERVATION_FAILED</code>。需要恢复旧版本时，先恢复其登记仓库。</p>
 <p>由管理员将下面的字段合并到已有 <code>DeliveryApplication.spec</code>。应用声明和示例权限见 <a href="../../../files/examples/applications/catalog.yaml">catalog</a>。以下为默认值，可以只写需要调整的字段。</p>
 <div class="code-block">
     <div class="code-label">yaml
@@ -939,12 +941,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

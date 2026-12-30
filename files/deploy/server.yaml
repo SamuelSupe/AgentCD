@@ -59,6 +59,8 @@ spec:
         - -event-webhook-config=
         - -notification-secrets-dir=
         - -notification-allowed-hosts=
+        - -human-prefixes=
+        - -human-groups=
         - -tls-cert=/tls/tls.crt
         - -tls-key=/tls/tls.key
         ports:

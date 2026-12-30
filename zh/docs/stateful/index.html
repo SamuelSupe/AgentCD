@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>有状态交付与清单包 · AgentCD 文档</title>
+  <meta name="description" content="1.2.0 在无状态 Deployment 之外，扩展支持人类把关的有状态工作负载（StatefulSet、Operator 托管 CustomResource、DaemonSet）以及基于不可变 OCI 制品的基础设施清单包（ManifestBundle），同时保持控制面原有的全部安全">
+  <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/stateful/">
+  <link rel="alternate" hreflang="en" href="../../../docs/stateful/">
+  <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="../../../assets/inter.woff2" type="font/woff2" crossorigin>
+  <script>try{if(localStorage.getItem('agentcd-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}</script>
+  <link rel="stylesheet" href="../../../assets/base.css">
+  <link rel="stylesheet" href="../../../assets/docs.css">
+  
+  <script src="../../../assets/site.js" type="module"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a>
+      <nav id="nav" aria-label="主导航">
+        <a data-page="home" href="../../../zh/" >首页</a><a data-page="demo" href="../../../zh/#demo" >发布演示</a><a data-page="docs" href="../../../zh/docs/" aria-current="page">文档</a><a data-page="api" href="../../../zh/docs/api/" >API 参考</a><a data-page="reports" href="../../../zh/docs/verification/" >验收</a><a data-page="github" href="https://github.com/SamuelSupe/AgentCD" >GitHub</a>
+      </nav>
+      <div class="top-actions">
+        <button class="search-trigger" aria-label="搜索文档" aria-haspopup="dialog">
+          <svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+<span>搜索文档</span><kbd>⌘ K</kbd>
+        </button>
+        <a class="language" href="../../../docs/stateful/" hreflang="en" lang="en" title="English"><svg aria-hidden="true"
+  class="lucide lucide-globe"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+  <path d="M2 12h20" />
+</svg>
+EN</a>
+        <button class="theme icon-btn" aria-label="切换为深色模式"><svg aria-hidden="true"
+  class="lucide lucide-sun"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="4" />
+  <path d="M12 2v2" />
+  <path d="M12 20v2" />
+  <path d="m4.93 4.93 1.41 1.41" />
+  <path d="m17.66 17.66 1.41 1.41" />
+  <path d="M2 12h2" />
+  <path d="M20 12h2" />
+  <path d="m6.34 17.66-1.41 1.41" />
+  <path d="m19.07 4.93-1.41 1.41" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-moon"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+</svg>
+</button>
+        <button class="burger icon-btn" aria-label="主菜单" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-menu"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M4 5h16" />
+  <path d="M4 12h16" />
+  <path d="M4 19h16" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+      </div>
+    </div>
+  </header>
+  <div class="doc-tools">
+      <button aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true"
+  class="lucide lucide-panel-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="18" height="18" x="3" y="3" rx="2" />
+  <path d="M9 3v18" />
+</svg>
+ 文档导航</button>
+      <button aria-controls="toc" aria-expanded="false">本页目录 <svg aria-hidden="true"
+  class="lucide lucide-chevron-down"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m6 9 6 6 6-6" />
+</svg>
+</button>
+    </div>
+    <div class="shell doc-layout">
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" aria-current="page">有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <main id="main">
+        <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
+  class="lucide lucide-chevron-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m9 18 6-6-6-6" />
+</svg>
+ 发布指南</div>
+        <article><h1>有状态交付与清单包</h1>
+<p>1.2.0 在无状态 Deployment 之外，扩展支持人类把关的有状态工作负载（<code>StatefulSet</code>、Operator 托管 <code>CustomResource</code>、<code>DaemonSet</code>）以及基于不可变 OCI 制品的基础设施清单包（<code>ManifestBundle</code>），同时保持控制面原有的全部安全边界。</p>
+<h2 id="双轨交付模型" data-alternate="two-track-delivery-model">双轨交付模型<a class="anchor" aria-label="本节链接" href="#双轨交付模型">#</a></h2>
+<p>AgentCD 通过双轨模型将工作负载渐进式发布与静态基础设施清单解耦，共用同一套条件写状态机、审批票据、控制代次、收件箱、多通道通知与冷备份体系：</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>轨道</th>
+<th>CRD</th>
+<th>适用对象</th>
+<th>执行策略</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Track A</td>
+<td><code>DeliveryApplication</code></td>
+<td><code>Deployment</code>、<code>StatefulSet</code>、Operator <code>CustomResource</code>、<code>DaemonSet</code></td>
+<td><code>blueGreen</code> / <code>canary</code>、<code>partition</code>、<code>operator</code>、<code>wave</code></td>
+</tr>
+<tr>
+<td>Track B</td>
+<td><code>ManifestBundle</code></td>
+<td>打包为不可变 OCI 制品（<code>@sha256:</code>）的静态 Kubernetes 清单</td>
+<td>Server-Side Apply（<code>dryRun=All</code> 预览 + 可选人工确认清理）</td>
+</tr>
+</tbody>
+</table></div><p>两条轨道共同守住四条硬边界：</p>
+<ul>
+<li><strong>不在控制面拉 Git 或做模板渲染</strong>：Helm、Kustomize 或声明式清单均在 CI 阶段渲染完毕，以固定 <code>@sha256:</code> 摘要登记镜像或 OCI 清单包。</li>
+<li><strong>零明文业务 Secret</strong>：<code>ManifestBundle</code> 与 <code>CustomResource</code> 均硬性禁止读写 <code>v1/Secret</code>。</li>
+<li><strong>不做无人值守的 <code>selfHeal</code></strong>：巡检只上报漂移与健康异常，除非在限定策略下显式授权低风险修复，绝不静默覆盖现场。</li>
+<li><strong>永不静默删存储与集群基础对象</strong>：<code>PersistentVolumeClaim</code>、<code>PersistentVolume</code>、<code>Namespace</code> 与 <code>CustomResourceDefinition</code> 在全部清理、回退和卸载路径中均被硬性禁止删除。</li>
+</ul>
+<p>省略 <code>spec.workload</code> 的存量 <code>DeliveryApplication</code> 默认等价于 <code>kind: Deployment</code>，与 1.1.x 完全兼容。</p>
+<h2 id="人机协同治理与-ai-副驾" data-alternate="human-gated-governance-and-ai-copilot">人机协同治理与 AI 副驾<a class="anchor" aria-label="本节链接" href="#人机协同治理与-ai-副驾">#</a></h2>
+<p>有状态目标采用 <strong>“AI 零写权副驾 + 人类持最终钥匙”</strong> 协同模式：外部 AI Agent 负责只读巡检、诊断取证、起草提案并在门禁上附加指标评估；经验证的人类运维/DBA 独占审批、单阶段放行、回退与急停权。</p>
+<h3 id="人类身份硬隔离" data-alternate="human-identity-isolation">人类身份硬隔离<a class="anchor" aria-label="本节链接" href="#人类身份硬隔离">#</a></h3>
+<p>在部署控制器时通过 <code>AGENTCD_HUMAN_PREFIXES</code>（<code>-human-prefixes</code>）与 <code>AGENTCD_HUMAN_GROUPS</code>（<code>-human-groups</code>）声明可信人类 OIDC/SSO 主体匹配规则（详见<a href="../../../zh/docs/operations/">安装与运维</a>），并通过 <code>agentctl identity get</code> 查看 <code>isHuman</code> 与 <code>principalClass</code>。</p>
+<ul>
+<li>任何以 <code>system:serviceaccount:</code> 开头的主体（含大小写与空白变体）、<code>system:anonymous</code>，以及归属于 <code>system:serviceaccounts</code> / <code>system:serviceaccounts:*</code> 组的调用方<strong>永久判定为非人类</strong>，不受服务端参数或上下文覆盖。</li>
+<li>当 <code>approval.requireHuman: true</code> 时，非人类主体调用 <code>approval_review</code>、<code>run_review(approve|reject)</code> 或受控写操作一律返回 <code>403 HUMAN_APPROVAL_REQUIRED</code>。</li>
+<li><code>StatefulSet</code>、Operator <code>CustomResource</code> 与 <code>DaemonSet</code> 声明<strong>强制要求</strong> <code>approval.mode</code> 为 <code>independent</code> 或 <code>dual</code>、<code>approval.requireHuman: true</code> 并配置 UTC 维护窗口（<code>startUTC</code>、<code>endUTC</code>）；声明 <code>autonomous</code> 或 <code>evidence</code> 将在校验阶段直接拒绝。</li>
+</ul>
+<h3 id="三层权限与单步审批" data-alternate="three-tier-permissions-and-single-step-approval">三层权限与单步审批<a class="anchor" aria-label="本节链接" href="#三层权限与单步审批">#</a></h3>
+<p>在 <code>ReleasePolicy</code> 中建议将有状态目标权限按三层隔离：</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>权限层</th>
+<th>典型动作</th>
+<th>授予主体</th>
+<th>能力边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>只读诊断层</td>
+<td><code>read</code>、<code>subscribe</code>、<code>job:readOnly</code></td>
+<td>AI 副驾</td>
+<td>巡检现场、运行 <code>readOnly: true</code> 诊断模板，零集群写权限</td>
+</tr>
+<tr>
+<td>提案评估层</td>
+<td><code>propose</code>、<code>assess</code></td>
+<td>AI 副驾</td>
+<td>起草 <code>release</code>/<code>operation</code>/<code>bundle</code>/<code>repair</code>/<code>rebaseline</code> 提案，提交非约束性门禁评估</td>
+</tr>
+<tr>
+<td>审批执行层</td>
+<td><code>approve</code>、<code>submit</code>、<code>decide</code>、<code>rollback</code>、<code>control</code>、<code>resolve</code> 及资源写动作</td>
+<td>人类 DBA / SRE</td>
+<td>审批提案、逐阶段放行、执行运维作业、急停与回退</td>
+</tr>
+</tbody>
+</table></div><p>为消除零写权 AI 起草提案后人类需要“先点审批再点提交”的双击摩擦，当 <code>requireHuman: true</code> 且提案由非人类起草时：</p>
+<ul>
+<li><strong><code>independent</code>（单人模式）</strong>：一名获授权人类核对提案后可直接调用 <code>release_submit</code> / <code>operation_submit</code> / <code>bundle_submit</code>（或在等待门禁上直接执行 <code>run_decide</code> / <code>agentctl review decide</code>），单步完成确认与执行。</li>
+<li><strong><code>dual</code>（双人模式）</strong>：人类 A 投批准票，另一名不同身份的人类 B 提交执行或放行门禁。</li>
+<li><strong>每步单票</strong>：每次审批与决策严格绑定当前 <code>stepId</code>、<code>iteration</code>、<code>controlEpoch</code>、预览摘要与对象 UID，一次放行仅解锁当前一个分区或波次，绝不一票通全关。</li>
+</ul>
+<h3 id="非约束性评估与双面板审阅" data-alternate="non-binding-assessments-and-dual-panel-review">非约束性评估与双面板审阅<a class="anchor" aria-label="本节链接" href="#非约束性评估与双面板审阅">#</a></h3>
+<p>AI Agent 可在开放门禁上通过 <code>run_review(mode=&quot;assess&quot;)</code> 提交非约束性评估（单门禁最多 4 条），附带 <code>recommendation</code>（<code>proceed</code>/<code>pause</code>/<code>rollback</code>/<code>investigate</code>）、<code>summary</code> 与 <code>evidenceRefs</code> 并触发 <code>run.assessed</code> 事件；评估<strong>不计入审批票数、不推进状态、不延长截止时间</strong>。</p>
+<p>人类运维人员使用 <code>agentctl review</code> 审阅并决策：</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl review list
+agentctl review show data/redis
+agentctl review decide data/redis <span class="hljs-attr">--continue</span> \
+  <span class="hljs-attr">--reason</span> <span class="hljs-string">&quot;已核对副本延迟 &lt; 2ms 且前置备份有效&quot;</span> \
+  <span class="hljs-attr">--evidence-refs</span> <span class="hljs-string">&quot;grafana/redis-lag-9&quot;</span> \
+  <span class="hljs-attr">--confirm</span> data/redis
+</code></pre>
+  </div><p><code>agentctl review show</code> 强制分为两块物理隔离的面板，并对全部不可信文本剥离 ANSI 及 C0/C1 控制字符：</p>
+<ul>
+<li><strong>面板 1 — 控制面硬事实（Control-Plane Ground Truth）</strong>：集群、目标、资源 UID、不可变 <code>@sha256:</code> 镜像或清单包摘要、<code>dataCompatibility</code>、受影响分区/波次、从 <code>/dev/termination-log</code> fail-closed 解析的钩子证据、维护窗口状态与剩余截止时间。</li>
+<li><strong>面板 2 — AI 副驾建议（AI Agent Assessment）</strong>：明确标注为外部不可信建议的 <code>reason</code>、<code>assessments[].summary</code> 与 <code>evidenceRefs</code>，供人工独立核实。</li>
+</ul>
+<p>当目标为 <code>ManifestBundle</code> 时，<code>agentctl review show</code> 会自动回退查询 <code>bundle_inspect</code>。</p>
+<h3 id="超时冻结与紧急急停" data-alternate="timeout-freeze-and-emergency-stop">超时冻结与紧急急停<a class="anchor" aria-label="本节链接" href="#超时冻结与紧急急停">#</a></h3>
+<ul>
+<li>有状态目标默认 <code>risk.onBreach: pause</code>、<code>risk.onDecisionTimeout: pause</code>、<code>risk.decisionTimeoutSeconds: 1800</code>（30 分钟）。超时或维护窗口关闭时控制器原地冻结，既不自动放行也不自动回退，保持新旧 Pod 稳定运行并向事故通道告警。</li>
+<li>任何获授权人类可随时执行 <code>agentctl review decide NAMESPACE/APP --freeze --reason &quot;...&quot;</code>（或 <code>run_control(control=pause)</code>）立即冻结在途发布并抢占 Agent 租约；在途写操作在当前控制代次内安全收敛后进入 <code>Suspended</code>。</li>
+</ul>
+<h2 id="数据兼容性与回退边界" data-alternate="data-compatibility-and-rollback-scope">数据兼容性与回退边界<a class="anchor" aria-label="本节链接" href="#数据兼容性与回退边界">#</a></h2>
+<p>在有状态 <code>DeliveryApplication.spec</code> 中声明 <code>dataCompatibility</code>（默认 <code>forwardOnly</code>）：</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>取值</th>
+<th><code>rollbackScope</code></th>
+<th>失败、超时与回退规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forwardOnly</code>（默认）</td>
+<td><code>FreezeOnlyDataIrreversible</code></td>
+<td>禁止自动回退镜像与 <code>release_rollback</code>（返回 <code>409 FORWARD_ONLY_ROLLBACK</code>）；异常或超时原地冻结，由人类结合备份恢复或前滚修补处置。启用 <code>artifactPolicy.mode: enforce</code> 时，仍可正常规划后续前向版本，同时明确返回 <code>rollbackReady: false</code>。</td>
+</tr>
+<tr>
+<td><code>backwardCompatible</code></td>
+<td><code>InPlaceCompatibleOnly</code></td>
+<td>超时仍默认冻结；获授权人类可显式触发 <code>release_rollback</code> 将镜像切回旧版并逆序恢复分区或波次，等待旧版本重新就绪后再完成回退。</td>
+</tr>
+</tbody>
+</table></div><h2 id="statefulset-分区灰度交付" data-alternate="statefulset-partition-delivery">StatefulSet 分区灰度交付<a class="anchor" aria-label="本节链接" href="#statefulset-分区灰度交付">#</a></h2>
+<p>使用 <code>workload.kind: StatefulSet</code> 与 <code>strategy: partition</code>，基于 Kubernetes 原生 <code>RollingUpdate</code> 的 <code>partition</code> 按逆序分批发布（2–6 个阶段）。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">data.redis</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">data</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">redis</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">StatefulSet</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">redis</span>
+    <span class="hljs-attr">serviceName:</span> <span class="hljs-string">redis-headless</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">partition</span>
+  <span class="hljs-attr">partitions:</span> [<span class="hljs-number">4</span>, <span class="hljs-number">2</span>, <span class="hljs-number">0</span>]
+  <span class="hljs-attr">container:</span> <span class="hljs-string">redis</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">forwardOnly</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">hooks:</span>
+    <span class="hljs-attr">preDeploy:</span>     {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-backup-quorum-check</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">180</span>}
+    <span class="hljs-attr">postPartition:</span> {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-repl-lag-check</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">120</span>, <span class="hljs-attr">onFailure:</span> <span class="hljs-string">pause</span>}
+    <span class="hljs-attr">postPromote:</span>   {<span class="hljs-attr">template:</span> <span class="hljs-string">redis-cluster-verify</span>, <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">120</span>, <span class="hljs-attr">onFailure:</span> <span class="hljs-string">review</span>}
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+  <span class="hljs-attr">versions:</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">version:</span> <span class="hljs-string">v7.2.5</span>
+      <span class="hljs-attr">image:</span> <span class="hljs-string">registry.example.org/data/redis@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span>
+      <span class="hljs-attr">replicas:</span> <span class="hljs-number">5</span>
+</code></pre>
+  </div><h3 id="分区策略与生命周期钩子" data-alternate="partition-strategy-and-lifecycle-hooks">分区策略与生命周期钩子<a class="anchor" aria-label="本节链接" href="#分区策略与生命周期钩子">#</a></h3>
+<ol>
+<li><strong><code>statefulPatch</code></strong>：先将 <code>rollingUpdate.partition</code> 锁定为当前副本数（若原为 <code>OnDelete</code> 策略则平滑切换并保留回退回 <code>OnDelete</code> 的策略授权），更新目标容器镜像（及可选版本化 ConfigMap），此时不立即重启任何 Pod。</li>
+<li><strong>逐分区推进</strong>：每档按 <code>statefulPartition-N</code> → <code>statefulReady-N</code> → 可选 <code>hook_postPartition-N</code> → <code>reviewPartition-N</code> 执行，<code>partition</code> 严格单调递减至 <code>0</code>。</li>
+<li><strong><code>statefulReady</code> 核验</strong>：校验 <code>observedGeneration</code>、<code>updateRevision</code>、已更新与暂留旧版两组 Pod 的运行时镜像与 <code>imageID</code>、配置 <code>spec.minReadySeconds &gt; 0</code> 时的 <code>availableReplicas == replicas</code>，以及 PVC UID 未变。</li>
+<li><strong><code>hook_postPromote</code> 位置</strong>：编排在最终 <code>reviewPartition-0</code> 人工门禁<strong>之前</strong>并共享锚定截止时间，确保 <code>onFailure: review</code> 时可靠停在终审门禁等待人工拍板，而不是静默转正。</li>
+<li><strong>回退（<code>backwardCompatible</code>）</strong>：恢复旧镜像与分区设置，等待旧版 Pod 重新就绪，并按需执行一次 <code>hook_postRollback</code>。</li>
+</ol>
+<h3 id="接管起始序号与日常运维" data-alternate="adoption-ordinals-and-day-2-operations">接管、起始序号与日常运维<a class="anchor" aria-label="本节链接" href="#接管起始序号与日常运维">#</a></h3>
+<ul>
+<li><strong>零停机接管</strong>：通过 <code>agentctl app adopt data/redis --mode preview|apply</code> 绑定现有 StatefulSet UID，不重启 Pod、不修改 PVC。</li>
+<li><strong>自定义起始序号</strong>：支持 <code>spec.ordinals.start</code>（例如起始序号为 7、3 副本、<code>partitions: [2, 0]</code> 时先升级 <code>redis-9</code>，再升级 <code>redis-8</code> 与 <code>redis-7</code>），详见<a href="../../../zh/docs/applications/#statefulset-起始序号与自定义资源">StatefulSet 起始序号与自定义资源</a>。</li>
+<li><strong>Day-2 日常运维闭环</strong>：管理员在 <code>ReleasePolicy</code> 中预登记运维 Job 模板（切主 <code>stepdown</code>、按需备份快照、PVC 在线扩容、安全重启等）。AI 副驾通过 <code>approval_request(mode=&quot;operation&quot;, operationTemplate=&quot;...&quot;)</code> 起草提案，人类核对目标与实时 <code>JobTemplate</code> 摘要（审批后篡改模板自动拒绝），执行期与发版共享 <code>ReleaseTarget</code> 互斥锁，避免运维与发版相撞。</li>
+</ul>
+<h2 id="operator-托管自定义资源交付" data-alternate="operator-managed-customresource-delivery">Operator 托管自定义资源交付<a class="anchor" aria-label="本节链接" href="#operator-托管自定义资源交付">#</a></h2>
+<p>使用 <code>workload.kind: CustomResource</code> 与 <code>strategy: operator</code> 管理由 Operator 控制的数据库、缓存或服务自定义资源（如 CloudNativePG <code>Cluster</code>、RedisCluster 或 Knative <code>Service</code>），避免与 Operator 控制器发生字段争抢。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">data.pg-main</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">data</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">pg-main</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">CustomResource</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">pg-main</span>
+    <span class="hljs-attr">apiVersion:</span> <span class="hljs-string">postgresql.cnpg.io/v1</span>
+    <span class="hljs-attr">resourceKind:</span> <span class="hljs-string">Cluster</span>
+    <span class="hljs-attr">managedFields:</span>
+      <span class="hljs-attr">imagePath:</span> <span class="hljs-string">.spec.imageName</span>
+      <span class="hljs-attr">configPath:</span> <span class="hljs-string">.spec.postgresql.parameters</span>
+    <span class="hljs-attr">readiness:</span>
+      <span class="hljs-attr">imagePath:</span> <span class="hljs-string">.status.image</span>
+      <span class="hljs-attr">conditions:</span>
+        <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">.status.phase</span>
+          <span class="hljs-attr">equals:</span> <span class="hljs-string">&quot;Cluster in healthy state&quot;</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">operator</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">forwardOnly</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">dual</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+</code></pre>
+  </div><h3 id="白名单-ssa-与就绪校验" data-alternate="scoped-server-side-apply-and-readiness">白名单 SSA 与就绪校验<a class="anchor" aria-label="本节链接" href="#白名单-ssa-与就绪校验">#</a></h3>
+<ul>
+<li><strong>严格 <code>.spec.*</code> 白名单</strong>：<code>crPatch</code> 仅对声明的 <code>imagePath</code>、<code>configPath</code> 受管键与操作标记注解发起 Server-Side Apply（<code>application/apply-patch+yaml</code>、<code>force=true</code>，独立字段管理者 <code>agentcd.io/operator:&lt;ns&gt;.&lt;app&gt;</code>），保留 Operator 默认填充的同级键；遇到仅 <code>/status</code> 并发刷新引发的 <code>409 Conflict</code> 时，在确认 UID、代次、操作标记与完整 <code>spec</code> 未变的前提下自动有界重试。</li>
+<li><strong>禁建禁删</strong>：<code>crPatch</code> 仅更新已存在的命名空间级 CR，创建或删除 CR 一律返回 <code>403 PROTECTED_RESOURCE</code>。</li>
+<li><strong>标量与代际新鲜度校验</strong>：<code>crReady</code> 校验顶层 <code>status.observedGeneration</code>（存在时）、条件级 <code>observedGeneration</code>、标量 <code>readiness.imagePath</code> 及全部 <code>readiness.conditions</code>，拒绝 <code>nil</code> 或非标量节点。</li>
+<li><strong>同名 Kind 隔离</strong>：与内置 Kind 同名的 CR（例如 <code>serving.knative.dev/v1</code> 的 <code>Service</code>）在接管、巡检与回退核验中均按 <code>CustomResource</code>（<code>crPatch</code>）处理，不会与核心 <code>v1/Service</code> 混淆。</li>
+</ul>
+<h2 id="daemonset-分波交付" data-alternate="daemonset-wave-delivery">DaemonSet 分波交付<a class="anchor" aria-label="本节链接" href="#daemonset-分波交付">#</a></h2>
+<p>使用 <code>workload.kind: DaemonSet</code> 与 <code>strategy: wave</code> 面向节点级采集 Agent、日志组件与 CNI/CSI 插件实施可控爆炸半径的节点分波升级。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">DeliveryApplication</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">ops.log-agent</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">ops</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">log-agent</span>}
+  <span class="hljs-attr">workload:</span>
+    <span class="hljs-attr">kind:</span> <span class="hljs-string">DaemonSet</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">log-agent</span>
+  <span class="hljs-attr">strategy:</span> <span class="hljs-string">wave</span>
+  <span class="hljs-attr">container:</span> <span class="hljs-string">agent</span>
+  <span class="hljs-attr">waves:</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">canary</span>
+      <span class="hljs-attr">nodeSelector:</span> {<span class="hljs-attr">agentcd.io/wave:</span> <span class="hljs-string">canary</span>}
+      <span class="hljs-attr">maxUnavailable:</span> <span class="hljs-number">1</span>
+    <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">fleet</span>
+      <span class="hljs-attr">percent:</span> <span class="hljs-number">100</span>
+      <span class="hljs-attr">maxUnavailable:</span> <span class="hljs-number">2</span>
+  <span class="hljs-attr">dataCompatibility:</span> <span class="hljs-string">backwardCompatible</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">startUTC:</span> <span class="hljs-string">&quot;01:00&quot;</span>
+    <span class="hljs-attr">endUTC:</span> <span class="hljs-string">&quot;05:00&quot;</span>
+  <span class="hljs-attr">risk:</span>
+    <span class="hljs-attr">onBreach:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">onDecisionTimeout:</span> <span class="hljs-string">pause</span>
+    <span class="hljs-attr">decisionTimeoutSeconds:</span> <span class="hljs-number">1800</span>
+</code></pre>
+  </div><h3 id="ondelete-分波与全量回退" data-alternate="ondelete-waves-and-full-cluster-restore">OnDelete 分波与全量回退<a class="anchor" aria-label="本节链接" href="#ondelete-分波与全量回退">#</a></h3>
+<ul>
+<li><strong>强制 <code>OnDelete</code> 策略</strong>：<code>daemonPatch</code> 要求 DaemonSet 为 <code>updateStrategy.type: OnDelete</code>，更新模板时绝不触发全集群并发重建。</li>
+<li><strong>可控节点 Pod 替换</strong>：每步 <code>daemonWave-N</code> 按 <code>nodeSelector</code> 或 <code>percent</code> 选取目标节点，严格在 <code>maxUnavailable</code> 上限内删除旧版 Pod；遇到瞬时或 <code>409 Conflict</code> 删除冲突时将节点重新入队而非跳过，等待新 Pod 就绪且匹配 <code>deprecated.daemonset.template.generation</code>（同时校验 <code>numberMisscheduled == 0</code>）。</li>
+<li><strong>终审与全量回退</strong>：<code>hook_postPromote</code> 位于最终 <code>reviewWave-N</code> 门禁之前。触发人工审批回退时，<code>InRestore</code> 自动忽略波次 <code>nodeSelector</code> 限制，确保全集群已升级节点均可完整回滚，并支持 <code>hook_postRollback</code>。</li>
+</ul>
+<h2 id="manifestbundle-基础设施清单包交付" data-alternate="manifestbundle-infrastructure-delivery">ManifestBundle 基础设施清单包交付<a class="anchor" aria-label="本节链接" href="#manifestbundle-基础设施清单包交付">#</a></h2>
+<p>Track B 新增 <code>ManifestBundle</code> CRD（<code>manifestbundles.agentcd.io</code>），用于交付非工作负载及配套基础设施清单（<code>ConfigMap</code>、<code>ServiceAccount</code>、<code>Role</code>、<code>RoleBinding</code>、<code>ClusterRole</code>、<code>ClusterRoleBinding</code>、<code>NetworkPolicy</code>、<code>PodDisruptionBudget</code>、<code>CronJob</code>、<code>Gateway</code>、<code>HTTPRoute</code>、<code>GRPCRoute</code>、<code>ReferenceGrant</code>、<code>ExternalSecret</code>、<code>SecretStore</code>、<code>CRD</code> 等）。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">apiVersion:</span> <span class="hljs-string">agentcd.io/v1alpha1</span>
+<span class="hljs-attr">kind:</span> <span class="hljs-string">ManifestBundle</span>
+<span class="hljs-attr">metadata:</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">shop.infra</span>
+  <span class="hljs-attr">namespace:</span> <span class="hljs-string">agentcd</span>
+<span class="hljs-attr">spec:</span>
+  <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">shop</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">infra</span>}
+  <span class="hljs-attr">source:</span>
+    <span class="hljs-attr">repository:</span> <span class="hljs-string">registry.example.org/shop/infra-bundle</span>
+    <span class="hljs-attr">tagPattern:</span> <span class="hljs-string">&quot;^v[0-9]+\\.[0-9]+\\.[0-9]+$&quot;</span>
+  <span class="hljs-attr">scope:</span>
+    <span class="hljs-attr">namespaces:</span> [<span class="hljs-string">shop</span>]
+    <span class="hljs-attr">allowedGVKs:</span>
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">ConfigMap</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">networking.k8s.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">NetworkPolicy</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">external-secrets.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">SecretStore</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">external-secrets.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">ExternalSecret</span>}
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">batch</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">CronJob</span>}
+  <span class="hljs-attr">prunePolicy:</span> <span class="hljs-string">manual</span>
+  <span class="hljs-attr">waitReady:</span> <span class="hljs-literal">true</span>
+  <span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">180</span>
+  <span class="hljs-attr">approval:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">independent</span>
+    <span class="hljs-attr">requireHuman:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">ttlSeconds:</span> <span class="hljs-number">1800</span>
+  <span class="hljs-attr">patrol:</span>
+    <span class="hljs-attr">mode:</span> <span class="hljs-string">notify</span>
+    <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">300</span>
+</code></pre>
+  </div><h3 id="不可变-oci-清单包与分层顺序" data-alternate="immutable-oci-bundles-and-tier-ordering">不可变 OCI 清单包与分层顺序<a class="anchor" aria-label="本节链接" href="#不可变-oci-清单包与分层顺序">#</a></h3>
+<ol>
+<li><strong>CI 渲染与登记</strong>：在 CI 中完成 Helm/Kustomize/YAML 渲染并推送为 OCI 制品（支持 YAML、JSON、<code>.tar</code>、<code>.tar.gz</code>、<code>.tgz</code>），通过 <code>agentctl bundle register</code> 登记不可变 <code>@sha256:</code> 摘要。</li>
+<li><strong>SSA <code>dryRun=All</code> 预览</strong>：<code>agentctl bundle plan shop/infra --bundle-version v1.2.0</code> 只读校验命名空间范围、<code>allowedGVKs</code> 与 <code>ResourceBinding</code> 排他归属，不改动集群。</li>
+<li><strong>确定性分层应用与逆序清理</strong>：<code>bundle_submit</code> 按固定依赖层级顺序应用——<code>Namespace</code>/<code>CRD</code>（启用 <code>waitReady</code> 且存在后续对象时先等待就绪并刷新 <code>RESTMapper</code>）→ RBAC（<code>ServiceAccount</code>/<code>Role</code>/<code>ClusterRole</code> → 绑定）→ <code>ConfigMap</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code>/<code>StorageClass</code>/<code>Quota</code> → <code>ExternalSecret</code> → <code>Service</code>/<code>PDB</code>/<code>NetworkPolicy</code> → <code>Gateway</code>/<code>HTTPRoute</code>/<code>GRPCRoute</code>/<code>ReferenceGrant</code>/<code>Ingress</code> → 工作负载；手动清理严格按逆序执行。</li>
+</ol>
+<h3 id="就绪检查手动清理与硬性禁区" data-alternate="readiness-checks-pruning-and-hard-bans">就绪检查、手动清理与硬性禁区<a class="anchor" aria-label="本节链接" href="#就绪检查手动清理与硬性禁区">#</a></h3>
+<ul>
+<li><strong>内置就绪检查（<code>waitReady: true</code>）</strong>：原生核验 <code>Deployment</code>、<code>StatefulSet</code>、<code>DaemonSet</code>、<code>Pod</code>、<code>PVC</code>、<code>Namespace</code>、<code>LoadBalancer Service</code>、<code>Job</code>（遇到 <code>Failed=True</code> 立即失败）、<code>CRD</code>（同时要求 <code>Established=True</code>、<code>NamesAccepted=True</code> 且 <code>Terminating!=True</code>）、<code>Gateway</code>（<code>Programmed=True</code>）、<code>HTTPRoute</code>/<code>GRPCRoute</code>（全部 <code>parentRefs</code> 的 <code>Accepted=True</code> 与 <code>ResolvedRefs=True</code>）、以及 <code>ExternalSecret</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code>（当前代际 <code>Ready=True</code>），并支持补充自定义标量 <code>.status</code> <code>healthChecks</code>。</li>
+<li><strong>安全硬禁区</strong>：永久禁止 <code>v1/Secret</code> 与 <code>&quot;*&quot;</code> GVK 通配（<code>403 UNSUPPORTED_RESOURCE</code>）；永久禁止删除 <code>PVC</code>/<code>PV</code>/<code>Namespace</code>/<code>CRD</code>（<code>403 PROTECTED_RESOURCE</code>）；若对象已由 <code>DeliveryApplication</code> 或其他清单包绑定则阻断返回 <code>409 OWNERSHIP_CONFLICT</code>。</li>
+<li><strong>最小权限与退出管理</strong>：提交已审核清单包只需 <code>bundleApply</code>（无需 <code>bundlePlan</code>），显式回退只需 <code>bundleRollback</code>。回退清理与退出交还流程详见 <a href="../../../zh/docs/applications/#manifestbundle-就绪检查与回退清理">ManifestBundle 就绪检查与回退清理</a> 与 <a href="../../../zh/docs/applications/#退出-manifestbundle-管理">退出 ManifestBundle 管理</a>。</li>
+</ul>
+<h2 id="集群发现与-argo-cd-迁移交接" data-alternate="cluster-discovery-and-argo-cd-handoff">集群发现与 Argo CD 迁移交接<a class="anchor" aria-label="本节链接" href="#集群发现与-argo-cd-迁移交接">#</a></h2>
+<p>接管存量命名空间或从 Argo CD 零停机迁移前，先运行只读集群扫描（绝不读取任何 Secret）：</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl discover <span class="hljs-attr">--namespace</span> shop <span class="hljs-attr">--output</span> text <span class="hljs-attr">--out-dir</span> ./agentcd-drafts
+</code></pre>
+  </div><p><code>agentctl discover</code> 自动扫描 <code>Deployment</code>、<code>StatefulSet</code>、<code>DaemonSet</code>、<code>CronJob</code>、<code>Service</code>、<code>HPA</code>、<code>PVC</code>、<code>PDB</code> 与 <code>NetworkPolicy</code>，自动归一化 Docker Hub 短镜像名（<code>nginx:1.25</code> → <code>docker.io/library/nginx</code>），同时匹配 Deployment 与 DaemonSet 的关联 Service（含多端口与 <code>targetPort</code>），标注 Argo CD 追踪标记、可变镜像标签、<code>RollingUpdate</code> DaemonSet 或不支持的 Service 类型（输出绿/黄/红就绪评估），并生成可直接编辑的 <code>DeliveryApplication</code>、<code>ReleasePolicy</code> 与 <code>ManifestBundle</code> YAML 草案。</p>
+<p>关于非级联 Argo CD 交接、发布门禁换主、回退与安全交还，详见<a href="../../../zh/docs/verification/#真实-argo-cd-双向交接">真实 Argo CD 双向交接</a>与 <a href="../../../zh/docs/api/">Agent 接入契约</a>。</p>
+</article>
+        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/applications/">
+    <small><svg aria-hidden="true"
+  class="lucide lucide-arrow-left"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m12 19-7-7 7-7" />
+  <path d="M19 12H5" />
+</svg>
+ 上一篇</small>
+    <strong>应用与版本发布</strong></a><a href="../../../zh/docs/progressive-delivery/">
+    <small>下一篇 <svg aria-hidden="true"
+  class="lucide lucide-arrow-right"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5 12h14" />
+  <path d="m12 5 7 7-7 7" />
+</svg>
+</small>
+    <strong>渐进式发布</strong></a></nav>
+      </main>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#双轨交付模型">双轨交付模型</a><a class="h2" href="#人机协同治理与-ai-副驾">人机协同治理与 AI 副驾</a><a class="h3" href="#人类身份硬隔离">人类身份硬隔离</a><a class="h3" href="#三层权限与单步审批">三层权限与单步审批</a><a class="h3" href="#非约束性评估与双面板审阅">非约束性评估与双面板审阅</a><a class="h3" href="#超时冻结与紧急急停">超时冻结与紧急急停</a><a class="h2" href="#数据兼容性与回退边界">数据兼容性与回退边界</a><a class="h2" href="#statefulset-分区灰度交付">StatefulSet 分区灰度交付</a><a class="h3" href="#分区策略与生命周期钩子">分区策略与生命周期钩子</a><a class="h3" href="#接管起始序号与日常运维">接管、起始序号与日常运维</a><a class="h2" href="#operator-托管自定义资源交付">Operator 托管自定义资源交付</a><a class="h3" href="#白名单-ssa-与就绪校验">白名单 SSA 与就绪校验</a><a class="h2" href="#daemonset-分波交付">DaemonSet 分波交付</a><a class="h3" href="#ondelete-分波与全量回退">OnDelete 分波与全量回退</a><a class="h2" href="#manifestbundle-基础设施清单包交付">ManifestBundle 基础设施清单包交付</a><a class="h3" href="#不可变-oci-清单包与分层顺序">不可变 OCI 清单包与分层顺序</a><a class="h3" href="#就绪检查手动清理与硬性禁区">就绪检查、手动清理与硬性禁区</a><a class="h2" href="#集群发现与-argo-cd-迁移交接">集群发现与 Argo CD 迁移交接</a></nav>
+    </div>
+  <footer>
+    <div class="shell foot-inner">
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
+      <div class="foot-links">
+        <a href="../../../zh/docs/quickstart/">快速开始</a>
+        <a href="../../../zh/docs/architecture/">架构</a>
+        <a href="../../../zh/docs/api/">API 参考</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
+        <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
+  class="lucide lucide-arrow-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m5 12 7-7 7 7" />
+  <path d="M12 19V5" />
+</svg>
+</a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="search" aria-label="搜索文档">
+    <div class="search-line"><svg aria-hidden="true"
+  class="lucide lucide-search"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m21 21-4.34-4.34" />
+  <circle cx="11" cy="11" r="8" />
+</svg>
+
+      <input type="search" placeholder="搜索文档、命令或错误码…" aria-label="搜索关键词" aria-controls="matches" autofocus autocomplete="off" spellcheck="false">
+      <button aria-label="关闭搜索" class="icon-btn"><svg aria-hidden="true"
+  class="lucide lucide-x"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M18 6 6 18" />
+  <path d="m6 6 12 12" />
+</svg>
+</button>
+    </div>
+    <p class="search-status" aria-live="polite"></p>
+    <div class="results" id="matches"></div>
+    <div class="search-keys"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </dialog>
+</body>
+</html>

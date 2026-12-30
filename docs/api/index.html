@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent API reference · AgentCD Docs</title>
-  <meta name="description" content="In AgentCD 1.1.6, agentctl schema lists 15 default MCP tools. agentctl schema --all adds 27 role extensions for 42 tools and 84 input and output">
+  <meta name="description" content="agentctl schema lists 15 default MCP tools. agentctl schema --all adds 36 role extensions for 51 tools and 102 input and output schemas. Use age">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../docs/api/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" aria-current="page">API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" aria-current="page">API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -222,7 +222,7 @@ Operation lookup</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>In AgentCD 1.1.6, <code>agentctl schema</code> lists 15 default MCP tools. <code>agentctl schema --all</code> adds 27 role extensions for 42 tools and 84 input and output schemas. Use <code>agentctl schema app_reconcile_template</code> to inspect one pair. <code>agentctl openapi</code> covers 41 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+  </nav><p><code>agentctl schema</code> lists 15 default MCP tools. <code>agentctl schema --all</code> adds 36 role extensions for 51 tools and 102 input and output schemas. Use <code>agentctl schema app_reconcile_template</code> to inspect one pair. <code>agentctl openapi</code> covers 50 HTTP operations. <code>request_local</code> reads a private client directory.</p>
 <p>The <code>onboarding</code> role has included <code>app_rebaseline</code> since 1.1.2. Version 1.1.3 added <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin checks</a> with the same request fields. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> before granting the separate <code>rebaseline</code> permission.</p>
 <h2 id="operation-lookup" data-alternate="接口速查">Operation lookup<a class="anchor" aria-label="Section link" href="#operation-lookup">#</a></h2>
 <p>The table lists unconditional requirements. Check the schema for alternatives, conditional fields, enums and limits. Pass the application as <code>namespace/app</code> on the CLI. With HTTP, substitute path variables, put the remaining GET fields in the query string and POST fields in the JSON body.</p>
@@ -248,7 +248,7 @@ Operation lookup</a>
         <option value="">All methods</option>
         <option value="GET">GET</option><option value="LOCAL">Local</option><option value="POST">POST</option>
       </select>
-      <output aria-live="polite">42 operations</output>
+      <output aria-live="polite">51 operations</output>
     </div>
     <table aria-label="MCP tools, HTTP endpoints, and CLI commands">
       <thead><tr><th>MCP tool</th><th>HTTP endpoint</th><th>CLI command</th></tr></thead>
@@ -348,6 +348,11 @@ Operation lookup</a>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/control</code></td>
       <td><code>agentctl app control</code><small>Required · target, mode, appDigest, reason</small></td>
     </tr>
+    <tr id="app_environment" data-method="POST">
+      <th scope="row"><a href="#app_environment">app_environment</a> <small>management</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/apps<wbr>/environment</code></td>
+      <td><code>agentctl app environment</code><small>Required · target, mode, environmentAction</small></td>
+    </tr>
     <tr id="artifact_register" data-method="POST">
       <th scope="row"><a href="#artifact_register">artifact_register</a> <small>artifacts</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/artifacts</code></td>
@@ -366,7 +371,7 @@ Operation lookup</a>
     <tr id="approval_request" data-method="POST">
       <th scope="row"><a href="#approval_request">approval_request</a> <small>approval</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/approvals</code></td>
-      <td><code>agentctl approval request</code><small>Required · target, mode, previewDigest, reason, evidenceRefs</small></td>
+      <td><code>agentctl approval request</code><small>Required · target, mode, reason, evidenceRefs</small></td>
     </tr>
     <tr id="approval_review" data-method="POST">
       <th scope="row"><a href="#approval_review">approval_review</a> <small>approval</small></th>
@@ -376,7 +381,7 @@ Operation lookup</a>
     <tr id="run_review" data-method="POST">
       <th scope="row"><a href="#run_review">run_review</a> <small>approval</small></th>
       <td><span class="method">POST</span> <code><wbr>/v1<wbr>/runs<wbr>/{runId}<wbr>/reviews</code></td>
-      <td><code>agentctl run review</code><small>Required · runId, baseRevision, controlEpoch, stepId, iteration, approvalDigest, mode, reason, evidenceRefs</small></td>
+      <td><code>agentctl run review</code><small>Required · runId, baseRevision, controlEpoch, stepId, iteration, mode, reason, evidenceRefs</small></td>
     </tr>
     <tr id="run_coordinate" data-method="POST">
       <th scope="row"><a href="#run_coordinate">run_coordinate</a> <small>collaboration</small></th>
@@ -462,11 +467,56 @@ Operation lookup</a>
       <th scope="row"><a href="#request_local">request_local</a> <small>diagnostics</small></th>
       <td><span class="method">Local</span> <code></code></td>
       <td><code>agentctl request local</code></td>
+    </tr>
+    <tr id="bundle_list" data-method="GET">
+      <th scope="row"><a href="#bundle_list">bundle_list</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles</code></td>
+      <td><code>agentctl bundle list</code></td>
+    </tr>
+    <tr id="bundle_inspect" data-method="GET">
+      <th scope="row"><a href="#bundle_inspect">bundle_inspect</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles<wbr>/{namespace}<wbr>/{app}</code></td>
+      <td><code>agentctl bundle inspect</code><small>Required · namespace, app</small></td>
+    </tr>
+    <tr id="bundle_plan" data-method="GET">
+      <th scope="row"><a href="#bundle_plan">bundle_plan</a> <small>bundle</small></th>
+      <td><span class="method">GET</span> <code><wbr>/v1<wbr>/bundles<wbr>/{namespace}<wbr>/{app}<wbr>/plan</code></td>
+      <td><code>agentctl bundle plan</code><small>Required · namespace, app, bundleVersion</small></td>
+    </tr>
+    <tr id="bundle_register" data-method="POST">
+      <th scope="row"><a href="#bundle_register">bundle_register</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/artifacts</code></td>
+      <td><code>agentctl bundle register</code><small>Required · target, bundleVersion, bundleDigest</small></td>
+    </tr>
+    <tr id="bundle_submit" data-method="POST">
+      <th scope="row"><a href="#bundle_submit">bundle_submit</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/apply</code></td>
+      <td><code>agentctl bundle submit</code><small>Required · target, bundleVersion, previewDigest</small></td>
+    </tr>
+    <tr id="bundle_adopt" data-method="POST">
+      <th scope="row"><a href="#bundle_adopt">bundle_adopt</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/adopt</code></td>
+      <td><code>agentctl bundle adopt</code><small>Required · target, mode</small></td>
+    </tr>
+    <tr id="bundle_repair" data-method="POST">
+      <th scope="row"><a href="#bundle_repair">bundle_repair</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/repair</code></td>
+      <td><code>agentctl bundle repair</code><small>Required · target, mode</small></td>
+    </tr>
+    <tr id="bundle_rollback" data-method="POST">
+      <th scope="row"><a href="#bundle_rollback">bundle_rollback</a> <small>bundle</small></th>
+      <td><span class="method">POST</span> <code><wbr>/v1<wbr>/bundles<wbr>/rollback</code></td>
+      <td><code>agentctl bundle rollback</code><small>Required · target, reason</small></td>
     </tr></tbody>
     </table>
     <div class="no-operations" hidden>No matching operations. <button>Clear filters</button>
     </div>
-  </div><p><code>core</code> is the default set. Use <code>request_get</code> with a single <code>requestId</code> or search via <code>GET /v1/requests</code> with <code>view=unresolved</code> or <code>view=recent</code>. Choose one of the three <a href="../../docs/api/#rollback">rollback</a> input shapes.</p>
+  </div><p>For <a href="../../docs/applications/#delegated-environments">delegated environments</a>, provide <code>environmentTemplate</code> only for <code>provision</code>. Preview <code>provision</code>, <code>detach</code> or <code>uninstall</code> with <code>mode=preview</code>. Review the application digest and each resource operation. With <code>mode=apply</code>, send the same selection, <code>previewDigest</code>, <code>reason</code> and an idempotency key. The last two actions require an archived target and a human principal. Archive alone keeps all resources.</p>
+<p>Use <code>bundle_rollback</code> for a previous, verifiable promotion. <code>release_rollback</code> with a bundle run returns <code>BUNDLE_ROLLBACK_REQUIRED</code>. Registration alone cannot authorize rollback. <code>NO_PREVIOUS_VERSION</code> indicates no matching prior promotion and <code>ROLLBACK_EXPIRED</code> indicates missing retained history. On <code>OWNERSHIP_CONFLICT</code>, verify the object UID and binding before proceeding.</p>
+<p>For rollback cleanup, call <code>bundle_plan</code> with <code>mode=rollback</code> and the previous <code>bundleVersion</code>. Review <code>pruneList</code> and the health checks. Submit <code>bundle_rollback</code> with the reviewed version, <code>previewDigest</code>, <code>approvalDigest</code> and <code>prune=true</code> only after human approval. Extras are retained by default.</p>
+<p>Enable manifest bundle tools with <code>agentctl mcp --roles bundle</code>. Register an immutable OCI digest and check the changes with <code>bundle_plan</code>. Submit <code>prune=true</code> only after reviewing the deletion list with <code>prunePolicy=manual</code>. When human approval is required, a service account can propose the change but cannot approve it.</p>
+<p>For custom Kubernetes roles, grant <code>create</code> for resources that AgentCD may create, in addition to <code>get</code> and <code>patch</code> for inspection and apply. If another controller creates a missing object first, AgentCD reports a conflict. Check the object's ownership and preview the bundle again.</p>
+<p><code>core</code> is the default set. Use <code>request_get</code> with a single <code>requestId</code> or search via <code>GET /v1/requests</code> with <code>view=unresolved</code> or <code>view=recent</code>. Choose one of the three <a href="../../docs/api/#rollback">rollback</a> input shapes.</p>
 <h2 id="from-discovery-to-confirmation" data-alternate="从发现到确认">From discovery to confirmation<a class="anchor" aria-label="Section link" href="#from-discovery-to-confirmation">#</a></h2>
 <ol>
 <li>Check <code>identity_get</code> and <code>agent_inbox(view=actionable)</code>. Page through <code>app_list</code>. Narrow <code>app_inspect</code> to <code>summary</code>, <code>permissions</code>, <code>live</code> or <code>diagnosis</code>. See <a href="../../docs/applications/">applications</a>.</li>
@@ -482,9 +532,15 @@ Operation lookup</a>
 <p>For a managed gate, retain <code>actions[].arguments</code> and add <code>decision=&quot;continue&quot;</code>, a nonempty <code>reason</code> (up to 512 bytes) and 1–8 <code>evidenceRefs</code>. Use single-line durable IDs of at most 256 bytes each, up to 1,024 bytes for the JSON array. Exclude credentials and raw data. AgentCD validates the format and length without fetching the evidence. Optionally declare <code>businessVerdict=&quot;Passed&quot;</code> when advancing, or <code>Failed</code> or <code>Inconclusive</code> when rolling back or stopping.</p>
 <ul>
 <li><code>outcome.deliveryOutcome</code> distinguishes <code>InProgress</code>, <code>Promoted</code>, <code>Restored</code> and <code>RecoveryRequired</code>, among other states. Inspect <code>previousVersion</code>, <code>requestedVersion</code>, <code>stableVersion</code> and <code>durationSeconds</code>.</li>
+<li>For ManifestBundle, <code>commandState=Applied</code> confirms the command was processed. Check <code>outcome.deliveryOutcome=Applied</code> for successful delivery. During repair, follow the run from <code>Repairing</code> to <code>Repaired</code>.</li>
 <li>Read <code>resourceVerification</code> separately from <code>businessVerdict</code> and <code>verdictSource</code>. Only an external statement sets the business result. An earlier stage or an independent vote cannot imply final success. Without a final verdict expect <code>NotEvaluated</code>. Restoration preserves the rejection.</li>
 <li>Check <code>recovery</code>, <code>requiresAction</code>, <code>circuit</code> and <code>rollbackScope</code>. Review <code>rollbackLimits</code> and <code>externalReviewRequired</code> before assuming a database or other external effect was undone.</li>
 </ul>
+<p>See <a href="../../docs/applications/#manifestbundle-readiness-and-rollback-cleanup">ManifestBundle readiness and rollback cleanup</a> for timeout handling and reviewed deletion of additional objects.</p>
+<h3 id="detach-or-uninstall-a-bundle" data-alternate="解除-bundle-接管或卸载">Detach or uninstall a bundle<a class="anchor" aria-label="Section link" href="#detach-or-uninstall-a-bundle">#</a></h3>
+<p>Enable <code>management</code> and call <code>app_environment</code> with <code>target</code>, <code>mode=preview</code> and <code>environmentAction=bundleDetach</code> or <code>bundleUninstall</code>. After <a href="../../docs/applications/#retiring-a-manifestbundle">checking every binding</a>, a human submits the same action and target with <code>mode=apply</code>, <code>reason</code> and <code>previewDigest</code>. Uninstall also requires a proposal using <code>approval_request(mode=bundleUninstall)</code> for that preview and the corresponding <code>approvalDigest</code> on apply. Detach preserves all workload objects.</p>
+<h3 id="register-a-pod-template" data-alternate="登记-pod-模板">Register a Pod template<a class="anchor" aria-label="Section link" href="#register-a-pod-template">#</a></h3>
+<p><code>artifact_register</code> accepts an optional <code>podTemplate</code> alongside <code>target</code>, <code>releaseVersion</code> and a digest-pinned <code>image</code>. Check <code>app_inspect(view=permissions).canRegisterTemplate</code> and the image allowlist. Use the <a href="../../docs/applications/#register-settings-from-ci">CI example and deletion rules</a>. The registered overlay and the effective template on the approval proposal may differ because omitted settings inherit the previous approved values.</p>
 <h3 id="rebaseline-after-an-emergency-update" data-alternate="紧急更新后重新确认基线">Rebaseline after an emergency update<a class="anchor" aria-label="Section link" href="#rebaseline-after-an-emergency-update">#</a></h3>
 <p>Use <a href="../../docs/onboarding/#rebaseline-an-adopted-application">the rebaseline procedure</a> after independently verifying the new version on every backend of an adopted application. Check <code>app_inspect(view=permissions).canRebaselinePlan</code> first. The preview checks resource permissions and live state.</p>
 <p>For a <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin</a>, the administrator names the loader in <code>DeliveryApplication.spec.rebaseline.initContainer</code>. The request stays the same. Check <code>proposed.initContainer</code>, <code>proposed.versionEnv</code>, <code>proposed.versionPin</code> and the two matching changes in <code>differences</code>.</p>
@@ -1145,16 +1201,16 @@ Wrap</button>
 </small>
     <strong>Architecture</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#rebaseline-after-an-emergency-update">Rebaseline after an emergency update</a><a class="h3" href="#confirm-template-additions">Confirm template additions</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#operation-lookup">Operation lookup</a><a class="h2" href="#from-discovery-to-confirmation">From discovery to confirmation</a><a class="h3" href="#correlation-waits-and-outcomes">Correlation, waits and outcomes</a><a class="h3" href="#detach-or-uninstall-a-bundle">Detach or uninstall a bundle</a><a class="h3" href="#register-a-pod-template">Register a Pod template</a><a class="h3" href="#rebaseline-after-an-emergency-update">Rebaseline after an emergency update</a><a class="h3" href="#confirm-template-additions">Confirm template additions</a><a class="h3" href="#rollback">Rollback</a><a class="h3" href="#ongoing-work">Ongoing work</a><a class="h2" href="#role-extensions">Role extensions</a><a class="h2" href="#connection-identity-and-request-records">Connection, identity and request records</a><a class="h3" href="#lost-response-or-missing-local-record">Lost response or missing local record</a><a class="h3" href="#response-validation">Response validation</a><a class="h2" href="#http-calls">HTTP calls</a><a class="h2" href="#mcp-integration">MCP integration</a><a class="h2" href="#error-handling">Error handling</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

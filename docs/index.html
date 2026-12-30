@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD documentation</title>
-  <meta name="description" content="AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications. An agent uses MCP, the CLI or HTTP. It can discov">
+  <meta name="description" content="AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications, assist human operators with stateful workloads (S">
   <link rel="alternate" hreflang="zh-CN" href="../zh/docs/">
   <link rel="alternate" hreflang="en" href="../docs/">
   <link rel="icon" href="../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../docs/" aria-current="page">Overview</a><a href="../docs/quickstart/" >Quickstart</a><a href="../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../docs/onboarding/" >Artifacts and adoption</a><a href="../docs/applications/" >Applications and releases</a><a href="../docs/progressive-delivery/" >Progressive delivery</a><a href="../docs/workflows/" >Operations and control</a><a href="../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../docs/api/" >API reference</a><a href="../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../docs/maintenance/" >Events and drift checks</a><a href="../docs/observability/" >Observability</a><a href="../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../docs/verification/" >Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../docs/" aria-current="page">Overview</a><a href="../docs/quickstart/" >Quickstart</a><a href="../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../docs/onboarding/" >Artifacts and adoption</a><a href="../docs/applications/" >Applications and releases</a><a href="../docs/stateful/" >Stateful delivery & bundles</a><a href="../docs/progressive-delivery/" >Progressive delivery</a><a href="../docs/workflows/" >Operations and control</a><a href="../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../docs/api/" >API reference</a><a href="../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../docs/maintenance/" >Events and drift checks</a><a href="../docs/observability/" >Observability</a><a href="../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../docs/verification/" >Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -183,11 +183,11 @@
 </svg>
  Getting started</div>
         <article><h1>AgentCD documentation</h1>
-<p>AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications. An agent uses MCP, the CLI or HTTP. It can discover an application, plan a change and recover a release across sessions. Start with the <a href="https://samuelsupe.github.io/AgentCD/#demo">interactive demo</a> or the <a href="../docs/quickstart/">first-release walkthrough</a>.</p>
+<p>AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes applications, assist human operators with stateful workloads (<code>StatefulSet</code>, Operator <code>CustomResource</code>, <code>DaemonSet</code>) and deliver immutable OCI <code>ManifestBundle</code> manifests. An agent uses MCP, the CLI or HTTP. It can discover an application, plan a change and recover a release across sessions. Start with the <a href="https://samuelsupe.github.io/AgentCD/#demo">interactive demo</a> or the <a href="../docs/quickstart/">first-release walkthrough</a>.</p>
 <h2 id="connect-an-agent" data-alternate="接入-agent">Connect an agent<a class="anchor" aria-label="Section link" href="#connect-an-agent">#</a></h2>
 <ol>
 <li>Use the <a href="../docs/operations/">Linux installation guide</a> for a fresh cluster installation, or start a <a href="../docs/quickstart/">disposable demo</a>.</li>
-<li>Give the agent its own scoped identity and <a href="../files/skills/agentcd-mcp/SKILL.md">MCP skill</a> or <a href="../files/skills/agentcd-cli/SKILL.md">CLI skill</a>. The <a href="../docs/api/">API reference</a> covers the 15 default tools, 27 role extensions (42 tools total), 41 HTTP operations and recovery after a lost response.</li>
+<li>Give the agent its own scoped identity and <a href="../files/skills/agentcd-mcp/SKILL.md">MCP skill</a> or <a href="../files/skills/agentcd-cli/SKILL.md">CLI skill</a>. The <a href="../docs/api/">API reference</a> covers the 15 default tools, 36 role extensions (51 tools total), 50 HTTP operations and recovery after a lost response.</li>
 <li>Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.</li>
 </ol>
 <h2 id="deliver-and-recover" data-alternate="执行发布与恢复">Deliver and recover<a class="anchor" aria-label="Section link" href="#deliver-and-recover">#</a></h2>
@@ -223,6 +223,10 @@
 <td><a href="../docs/applications/">Application lifecycle</a></td>
 </tr>
 <tr>
+<td>Run human-gated <code>StatefulSet</code> partitions, Operator CRs, <code>DaemonSet</code> waves and OCI <code>ManifestBundle</code> delivery</td>
+<td><a href="../docs/stateful/">Stateful delivery and ManifestBundle</a></td>
+</tr>
+<tr>
 <td>Judge a canary or blue-green gate and record the evidence</td>
 <td><a href="../docs/progressive-delivery/">Progressive delivery</a></td>
 </tr>
@@ -240,10 +244,10 @@
 <li><a href="../docs/maintenance/">Retention, events and drift</a> covers per-target cursors, declarative <code>NotificationPolicy</code> (Feishu &amp; multi-destination webhooks), patrol and repair.</li>
 <li><a href="../docs/observability/">Platform observability</a> configures one-way OTLP export for the controller itself.</li>
 <li><a href="../docs/resilience/">High availability and recovery</a> covers failover, certificate changes, <code>management-v3</code> cold backups and restoration.</li>
-<li><a href="../docs/architecture/">Architecture</a> explains the Go control plane, 11 CRDs, durable state, dispatch, permission checks and executor boundaries.</li>
+<li><a href="../docs/architecture/">Architecture</a> explains the Go control plane, 12 CRDs, durable state, dispatch, permission checks and executor boundaries.</li>
 <li><a href="../docs/verification/">Release verification</a> lists reproducible checks, property-based security/invariant tests and their limits.</li>
 </ul>
-<p>Download the <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">1.1.6 release assets</a> for Linux AMD64 or ARM64. See <a href="../docs/operations/">installation and upgrades</a> for fresh installs and upgrades from 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0.</p>
+<p>Download the <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">1.2.0 release assets</a> for Linux AMD64 or ARM64. See <a href="../docs/operations/">installation and upgrades</a> for fresh installs and upgrades from 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><span></span><a href="../docs/quickstart/">
     <small>Next <svg aria-hidden="true"
@@ -268,12 +272,12 @@
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../docs/quickstart/">Quickstart</a>
         <a href="../docs/architecture/">Architecture</a>
         <a href="../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

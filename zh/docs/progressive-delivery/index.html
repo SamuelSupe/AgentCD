@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" aria-current="page">渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" aria-current="page">渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -427,7 +427,7 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
 <h2 id="独立观测演练" data-alternate="independent-observability-exercise">独立观测演练<a class="anchor" aria-label="本节链接" href="#独立观测演练">#</a></h2>
 <p><a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/zh/verification.md">1.1.1 验收</a>使用位于控制器之外的 Prometheus。外部客户端向真实入口发出 HTTP 请求，解析演示服务返回的版本和配置，记录延迟、状态码和模拟订单接受率。查询范围为阶段就绪后的测试窗口。该演练中的时间、样本数和业务值只适用于隔离演示环境。更换观测平台无需更改控制器、发布策略或 CRD。</p>
 </article>
-        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/applications/">
+        <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/stateful/">
     <small><svg aria-hidden="true"
   class="lucide lucide-arrow-left"
   xmlns="http://www.w3.org/2000/svg"
@@ -444,7 +444,7 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
   <path d="M19 12H5" />
 </svg>
  上一篇</small>
-    <strong>应用与版本发布</strong></a><a href="../../../zh/docs/workflows/">
+    <strong>有状态交付与清单包</strong></a><a href="../../../zh/docs/workflows/">
     <small>下一篇 <svg aria-hidden="true"
   class="lucide lucide-arrow-right"
   xmlns="http://www.w3.org/2000/svg"
@@ -467,12 +467,12 @@ jq <span class="hljs-attr">-e</span> <span class="hljs-attr">--slurpfile</span> 
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

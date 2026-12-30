@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" aria-current="page">应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" aria-current="page">应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -252,7 +252,276 @@ EN</a>
   jq <span class="hljs-string">&#x27;{target,appDigest,mode:&quot;archived&quot;,reason:&quot;该演示应用停止发布&quot;}&#x27;</span> |
   agentctl app control <span class="hljs-attr">-f</span> -
 </code></pre>
-  </div><h2 id="让外部-agent-独立验收" data-alternate="give-an-external-agent-a-trial">让外部 Agent 独立验收<a class="anchor" aria-label="本节链接" href="#让外部-agent-独立验收">#</a></h2>
+  </div><h2 id="自助创建和回收" data-alternate="delegated-environments">自助创建和回收<a class="anchor" aria-label="本节链接" href="#自助创建和回收">#</a></h2>
+<p>管理员可以在 <code>ReleasePolicy.spec.rules[].environments</code> 预授权应用模板。环境以业务命名空间和应用名标识。管理员预先准备业务命名空间和工作负载权限，并在控制器命名空间将可选 Role <code>agentcd-environments</code> 绑定给控制器的 ServiceAccount。接口只创建 <code>DeliveryApplication</code>，不会新建或删除 Namespace、ReleasePolicy 或 RBAC。以下规则只授权创建，发布仍需单独授予镜像和资源操作权限。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-comment"># ReleasePolicy.spec.rules[]</span>
+<span class="hljs-attr">subjects:</span> [<span class="hljs-string">&quot;system:serviceaccount:team:delivery&quot;</span>]
+<span class="hljs-attr">namespaces:</span> [<span class="hljs-string">stage</span>, <span class="hljs-string">production</span>]
+<span class="hljs-attr">apps:</span> [<span class="hljs-string">billing</span>, <span class="hljs-string">checkout</span>]
+<span class="hljs-attr">actions:</span> [<span class="hljs-string">read</span>, <span class="hljs-string">provision</span>]
+<span class="hljs-attr">environments:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">web</span>
+    <span class="hljs-attr">application:</span>
+      <span class="hljs-attr">target:</span> {<span class="hljs-attr">namespace:</span> <span class="hljs-string">&quot;${namespace}&quot;</span>, <span class="hljs-attr">app:</span> <span class="hljs-string">&quot;${app}&quot;</span>}
+      <span class="hljs-attr">strategy:</span> <span class="hljs-string">blueGreen</span>
+      <span class="hljs-attr">slots:</span>
+        <span class="hljs-bullet">-</span> {<span class="hljs-attr">deployment:</span> <span class="hljs-string">&quot;${app}-blue&quot;</span>, <span class="hljs-attr">track:</span> <span class="hljs-string">blue</span>}
+        <span class="hljs-bullet">-</span> {<span class="hljs-attr">deployment:</span> <span class="hljs-string">&quot;${app}-green&quot;</span>, <span class="hljs-attr">track:</span> <span class="hljs-string">green</span>}
+      <span class="hljs-attr">service:</span> <span class="hljs-string">&quot;${app}&quot;</span>
+      <span class="hljs-attr">previewService:</span> <span class="hljs-string">&quot;${app}-preview&quot;</span>
+      <span class="hljs-attr">container:</span> <span class="hljs-string">app</span>
+      <span class="hljs-attr">port:</span> <span class="hljs-number">8080</span>
+      <span class="hljs-attr">minReady:</span> <span class="hljs-number">2</span>
+      <span class="hljs-attr">drainSeconds:</span> <span class="hljs-number">3</span>
+      <span class="hljs-attr">versions:</span> [{<span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">image:</span> <span class="hljs-string">&quot;agentcd-orders:v1&quot;</span>, <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>}]
+      <span class="hljs-attr">risk:</span> {<span class="hljs-attr">onBreach:</span> <span class="hljs-string">rollback</span>, <span class="hljs-attr">maxReplicas:</span> <span class="hljs-number">4</span>, <span class="hljs-attr">maxStepPercent:</span> <span class="hljs-number">100</span>, <span class="hljs-attr">maxChangedResources:</span> <span class="hljs-number">5</span>, <span class="hljs-attr">maxScaleDelta:</span> <span class="hljs-number">1</span>}
+</code></pre>
+  </div><div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl app environment stage/billing <span class="hljs-attr">--mode</span> preview \
+  <span class="hljs-attr">--environment-action</span> provision <span class="hljs-attr">--environment-template</span> web
+agentctl app environment stage/billing <span class="hljs-attr">--mode</span> apply \
+  <span class="hljs-attr">--environment-action</span> provision <span class="hljs-attr">--environment-template</span> web \
+  <span class="hljs-attr">--preview-digest</span> <span class="hljs-string">&quot;<span class="hljs-variable">$REVIEWED_DIGEST</span>&quot;</span> <span class="hljs-attr">--reason</span> <span class="hljs-string">&quot;Create the approved billing environment&quot;</span>
+</code></pre>
+  </div><p>命名空间和动作必须显式列出。只替换通过 DNS 标签校验的 <code>${namespace}</code> 和 <code>${app}</code>。同一主体、目标和模板必须唯一匹配一条授权创建的规则。预览通过 Kubernetes 服务端试运行核对权限和声明。检查目标、模板和 <code>previewDigest</code>，把本次摘要传给上例中的 <code>REVIEWED_DIGEST</code>。模板变更后须重新预览。</p>
+<p>回收前先完成未决发布、恢复和审批，并由有 <code>manage</code> 权限的身份归档。给人工操作员显式授予 <code>read</code> 及所需动作。用相同的预览与执行流程，省略 <code>--environment-template</code>，先核对 <code>resources</code>。两项操作都移除声明和对应绑定，保留审计记录。</p>
+<ul>
+<li><code>detach</code> 解除接管，保留工作负载和配置。</li>
+<li><code>uninstall</code> 只删除有 AgentCD 创建凭据、绑定和 UID 一致、仍在授权资源清单内的 Deployment、Service、Ingress、HTTPRoute 和不可变 ConfigMap。删除配置还需在业务命名空间绑定 <code>agentcd-config-retention</code>。已有接管对象和缺少创建证明的旧绑定标记为 <code>retain</code>。存储卷、Secret 和外部扩缩容器不在删除范围内。共管应用需先处理扩缩容依赖或选择解除接管。</li>
+</ul>
+<p>卸载 Deployment 时，在业务命名空间绑定只读角色 <code>agentcd-environment-inspection</code> 或授予同等列表权限。若现场 HPA 或 ScaledObject 仍指向待删除的 Deployment，卸载会被阻止。仍被其他工作负载引用的 ConfigMap 将保留，即使使用它的 Deployment 已缩到零副本。声明或绑定存在 finalizer、外部所有者或正在删除时，先完成原有清理流程。</p>
+<p>Kubernetes 分对象执行删除。若中断，先用原请求 ID 查询进度。遇到现场变更时重新预览剩余差异，切勿按名称强删。</p>
+<h2 id="随制品发布受控-pod-模板变更" data-alternate="release-a-reviewed-pod-template">随制品发布受控 Pod 模板变更<a class="anchor" aria-label="本节链接" href="#随制品发布受控-pod-模板变更">#</a></h2>
+<p>对于 Deployment，在 <code>spec.versions</code> 中新增版本，并将 <code>spec.approval.mode</code> 设置为 <code>independent</code> 或 <code>dual</code>。可选的 <code>podTemplate</code> 作用于应用声明的主容器。新版本可以使用相同的镜像，只调整运行参数。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-bullet">-</span> <span class="hljs-attr">version:</span> <span class="hljs-string">v3</span>
+  <span class="hljs-attr">image:</span> <span class="hljs-string">registry.example.com/shop:v3</span>
+  <span class="hljs-attr">replicas:</span> <span class="hljs-number">2</span>
+  <span class="hljs-attr">podTemplate:</span>
+    <span class="hljs-attr">env:</span> {<span class="hljs-attr">LOG_LEVEL:</span> <span class="hljs-string">info</span>}
+    <span class="hljs-attr">resources:</span>
+      <span class="hljs-attr">requests:</span> {<span class="hljs-attr">cpu:</span> <span class="hljs-string">100m</span>, <span class="hljs-attr">memory:</span> <span class="hljs-string">64Mi</span>}
+      <span class="hljs-attr">limits:</span> {<span class="hljs-attr">cpu:</span> <span class="hljs-string">500m</span>, <span class="hljs-attr">memory:</span> <span class="hljs-string">256Mi</span>}
+    <span class="hljs-attr">readinessProbe:</span> {<span class="hljs-attr">path:</span> <span class="hljs-string">/ready</span>, <span class="hljs-attr">port:</span> <span class="hljs-number">8080</span>, <span class="hljs-attr">periodSeconds:</span> <span class="hljs-number">3</span>}
+    <span class="hljs-attr">terminationGracePeriodSeconds:</span> <span class="hljs-number">20</span>
+</code></pre>
+  </div><p>CPU 和内存的请求量、上限须为正数。可配置最多 32 个非敏感字面量环境变量，以及使用已声明容器端口的 HTTP 启动、就绪或存活探针（<code>startupProbe</code>、<code>readinessProbe</code>、<code>livenessProbe</code>）。Pod 终止宽限期为 1 至 3600 秒。合并后的模板变更最多 4 KiB。禁止覆盖版本变量、<code>valueFrom</code> 引用和 exec 探针，禁止通过该字段声明命令、凭据、卷、挂载、边车或安全设置。</p>
+<p>在 <code>release plan</code> 中检查候选步骤的变更和 <code>release.candidate.template</code>，审批前逐项核对提案里 <code>reviewedTemplate</code> 的生效配置及 <code>reviewedDigest</code>。后续版本按键继承省略的设置，即使只换镜像也须重新审批。控制器会对照当前服务槽位核验预期模板，并在切流前检查实际 Pod。回退时会恢复之前的稳定版本及复用槽位的原始设置，移除本次新增的键。接管已有应用时，先用不含 <code>podTemplate</code> 的原版本登记基线，再发布新版本。</p>
+<h3 id="由-ci-登记模板" data-alternate="register-settings-from-ci">由 CI 登记模板<a class="anchor" aria-label="本节链接" href="#由-ci-登记模板">#</a></h3>
+<p>为 Deployment 配置 <code>spec.artifactSource</code> 后，可通过 <code>POST /v1/artifacts</code>、MCP 的 <code>artifact_register</code> 或 CLI 提交上述受控 <code>podTemplate</code>。同一条匹配的 ReleasePolicy 规则须显式授予 <code>register</code>、<code>registerTemplate</code>，并允许该摘要镜像。调用方还需 <code>read</code>，应用审批模式须为 <code>independent</code> 或 <code>dual</code>。已有仅登记镜像的授权保持原行为。若希望由 CI 统一登记，镜像仓库仅检查可用性，请在 <code>sources.json</code> 中设置 <code>verifyOnly: true</code>，避免自动轮询抢先登记同一版本。</p>
+<p>例如，上一版已经审批了 <code>LOG_LEVEL</code>、<code>readinessProbe</code> 和 CPU 配置，下一版可通过 JSON 明确移除这些设置。</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code>agentctl artifact register shop/orders <span class="hljs-attr">--release-version</span> v4 \
+  <span class="hljs-attr">--image</span> <span class="hljs-string">&quot;registry.example.com/shop/orders@<span class="hljs-variable">$IMAGE_DIGEST</span>&quot;</span> <span class="hljs-attr">--pod-template</span> - &lt;&lt;<span class="hljs-string">&#x27;JSON&#x27;</span>
+{<span class="hljs-string">&quot;env&quot;</span>:{<span class="hljs-string">&quot;REGION&quot;</span>:<span class="hljs-string">&quot;west&quot;</span>},<span class="hljs-string">&quot;remove&quot;</span>:{<span class="hljs-string">&quot;env&quot;</span>:[<span class="hljs-string">&quot;LOG_LEVEL&quot;</span>],<span class="hljs-string">&quot;readinessProbe&quot;</span>:<span class="hljs-literal">true</span>,<span class="hljs-string">&quot;limits&quot;</span>:[<span class="hljs-string">&quot;cpu&quot;</span>],<span class="hljs-string">&quot;requests&quot;</span>:[<span class="hljs-string">&quot;cpu&quot;</span>]}}
+JSON
+</code></pre>
+  </div><p><code>IMAGE_DIGEST</code> 填完整的 <code>sha256:…</code> 摘要。通过 <code>artifact_list</code> 核对登记内容和 <code>artifactDigest</code>。即使镜像相同，模板变更也必须使用新版本。登记不会授予发布权限，发布审批仍需核对合并后生效的模板与删除项。</p>
+<p><code>remove</code> 可列出此前已审批的 <code>env</code>、<code>requests</code>、<code>limits</code> 键，也可将 <code>startupProbe</code>、<code>readinessProbe</code>、<code>livenessProbe</code> 或 <code>terminationGracePeriodSeconds</code> 设为 <code>true</code>。移除终止宽限期会恢复 Kubernetes 默认的 30 秒。移除资源请求时应同时移除相应上限，避免 Kubernetes 按上限补回请求。两个槽位在复用时分别执行删除，直到新版本显式重新设置。省略字段表示继承，不接受 JSON <code>null</code>。回退会恢复原值和环境变量顺序。</p>
+<p>如果只设置 CPU 或内存上限，且两个槽位均没有相应的请求值，生效模板会包含按上限补写的请求值。审批时应同时核对两项。原先已有的请求值需显式设置后才纳入模板管理。</p>
+<p>直接回退恢复当前稳定发布的上一版。要恢复更早的受控模板，可用历史 <code>run_context(view=full)</code> 中的 <code>run.release.candidate.template.podTemplate</code> 和已核实的镜像摘要，逐项对比当前生效模板。用 <code>remove</code> 显式移除后来新增的受管项，按新版本登记并重新审批发布。保留所需的历史记录、镜像和配置。历史数据缺失时先恢复证据，不能只用旧镜像推断配置。</p>
+<h2 id="让外部-agent-独立验收" data-alternate="give-an-external-agent-a-trial">让外部 Agent 独立验收<a class="anchor" aria-label="本节链接" href="#让外部-agent-独立验收">#</a></h2>
 <p>在 Linux 终端运行 <code>make demo-agent</code>。脚本提供独立 Kind 集群、样例制品和受限身份。<code>shop/catalog</code> 使用 Gateway API 和 Traefik，<code>shop/shipping</code> 通过 Service 进行蓝绿切换。示例的标签、业务值和故障均为本地模拟。实际请求和外部观测平台需由演练方另行准备。</p>
 <p>给 Agent <a href="../../../files/skills/agentcd-cli/SKILL.md">CLI Skill</a> 或 <a href="../../../files/skills/agentcd-mcp/SKILL.md">MCP Skill</a>、以目标应用为范围的身份，以及独立观测平台的访问权限。无需给 Agent 控制器管理凭据。可使用下面的演练任务。</p>
 <blockquote>
@@ -560,11 +829,11 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
 </tr>
 <tr>
 <td><code>maxReplicas</code>、<code>maxScaleDelta</code></td>
-<td>副本总量和变化幅度限制</td>
+<td>副本总量和变化幅度限制。StatefulSet 和 Operator 管理的自定义资源未指定副本上限时，默认上限为 10000。StatefulSet 发布仍要求当前副本数与目标版本一致</td>
 </tr>
 <tr>
 <td><code>maxChangedResources</code></td>
-<td>单次计划可变更的资源数量上限</td>
+<td>单次计划可变更的不同资源数量上限。StatefulSet、Operator 管理的自定义资源和 DaemonSet 默认允许变更一个工作负载，如声明了版本化 ConfigMap 则额外计入一个。显式上限优先</td>
 </tr>
 <tr>
 <td><code>onBreach</code></td>
@@ -584,6 +853,145 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
 </tr>
 </tbody>
 </table></div><p>控制器切主、暂停、接管、交还不会重置已开始的门禁时钟。已切流但尚未进入下一门禁的受控停留也有期限。到期或执行失败时先处理在途写入，再按策略暂停或恢复。没有可逆变更时暂停。熔断后的发布不能通过继续或交还绕过恢复。恢复失败会阻止新发布，先核实原因和受管现场再处理原任务。业务异常或观测中断需要外部 Agent 自行处置。它离线期间，AgentCD 不会根据业务变化主动调整流量。</p>
+<h2 id="蓝绿发布与-hpakeda-共管" data-alternate="blue-green-deployments-with-hpa-or-keda">蓝绿发布与 HPA、KEDA 共管<a class="anchor" aria-label="本节链接" href="#蓝绿发布与-hpakeda-共管">#</a></h2>
+<p>切流前，AgentCD 按 Pod、ReplicaSet 和 Deployment 的 UID 核对后端归属。即使没有模板或版本固定规则，匹配 Service 标签的其他 Deployment 也会阻止切流。回退还会复核热备槽的实际镜像、配置、端口和就绪状态。遇到 <code>FOREIGN_BACKEND</code> 或 <code>RESOURCE_DRIFT</code> 时，先核实对象归属、消除错误匹配或恢复目标版本，再按运行上下文重试。不要直接改正式 Service 或扩缩容目标。</p>
+<p>在接管或首次发布前，为两个槽位指定一个同命名空间的现有扩缩容资源。省略 <code>spec.autoscaling</code> 时仍按固定副本数管理。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-comment"># DeliveryApplication.spec</span>
+<span class="hljs-attr">strategy:</span> <span class="hljs-string">blueGreen</span>
+<span class="hljs-attr">autoscaling:</span>
+  <span class="hljs-attr">kind:</span> <span class="hljs-string">HorizontalPodAutoscaler</span>
+  <span class="hljs-attr">name:</span> <span class="hljs-string">orders-capacity</span>
+<span class="hljs-attr">minReady:</span> <span class="hljs-number">2</span>
+</code></pre>
+  </div><p>KEDA 使用 <code>kind: ScaledObject</code> 和 ScaledObject 名称，生成的 HPA 继续由 KEDA 控制。支持 <code>autoscaling/v2</code> 和 <code>keda.sh/v1alpha1</code>。接管时扩缩容目标应为当前承载流量的 <code>apps/v1</code> Deployment，首次新建时应指向首个槽位。最小副本数须至少达到 <code>minReady</code>，最大副本数须在 <code>risk.maxReplicas</code> 以内。两个槽位都保留运行容量，省略 <code>idleSlot</code> 和 KEDA 的 <code>idleReplicaCount</code>。缩容至零与就绪下限不兼容。</p>
+<p>用 RoleBinding 在应用命名空间绑定可选的 <code>agentcd-autoscaling</code> ClusterRole。若需进一步收窄权限，可让控制器列出 HPA 和 ScaledObject 以发现冲突，仅为指定的扩缩容资源授予 patch 和 get。使用 KEDA 时，还要允许读取其生成的 HPA。在 ReleasePolicy 的同一条规则中显式加入 <code>retargetAutoscaler</code> 动作，在 <code>resources.HorizontalPodAutoscaler</code> 或 <code>resources.ScaledObject</code> 下列出资源名称，在 <code>resources.Deployment</code> 下列出两个槽位。仅有通配动作不足以切换目标。<code>risk.maxChangedResources</code> 需计入新增的扩缩容资源。</p>
+<p>AgentCD 用版本中的 <code>replicas</code> 初始化新建槽位。已有槽位保留实时副本数。复用槽位或切流前，AgentCD 会核对目标槽位实际副本数是否在 <code>minReady</code> 到 <code>risk.maxReplicas</code> 之间。若预览报 <code>REPLICA_LIMIT</code>，先将空闲槽位调整到允许范围，再重新预览。接管、巡检、回退允许范围内的副本数变化，仍核实就绪状态、资源身份、模板和端口。正式 Service 验证候选后端就绪后，发布步骤会校验 UID 与资源版本，只修改 <code>spec.scaleTargetRef.name</code> 和操作标记。预览列出切换前后的目标。KEDA 报告已生成 HPA 时，AgentCD 会核实其归属并等待目标一致。回退会重新校验原槽权限，先恢复扩缩容目标，再切回流量和清理候选。指标、触发器和阈值保留原值。若扩缩容资源丢失、被替换、与其他控制器冲突或意外指向其他目标，应先核实现场。避免另用 ManifestBundle 绑定同一资源。</p>
+<p>蓝绿发布会核对实际后端 Pod 的主容器镜像和配置引用。接管时已有的共享 <code>envFrom</code> 引用随模板保留，核对的是引用本身，外部共享配置的内容仍由原管理者维护。旧记录若缺少继承凭据且已有额外引用，先核实来源再重新建立基线。暂停中的 Deployment 不能作为就绪后端。回退到接管槽时，在切换 HPA 或 Service 前先核验原选择器对应的实际 Pod、就绪状态和版本化 ConfigMap 的 UID 与内容。</p>
+<p>切换 HPA 或 KEDA 前会重新检查正式 Service、候选 Pod 和版本化配置。回退前也会核对目标槽和服务身份。若候选版本新建的 ConfigMap 需要保留，先恢复正式流量，再核对该配置。遇到同名替换会保留现场对象并报告漂移。</p>
+<p>Deployment、StatefulSet 和 DaemonSet 的主容器必须在运行、已就绪，并有镜像名称和镜像 ID。若 Pod 或 Ready 条件上报了观测代数，它必须跟上当前代数。可比较的运行时镜像与计划冲突时不能晋级。多架构镜像的本地 ID 可能与清单摘要不同，单凭本地 ID 无法证明清单身份。巡检在缺少运行证据或版本化配置不符时会保留差异并省略无法确认的版本。</p>
+<h2 id="statefulset-起始序号与自定义资源" data-alternate="statefulset-ordinals-and-custom-resources">StatefulSet 起始序号与自定义资源<a class="anchor" aria-label="本节链接" href="#statefulset-起始序号与自定义资源">#</a></h2>
+<p>关于 <code>StatefulSet</code>（<code>strategy: partition</code>）、Operator <code>CustomResource</code>（<code>strategy: operator</code>）、<code>DaemonSet</code>（<code>strategy: wave</code>）、<code>ManifestBundle</code> 以及 <code>agentctl review</code>/<code>discover</code> 的完整人工把关指南，详见<a href="../../../zh/docs/stateful/">有状态交付与清单包</a>。</p>
+<p>StatefulSet 分区发布核验已更新和仍应保留旧版本的两组 Pod。StatefulSet 和 DaemonSet 在审批和最终确认时按计划中的主容器名检查实际 Pod、就绪状态与修订。汇总计数与实际 Pod 不一致时不能确认稳定。Operator 应用通过 <code>managedFields.configPath</code> 管理声明的参数，不能在 <code>artifactSource</code> 中配置版本化 ConfigMap。</p>
+<p>巡检会核对 StatefulSet 和 DaemonSet 所引用的版本化 ConfigMap 的 UID、不可变性和内容。Operator 接管和巡检会逐项比较当前版本在 <code>managedFields.configPath</code> 下声明的参数。其他参数仍由外部管理。配置证据不符时，即使镜像相同也不能据此确认版本。</p>
+<p>每次推进分区或波次时都会复核之前的更新。DaemonSet 有可调度节点但金丝雀选择器没有命中任何节点时，先检查标签并调整选择器。StatefulSet、DaemonSet 和 Operator 有稳定基线且允许恢复时，新生成的回退步骤会等待旧版本重新就绪，再完成回退和后续清理。升级前已持久化的回退步骤仍按原顺序执行。</p>
+<p>三副本 StatefulSet 设置 <code>spec.ordinals.start: 7</code> 时，<code>partitions: [2, 0]</code> 先更新 9 号 Pod，再更新 8 和 7 号 Pod。分区值表示暂不更新的副本数，Pod 和 PVC 名称使用实际序号。</p>
+<p>为自定义资源生成计划前，先安装 CRD，等待 Kubernetes 提供所需版本。AgentCD 按 API 组、版本和类型（GVK）查询资源复数名和作用域。Operator 交付仅支持应用命名空间内的资源。</p>
+<p>ManifestBundle 可包含集群级资源，须明确允许对应 GVK，并授予控制器所需权限。集群级资源应省略 <code>metadata.namespace</code>。命名空间级资源默认使用目标命名空间，且必须处于允许范围内。命名空间、类型和名称共同确定一条绑定。不同发布版本间可升级同组资源的 API 版本。两个对象不能共用一条绑定，即使它们属于不同 API 组。</p>
+<p>使用 <code>bundle_inspect(view=live)</code> 查看每个受管对象的 <code>gvk</code>、<code>namespace</code>、UID 和清单摘要。空命名空间表示集群级资源。</p>
+<h2 id="退出-manifestbundle-管理" data-alternate="retiring-a-manifestbundle">退出 ManifestBundle 管理<a class="anchor" aria-label="本节链接" href="#退出-manifestbundle-管理">#</a></h2>
+<p>先停止外部提交，等待活动任务和其他审批结束。在控制命名空间按需为控制器绑定可选 Role <code>agentcd-bundle-retirement</code>，为执行人显式授权对应动作、目标命名空间和 <code>resources.ManifestBundle</code> 中的应用名。通配动作不授予退出权限。两种动作都需人工身份执行，均会移除声明、绑定和活动目录，保留审计记录。</p>
+<ul>
+<li><code>bundleDetach</code> 保留全部工作负载，适合交还其他控制器。</li>
+<li><code>bundleUninstall</code> 还要求 <code>prunePolicy: manual</code>、<code>approval.requireHuman: true</code>、独立或双人审批以及对应的工作负载权限。仅删除经核实由 AgentCD 创建、仍在范围内且 UID 匹配的可删除对象。已接管、受保护和来源不明的对象保留。若所有权、终结器或身份冲突导致预览失败，先核实现场。不要把卸载用于绕过拒绝清理的策略。</li>
+</ul>
+<p>用 <code>app_environment</code> 预览绑定，核对每项的 <code>retain</code>、<code>absent</code> 或 <code>delete</code>。绑定超过 64 条时，已完成删除且有退休凭据的历史绑定按 <code>retiredCount</code> 和 <code>retiredHead</code> 汇总，待删除的对象仍逐项列出。预览不写入归档。提交前重新核对集合，提交后按绑定 UID 和摘要分批释放。升级控制器前先应用新版 <code>deploy/crds.yaml</code>，使 DeliveryArchive 支持 <code>retired</code> 类型。</p>
+<p>卸载由提案人发起同一摘要的审批，人工执行人再次预览后提交。收到响应前连接中断时，以原请求 ID 查回结果。若已部分删除且请求失败，先重新核实剩余清单。单个对象等待删除确认最长 90 秒。</p>
+<p>退出操作已经提交但声明或绑定发生变化时，<code>agent_inbox(view=pending)</code> 会显示 <code>BUNDLE_RETIREMENT_PENDING</code>。该目标保留待处理回执，其他目标仍可继续执行。管理员应核实终结器、对象 UID 及原审批内容，处理阻塞后核对原请求的结果。重试只完成交还手续，不会再次删除工作负载。</p>
+<h2 id="manifestbundle-就绪检查与回退清理" data-alternate="manifestbundle-readiness-and-rollback-cleanup">ManifestBundle 就绪检查与回退清理<a class="anchor" aria-label="本节链接" href="#manifestbundle-就绪检查与回退清理">#</a></h2>
+<p>启用 <code>waitReady</code> 时，接管预览和执行都会即时检查现场健康。若返回 <code>BUNDLE_UNHEALTHY</code>，等对象恢复后再预览。发布在等待就绪和清理后会复查对象身份、归属及受管内容。自定义条件不能覆盖 Job 的失败状态。新建 Job 和 Pod 的预览会排除 Kubernetes 自动生成的选择器标识和投射卷随机名称，用户声明的选择器和卷仍会参与比较。</p>
+<p>审批摘要按 GVK、命名空间和名称标识对象。清理前重新核对实时归属，新增控制器属主会阻止删除。Deployment 的自动修订号不会单独触发漂移。升级前已存的旧摘要若无法精确核对，应重新审查现场。部分写入后重发只继承同一绑定、同一对象 UID 的创建凭据。</p>
+<p>普通发布未选择清理时，受管对象仍保留绑定。即使后续版本也不再声明这些对象，仍会在预览中列出可追溯的清理项。逐项检查 GVK、命名空间、名称、UID 和现场差异。切换同一资源的 API 版本不会把原对象列为待删。执行清理后再次核对所有目标的 UID，启用 <code>waitReady</code> 时还会再次检查就绪状态。提交后遇到同名新对象或现场内容变化时，停止执行并重新核对，不能沿用旧审批扩大写入范围。</p>
+<p><code>spec.waitReady</code> 默认关闭。启用后，所有已应用对象都要就绪，才会清理旧对象并更新稳定版本。<code>spec.timeoutSeconds</code> 限制一次应用、修复或回退的完整步骤，包括就绪等待和控制器重启后的剩余时间。默认 300 秒，可设为 1 至 86400 秒。超时后运行暂停，步骤返回 <code>TIMEOUT</code>。用 <code>run_context(view=full)</code> 查看步骤结果中的 <code>pending</code>，定位第一个未就绪对象。Kubernetes 已接受的写入可能仍然生效，恢复前先核对现场。</p>
+<div class="code-block">
+    <div class="code-label">yaml
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+换行</button>
+      <button class="copy" aria-label="复制代码"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">复制</span></button>
+    </div>
+    <pre tabindex="0"><code><span class="hljs-attr">waitReady:</span> <span class="hljs-literal">true</span>
+<span class="hljs-attr">timeoutSeconds:</span> <span class="hljs-number">120</span>
+<span class="hljs-attr">healthChecks:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">gvk:</span> {<span class="hljs-attr">group:</span> <span class="hljs-string">external-secrets.io</span>, <span class="hljs-attr">version:</span> <span class="hljs-string">v1</span>, <span class="hljs-attr">kind:</span> <span class="hljs-string">ExternalSecret</span>}
+    <span class="hljs-attr">namespace:</span> <span class="hljs-string">shop</span>
+    <span class="hljs-attr">name:</span> <span class="hljs-string">settings</span>
+    <span class="hljs-attr">conditions:</span>
+      <span class="hljs-bullet">-</span> {<span class="hljs-attr">path:</span> <span class="hljs-string">&quot;.status.conditions[type=Ready].status&quot;</span>, <span class="hljs-attr">equals:</span> <span class="hljs-string">&quot;True&quot;</span>}
+</code></pre>
+  </div><p>内置检查覆盖 Deployment、StatefulSet 和 DaemonSet 发布进度、Pod 就绪、PVC 绑定、Namespace 激活、LoadBalancer 入口、Job 完成、CRD 建立（<code>Established</code> 与 <code>NamesAccepted</code>）、Gateway <code>Programmed</code>、HTTPRoute/GRPCRoute 全部 <code>parentRefs</code> 的 <code>Accepted</code> 与 <code>ResolvedRefs</code>，以及 ExternalSecret/SecretStore/ClusterSecretStore 的 <code>Ready</code>。其他资源会核对实际 UID，存在 <code>Ready</code> 条件时还会检查其状态。自定义条件可对 <code>.status</code> 下的标量或按名称选取的条件做字符串等值检查。每个声明的对象必须同时属于当前版本清单和允许范围，所有条件都要满足，已上报的观测代数也必须跟上当前代数。预览中可查看检查条件和时限。</p>
+<p>只有本次接管期间实际生效过且仍可核验运行记录与 OCI 摘要的版本能作为回退目标。新登记或历史不可核验的版本仍需走正常发布流程。即使没有传入预览摘要，回退也会核对现场身份。清理后会保留原绑定的身份记录直至显式交还或卸载。允许重建缺失对象，遇到同名新 UID 会停止。</p>
+<p><code>bundle_rollback</code> 默认保留多余对象。需要清理时，用曾生效的目标 <code>bundleVersion</code> 和 <code>mode=rollback</code> 调用 <code>bundle_plan</code>，核对 <code>diffs</code>、<code>pruneList</code>、UID 和提示，再用 <code>approval_request(mode=bundleRollback)</code> 申请该版本与该预览的审批。声明须配置手动清理及独立或双人审批，并要求人工身份。人工执行 <code>bundle_rollback</code> 时提交同一版本、<code>prune=true</code>、<code>previewDigest</code>、<code>approvalDigest</code> 和原因。正向预览不能授权回退清理。仅清理由本包创建、目标版本不含、清单和绑定与现场 UID 及内容均匹配的对象。接管对象、缺少创建记录的对象、PVC、PV、Namespace 和 CRD 均保留。</p>
+<p>对已预览的变更，执行器会在认领或更新每个对象前检查其 UID 与变更前摘要。如果预览时不存在的同名对象已被其他控制器创建，运行会暂停并返回 <code>RESOURCE_DRIFT</code>。先检查现场归属，再重新预览。仅切换 HorizontalPodAutoscaler 等资源的 API 版本时，原对象不会进入删除清单。</p>
+<p>持续无人值守纠偏仅适用于明确授权的低风险目标。Agent 按 <a href="../../../files/skills/agentcd-mcp/SKILL.md">MCP Skill</a> 逐次预览、执行和复验。巡检发现异常时发出 <code>bundle.drift</code> 事件，状态为 <code>Drifted</code>。启用 <code>waitReady</code> 后，即使清单一致，健康检查失败也会报告 <code>BUNDLE_UNHEALTHY</code>。预览受阻会报告对应错误码，无法完成观测则报告 <code>BUNDLE_OBSERVATION_FAILED</code>。遇到这些情况先排查原因，暂停自动写入。只有巡检成功、无差异且健康检查满足时才报告 <code>Resolved</code>。</p>
+<p>巡检每 5 秒判断一次是否到达 <code>intervalSeconds</code> 约定的时间。单次观测耗尽 20 秒预算时，仍在任的主控制器记录观测失败。确认事件或重启客户端后，用 <code>agent_inbox(view=pending)</code> 找回未解决的漂移。有权限时，<code>view=actionable</code> 会提示执行 <code>bundle_repair</code> 预览。巡检确认恢复后，待办才会消失。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/onboarding/">
     <small><svg aria-hidden="true"
@@ -602,7 +1010,7 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
   <path d="M19 12H5" />
 </svg>
  上一篇</small>
-    <strong>制品与已有应用</strong></a><a href="../../../zh/docs/progressive-delivery/">
+    <strong>制品与已有应用</strong></a><a href="../../../zh/docs/stateful/">
     <small>下一篇 <svg aria-hidden="true"
   class="lucide lucide-arrow-right"
   xmlns="http://www.w3.org/2000/svg"
@@ -619,18 +1027,18 @@ agentctl app inspect <span class="hljs-string">&quot;<span class="hljs-variable"
   <path d="m12 5 7 7-7 7" />
 </svg>
 </small>
-    <strong>渐进式发布</strong></a></nav>
+    <strong>有状态交付与清单包</strong></a></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#登记与日常管理">登记与日常管理</a><a class="h2" href="#让外部-agent-独立验收">让外部 Agent 独立验收</a><a class="h2" href="#从空应用发布">从空应用发布</a><a class="h2" href="#门禁与转正">门禁与转正</a><a class="h2" href="#发布生命周期钩子">发布生命周期钩子</a><a class="h2" href="#v1-v2-v3-回退-v2-v4">v1 → v2 → v3 → 回退 v2 → v4</a><a class="h2" href="#执行保护和失联恢复">执行保护和失联恢复</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#登记与日常管理">登记与日常管理</a><a class="h2" href="#自助创建和回收">自助创建和回收</a><a class="h2" href="#随制品发布受控-pod-模板变更">随制品发布受控 Pod 模板变更</a><a class="h3" href="#由-ci-登记模板">由 CI 登记模板</a><a class="h2" href="#让外部-agent-独立验收">让外部 Agent 独立验收</a><a class="h2" href="#从空应用发布">从空应用发布</a><a class="h2" href="#门禁与转正">门禁与转正</a><a class="h2" href="#发布生命周期钩子">发布生命周期钩子</a><a class="h2" href="#v1-v2-v3-回退-v2-v4">v1 → v2 → v3 → 回退 v2 → v4</a><a class="h2" href="#执行保护和失联恢复">执行保护和失联恢复</a><a class="h2" href="#蓝绿发布与-hpakeda-共管">蓝绿发布与 HPA、KEDA 共管</a><a class="h2" href="#statefulset-起始序号与自定义资源">StatefulSet 起始序号与自定义资源</a><a class="h2" href="#退出-manifestbundle-管理">退出 ManifestBundle 管理</a><a class="h2" href="#manifestbundle-就绪检查与回退清理">ManifestBundle 就绪检查与回退清理</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

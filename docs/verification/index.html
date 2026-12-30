@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD verification · AgentCD Docs</title>
-  <meta name="description" content="Version 1.1.6 adds standard OCI Registry WWW-Authenticate: Bearer token exchange and administrator-declared controlled r">
+  <meta name="description" content="Version 1.2.0 introduces human-gated stateful delivery and ManifestBundle (StatefulSet partitions, Operator CustomResour">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" aria-current="page">Verification</a></nav>
+      <nav class="side" id="sidebar" aria-label="Browse docs"><h2>Getting started</h2><a href="../../docs/" >Overview</a><a href="../../docs/quickstart/" >Quickstart</a><a href="../../docs/operations/" >Installation and operations</a><h2>Release guides</h2><a href="../../docs/onboarding/" >Artifacts and adoption</a><a href="../../docs/applications/" >Applications and releases</a><a href="../../docs/stateful/" >Stateful delivery & bundles</a><a href="../../docs/progressive-delivery/" >Progressive delivery</a><a href="../../docs/workflows/" >Operations and control</a><a href="../../docs/autonomy/" >Agent coordination and approvals</a><h2>Reference</h2><a href="../../docs/api/" >API reference</a><a href="../../docs/architecture/" >Architecture</a><h2>Operations</h2><a href="../../docs/maintenance/" >Events and drift checks</a><a href="../../docs/observability/" >Observability</a><a href="../../docs/resilience/" >High availability and recovery</a><h2>Release</h2><a href="../../docs/verification/" aria-current="page">Verification</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../docs/">Docs</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -183,6 +183,76 @@
 </svg>
  Release</div>
         <article><h1>AgentCD verification</h1>
+<h2 id="120-stateful-delivery-manifestbundle-and-hardening" data-alternate="120-有状态交付清单包与正确性加固">1.2.0 stateful delivery, ManifestBundle and hardening<a class="anchor" aria-label="Section link" href="#120-stateful-delivery-manifestbundle-and-hardening">#</a></h2>
+<p>Version 1.2.0 introduces <a href="../../docs/stateful/">human-gated stateful delivery and <code>ManifestBundle</code></a> (<code>StatefulSet</code> partitions, Operator <code>CustomResource</code> scoped Server-Side Apply, <code>DaemonSet</code> <code>OnDelete</code> waves, <code>forwardOnly</code>/<code>backwardCompatible</code> data compatibility, zero-write AI assessments, dual-panel <code>agentctl review</code> and read-only <code>agentctl discover</code>), blue-green HPA/KEDA routing, CI-reviewed Pod templates, managed version pins, delegated environments (<code>provision</code>/<code>detach</code>/<code>uninstall</code>), non-cascading Argo CD round-trip migration, and a full-codebase correctness audit across all 17 Go packages and deploy manifests.</p>
+<p>In OrbStack (Linux ARM64, Go 1.27.5), we verified formatting, module integrity, <code>go vet ./...</code>, all 17 Go packages under <code>go test -count=1 ./...</code> and <code>go test -count=1 -race ./...</code>, plus <code>make site-check</code> and <code>make package-all</code> (verifying 15 default tools, 51 total tools, 50 HTTP operations, 12 CRDs and SHA-256 checksums across Linux AMD64 and ARM64 bundles). Regression tests added in 1.2.0 specifically cover human kill-switch draining without epoch deadlock, group-based human policy and post-approval <code>JobTemplate</code> tamper rejection, <code>forwardOnly</code> <code>StatefulSet</code> planning under <code>artifactPolicy.mode=enforce</code>, <code>directDecide</code> preserving <code>Control.Holder</code>, Knative <code>Service</code> CR adoption, <code>postPromote</code> ordering before final StatefulSet/DaemonSet gates, Operator CR <code>Observe</code>+<code>CheckStable</code> and historical rollback verification, <code>Gateway</code>/<code>HTTPRoute</code>/<code>ExternalSecret</code>/<code>CRD</code> bundle readiness, empty binding cleanup on <code>POST</code> conflict, RFC 8288 pagination and <code>token68</code> registry parsing, fail-closed notification secret resolution and warning delivery, and <code>agentctl review</code>/<code>discover</code> edge cases.</p>
+<h2 id="round-trip-with-argo-cd" data-alternate="真实-argo-cd-双向交接">Round trip with Argo CD<a class="anchor" aria-label="Section link" href="#round-trip-with-argo-cd">#</a></h2>
+<p>In the isolated environment below, also install Git with <code>git http-backend</code>, curl, sha256sum and a C toolchain for Go race detection. Run <code>AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd</code>. The test pins the <a href="https://argo-cd.readthedocs.io/en/stable/getting_started/">upstream Argo CD installation</a> to v3.6.7 and checks its digest. Set <code>AGENTCD_ARGO_MANIFEST</code> to use an identical local copy. Allow pulling the pinned Argo CD and Redis images or preload them. Dex and notifications are scaled down.</p>
+<p>The disposable Kind cluster uses a read-only Git origin, ApplicationSet, Application and an OCI registry. Checks cover Git sync, non-cascading transfer, leader replacement at a release gate, rollback, deferred cleanup, human uninstall and return to Argo CD with a new commit and self-healing. Service proxy samples record versions and failures. Two additional race-enabled passes in isolated namespaces check HPA version changes, concurrent creation after approval, irregular plurals and live inspection across namespaces. The focused tests use fixture artifacts and a real API server. The handoff uses the running controllers and registry.</p>
+<h2 id="stateful-delivery-and-manifest-bundles" data-alternate="有状态发布与清单包">Stateful delivery and manifest bundles<a class="anchor" aria-label="Section link" href="#stateful-delivery-and-manifest-bundles">#</a></h2>
+<p>Run these suites from the source tree in an isolated Linux Docker environment with Kind, kubectl, Go, OpenSSL and Python 3 with jsonschema. Use an absolute path to a local Distribution registry binary.</p>
+<div class="code-block">
+    <div class="code-label">bash
+      <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
+  class="lucide lucide-wrap-text"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 16-3 3 3 3" />
+  <path d="M3 12h14.5a1 1 0 0 1 0 7H13" />
+  <path d="M3 19h6" />
+  <path d="M3 5h18" />
+</svg>
+Wrap</button>
+      <button class="copy" aria-label="Copy code"><svg aria-hidden="true"
+  class="lucide lucide-copy"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+</svg>
+<svg aria-hidden="true"
+  class="lucide lucide-check"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M20 6 9 17l-5-5" />
+</svg>
+<span aria-live="polite">Copy</span></button>
+    </div>
+    <pre tabindex="0"><code>make e2e-stateful
+AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-bundle
+make e2e-replacement
+make e2e-rebaseline
+</code></pre>
+  </div><p>The first three suites create a temporary reviewer in the disposable Kind API server. The reviewer uses Kubernetes TokenReview and has no workload RBAC grants. Keep the evidence directory private. Normal cleanup deletes the temporary credentials along with the cluster.</p>
+<p><code>e2e-replacement</code> provisions two applications in each of two delegated namespaces. The test kills the MCP client and resumes from server-side task IDs using a fresh directory. It checks gates, service selectors, workload readiness, archive, stale previews, uninstall, detach and reprovision. It also verifies independently approved Pod changes, slot reuse, historical rollback and HPA ownership. By default a test ScaledObject CRD and external scale writes exercise the KEDA contract. For a real KEDA operator, set <code>AGENTCD_KEDA_DIR</code> to an absolute directory containing a trusted <code>keda-kind.yaml</code> and an <code>images</code> file with one preloaded image tag per line. The integration uses KEDA 2.18.3 with local image pulls, a cron trigger and its generated HPA.</p>
+<p>The replacement suite adds a second Deployment whose Pods match the candidate Service selector and verifies that traffic stays on the original version. It changes a ready standby slot before rollback with fixed replicas and with an HPA. It samples the production Service after rejection, corrects the slot and retries the same recovery. The bundle suite also rejects an unpromoted version, an outdated generic rollback and a same-name object created after cleanup. It restarts the controller after acknowledging drift, then checks that an authorized agent can find and resolve the outstanding work.</p>
+<p>The bundle suite checks that health timeouts block promotion and prune, that approved rollback removes only new managed objects, and that the MCP client completes two event-driven repair cycles under a limited policy. Set <code>AGENTCD_HELM_BIN</code> to the absolute path of Helm to also render a chart, apply a Kustomize overlay, publish the result to OCI and verify the live configuration and UID.</p>
+<p>Check StatefulSet Pod identities, images and PVC UIDs across partition changes. The executor tests in <code>kind.log</code> use a real DaemonSet and a test CRD with simulated Operator status. The bundle test uses a local OCI registry and checks apply, manual prune, protected PVCs, ownership conflicts and reverse apply. The rebaseline suite checks the executable served by each replica, including managed shared pins and cold rollback after scale-down.</p>
+<p>Release tests replace running Pod images without changing ownership before approval. They check that blue-green and multi-container StatefulSet gates reject the change and resume the original run after correction. Rollback tests recreate the adopted slot's immutable ConfigMap and check that the HPA, Service and actual responses stay on the healthy version. Bundle tests check that routine Deployment revisions allow cleanup while an owner added after approval stops it. Go tests cover prune counts after interruption, paged binding release, catalog expiry and re-registration after archival.</p>
 <h2 id="116-registry-auth-idle-slot-scale-down-and-hardening" data-alternate="116-仓库令牌与重定向闲置槽缩容与安全加固">1.1.6 registry auth, idle-slot scale-down and hardening<a class="anchor" aria-label="Section link" href="#116-registry-auth-idle-slot-scale-down-and-hardening">#</a></h2>
 <p>Version 1.1.6 adds standard OCI Registry <code>WWW-Authenticate: Bearer</code> token exchange and administrator-declared controlled redirects (<code>authHosts</code>, <code>redirectHosts</code>, <code>useSystemRoots</code>) with SSRF egress validation and credential stripping, post-promotion idle-slot delayed scale-down (<code>spec.idleSlot</code>) with explicit <code>warm</code>/<code>cold</code> rollback readiness and cold-rollback scale-up, and controller/notification/transport/policy security hardening.</p>
 <p>In OrbStack (Linux ARM64, Go 1.27.5), we verified formatting, module integrity, <code>go vet ./...</code>, <code>go vet -tags=integration ./...</code>, all 17 Go packages under <code>go test -count=1 ./...</code> and <code>go test -count=1 -race ./...</code>, plus <code>make site-check</code> and <code>make package-all</code> (verifying 15 default tools, 42 total tools, 41 HTTP operations and SHA-256 checksums across Linux AMD64 and ARM64 bundles). Dedicated unit and security tests cover Bearer challenge parsing, token caching/coalescing/refresh, scope-escalation and downgrade rejection, redirect credential stripping and SHA-256 manifest verification, SSRF/DNS-rebinding IP blocking, idle-slot scale-down crash safety (<code>ScalingDown</code> intent persistence), <code>appDigest</code> invariance, cold-rollback <code>scaleStable</code>/<code>readyStable</code> ordering and template drift blocking before scale-up.</p>
@@ -655,16 +725,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#116-registry-auth-idle-slot-scale-down-and-hardening">1.1.6 registry auth, idle-slot scale-down and hardening</a><a class="h2" href="#115-reviewed-exec-startup-probes">1.1.5 reviewed exec startup probes</a><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#120-stateful-delivery-manifestbundle-and-hardening">1.2.0 stateful delivery, ManifestBundle and hardening</a><a class="h2" href="#round-trip-with-argo-cd">Round trip with Argo CD</a><a class="h2" href="#stateful-delivery-and-manifest-bundles">Stateful delivery and manifest bundles</a><a class="h2" href="#116-registry-auth-idle-slot-scale-down-and-hardening">1.1.6 registry auth, idle-slot scale-down and hardening</a><a class="h2" href="#115-reviewed-exec-startup-probes">1.1.5 reviewed exec startup probes</a><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

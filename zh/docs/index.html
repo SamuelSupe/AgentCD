@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD 文档</title>
-  <meta name="description" content="外部 AI Agent 通过 MCP、CLI 或 HTTP 发现 Kubernetes 无状态应用，预览发布，在会话中断后继续处理任务。先体验交互演示，或跟随快速开始完成首次发布。">
+  <meta name="description" content="外部 AI Agent 通过 MCP、CLI 或 HTTP 发现 Kubernetes 无状态应用、协助人类运维管理有状态工作负载（StatefulSet、Operator CustomResource、DaemonSet）并交付不可变 OCI ManifestBundle 清单包，预览">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/">
   <link rel="alternate" hreflang="en" href="../../docs/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../zh/docs/" aria-current="page">文档概览</a><a href="../../zh/docs/quickstart/" >快速开始</a><a href="../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../zh/docs/applications/" >应用与版本发布</a><a href="../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../zh/docs/api/" >API 参考</a><a href="../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../zh/docs/observability/" >平台可观测性</a><a href="../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../zh/docs/" aria-current="page">文档概览</a><a href="../../zh/docs/quickstart/" >快速开始</a><a href="../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../zh/docs/applications/" >应用与版本发布</a><a href="../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../zh/docs/api/" >API 参考</a><a href="../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../zh/docs/observability/" >平台可观测性</a><a href="../../zh/docs/resilience/" >高可用与恢复</a><h2>版本</h2><a href="../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -183,11 +183,11 @@ EN</a>
 </svg>
  入门</div>
         <article><h1>AgentCD 文档</h1>
-<p>外部 AI Agent 通过 MCP、CLI 或 HTTP 发现 Kubernetes 无状态应用，预览发布，在会话中断后继续处理任务。先体验<a href="https://samuelsupe.github.io/AgentCD/zh/#demo">交互演示</a>，或跟随<a href="../../zh/docs/quickstart/">快速开始</a>完成首次发布。</p>
+<p>外部 AI Agent 通过 MCP、CLI 或 HTTP 发现 Kubernetes 无状态应用、协助人类运维管理有状态工作负载（<code>StatefulSet</code>、Operator <code>CustomResource</code>、<code>DaemonSet</code>）并交付不可变 OCI <code>ManifestBundle</code> 清单包，预览发布并在会话中断后继续处理任务。先体验<a href="https://samuelsupe.github.io/AgentCD/zh/#demo">交互演示</a>，或跟随<a href="../../zh/docs/quickstart/">快速开始</a>完成首次发布。</p>
 <h2 id="接入-agent" data-alternate="connect-an-agent">接入 Agent<a class="anchor" aria-label="本节链接" href="#接入-agent">#</a></h2>
 <ol>
 <li>新环境按<a href="../../zh/docs/operations/">安装指南</a>部署，也可先启动<a href="../../zh/docs/quickstart/">一次性演示集群</a>。</li>
-<li>为 Agent 配置独立的受限身份，提供 <a href="../../files/skills/agentcd-mcp/SKILL.md">MCP Skill</a> 或 <a href="../../files/skills/agentcd-cli/SKILL.md">CLI Skill</a>。<a href="../../zh/docs/api/">API 参考</a>介绍 1.1.6 的 15 个默认工具、27 个角色扩展（共 42 个工具）、41 个 HTTP 操作，以及丢失响应的处理方式。</li>
+<li>为 Agent 配置独立的受限身份，提供 <a href="../../files/skills/agentcd-mcp/SKILL.md">MCP Skill</a> 或 <a href="../../files/skills/agentcd-cli/SKILL.md">CLI Skill</a>。<a href="../../zh/docs/api/">API 参考</a>介绍 15 个默认工具、36 个角色扩展（共 51 个工具）、50 个 HTTP 操作，以及丢失响应的处理方式。</li>
 <li>将 Agent 单独连接到观测平台，约定信号、最低样本量、业务目标与可执行的恢复动作。原始数据和查询凭据留在外部。</li>
 </ol>
 <h2 id="执行发布与恢复" data-alternate="deliver-and-recover">执行发布与恢复<a class="anchor" aria-label="本节链接" href="#执行发布与恢复">#</a></h2>
@@ -223,6 +223,10 @@ EN</a>
 <td><a href="../../zh/docs/applications/">应用生命周期</a></td>
 </tr>
 <tr>
+<td>执行人类把关的 <code>StatefulSet</code> 分区灰度、Operator CR、<code>DaemonSet</code> 分波与 OCI <code>ManifestBundle</code> 交付</td>
+<td><a href="../../zh/docs/stateful/">有状态交付与清单包</a></td>
+</tr>
+<tr>
 <td>判断灰度与蓝绿门禁，记录外部证据</td>
 <td><a href="../../zh/docs/progressive-delivery/">渐进式发布</a></td>
 </tr>
@@ -240,10 +244,10 @@ EN</a>
 <li><a href="../../zh/docs/maintenance/">保留、事件与漂移</a>介绍按应用确认、声明式 <code>NotificationPolicy</code>（飞书与多路 Webhook）、巡检与修复。</li>
 <li><a href="../../zh/docs/observability/">平台可观测性</a>介绍如何单向导出控制器自身的 OTLP 遥测。</li>
 <li><a href="../../zh/docs/resilience/">高可用与恢复</a>涵盖主备切换、证书轮换、<code>management-v3</code> 冷备份和恢复。</li>
-<li><a href="../../zh/docs/architecture/">架构说明</a>阐述 Go 控制面、11 类 CRD、持久化状态、派发、权限复核和执行器边界。</li>
+<li><a href="../../zh/docs/architecture/">架构说明</a>阐述 Go 控制面、12 类 CRD、持久化状态、派发、权限复核和执行器边界。</li>
 <li><a href="../../zh/docs/verification/">版本验收</a>列出可复现的测试、安全与不变量属性测试及其适用范围。</li>
 </ul>
-<p><a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">1.1.6 发行包</a>提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅<a href="../../zh/docs/operations/">安装与运维</a>。</p>
+<p><a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">1.2.0 发行包</a>提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.6、1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅<a href="../../zh/docs/operations/">安装与运维</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><span></span><a href="../../zh/docs/quickstart/">
     <small>下一篇 <svg aria-hidden="true"
@@ -268,12 +272,12 @@ EN</a>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../zh/"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../zh/"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../zh/docs/quickstart/">快速开始</a>
         <a href="../../zh/docs/architecture/">架构</a>
         <a href="../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD · 面向 AI Agent 的持续交付系统</title>
-  <meta name="description" content="AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上发布无状态应用，支持渐进式发布、自动回退、事件订阅和漂移修复。">
+  <meta name="description" content="AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上安全交付无状态应用、人类把关的有状态服务和不可变 OCI 清单包，支持渐进式发布、回退、事件订阅和漂移修复。">
   <link rel="alternate" hreflang="zh-CN" href="../zh/">
   <link rel="alternate" hreflang="en" href="../">
   <link rel="icon" href="../assets/agentcd.svg" type="image/svg+xml">
@@ -134,7 +134,7 @@ EN</a>
   <main id="main">
     <section class="hero shell">
       <div class="hero-copy">
-        <a class="news" href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6"><span>v1.1.6</span>下载与发行说明 <svg aria-hidden="true"
+        <a class="news" href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0"><span>v1.2.0</span>下载与发行说明 <svg aria-hidden="true"
   class="lucide lucide-arrow-right"
   xmlns="http://www.w3.org/2000/svg"
   width="24"
@@ -498,9 +498,9 @@ EN</a>
   <path d="M7 17 17 7" />
 </svg>
 </h2>
-          <p>按策略归档旧版本和任务，保留稳定版与回退所需的制品。</p></a><a href="../zh/docs/onboarding/#审核-exec-启动探针">
+          <p>按策略归档旧版本和任务，保留稳定版与回退所需的制品。</p></a><a href="../zh/docs/stateful/">
           <svg class="symbol" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" aria-hidden="true"><path d="M18 2.8C14 6 9 7 5.5 7.5V17C5.5 25 11 30 18 33c7-3 12.5-8 12.5-16V7.5C26 7 22 6 18 2.8Z"/><path class="accent" d="m12.8 17.8 3.5 3.5 7.3-7.5"/></svg>
-          <h2>审核启动探针 <svg aria-hidden="true"
+          <h2>有状态与清单包交付 <svg aria-hidden="true"
   class="lucide lucide-arrow-up-right"
   xmlns="http://www.w3.org/2000/svg"
   width="24"
@@ -516,7 +516,7 @@ EN</a>
   <path d="M7 17 17 7" />
 </svg>
 </h2>
-          <p>按摘要核验已有的 exec 启动探针，保留发布历史，确认时无需重启 Pod。</p></a>
+          <p>AI 零写权起草与评估，人类把关 StatefulSet、Operator CR、DaemonSet 与 OCI 清单包。</p></a>
       </div>
     </section>
     <section id="film" class="shell film" aria-labelledby="film-title">
@@ -1141,12 +1141,12 @@ EN</a>
   </main><script src="../assets/demo.js" type="module"></script>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../zh/"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../zh/"><img src="../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../zh/docs/quickstart/">快速开始</a>
         <a href="../zh/docs/architecture/">架构</a>
         <a href="../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

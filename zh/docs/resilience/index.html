@@ -165,7 +165,7 @@ EN</a>
 </button>
     </div>
     <div class="shell doc-layout">
-      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" aria-current="page">高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
+      <nav class="side" id="sidebar" aria-label="文档导航"><h2>入门</h2><a href="../../../zh/docs/" >文档概览</a><a href="../../../zh/docs/quickstart/" >快速开始</a><a href="../../../zh/docs/operations/" >安装与运维</a><h2>发布指南</h2><a href="../../../zh/docs/onboarding/" >制品与已有应用</a><a href="../../../zh/docs/applications/" >应用与版本发布</a><a href="../../../zh/docs/stateful/" >有状态交付与清单包</a><a href="../../../zh/docs/progressive-delivery/" >渐进式发布</a><a href="../../../zh/docs/workflows/" >独立操作与控制权</a><a href="../../../zh/docs/autonomy/" >Agent 协作与审批</a><h2>参考</h2><a href="../../../zh/docs/api/" >API 参考</a><a href="../../../zh/docs/architecture/" >架构与执行边界</a><h2>运维</h2><a href="../../../zh/docs/maintenance/" >应用事件与巡检</a><a href="../../../zh/docs/observability/" >平台可观测性</a><a href="../../../zh/docs/resilience/" aria-current="page">高可用与恢复</a><h2>版本</h2><a href="../../../zh/docs/verification/" >验收结果</a></nav>
       <main id="main">
         <div class="crumb"><a href="../../../zh/docs/">文档</a> <svg aria-hidden="true"
   class="lucide lucide-chevron-right"
@@ -376,7 +376,7 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
 agentctl run context <span class="hljs-string">&quot;<span class="hljs-variable">$run</span>&quot;</span>
 </code></pre>
   </div><h2 id="管理数据冷备份" data-alternate="cold-management-backup">管理数据冷备份<a class="anchor" aria-label="本节链接" href="#管理数据冷备份">#</a></h2>
-<p>备份保留十一类管理资源的名称、规格和状态（<code>agentcd.io/management-v3</code> 新增 <code>NotificationPolicy</code> 与 <code>NotificationDelivery</code>，同时向下兼容恢复 v1.0.0 的 <code>management-v2</code> 快照）。<strong>文件为敏感明文</strong>，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十一类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。</p>
+<p>备份保留十二类管理资源的名称、规格和状态（<code>agentcd.io/management-v3</code> 包含 <code>ManifestBundle</code>、<code>NotificationPolicy</code> 与 <code>NotificationDelivery</code>，同时向下兼容恢复旧版十一类 <code>management-v3</code> 与 v1.0.0 的 <code>management-v2</code> 快照）。<strong>文件为敏感明文</strong>，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十二类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。</p>
 <p>先冻结新提交和管理员对声明、策略的修改，处理在途副作用。尽量选择无在途发布的窗口。缩容期间发布保护和通知暂停，编排中的绝对期限继续走。以下命令使用 Bash，先指定正确集群和新文件名。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -721,12 +721,12 @@ AGENTCD_ETCDUTL_BIN=/opt/etcd/etcdutl make e2e-ops
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
