@@ -267,7 +267,14 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 // A first candidate clones the adopted template. Existing slots are patched
 // in place and must already carry the same safeguards before a deploy.
 func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep *obj) {
-	if t.Release == nil || t.Release.Candidate.Template == nil {
+	if t.Release == nil {
+		return
+	}
+	if t.InRestore && t.Undo == nil && t.Action.Type == "scale" && t.Release.Stable != nil && t.Release.Stable.Template != nil {
+		k.verifyTemplate(ctx, t.Target, *t.Release.Stable, t.ApplicationContainer, dep, nil, nil, nil)
+		return
+	}
+	if t.Release.Candidate.Template == nil {
 		return
 	}
 	ref := t.Release.Candidate

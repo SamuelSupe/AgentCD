@@ -183,6 +183,11 @@ func TagFilter(pattern string) (*regexp.Regexp, error) {
 		return re, nil
 	}
 }
+func validPath(s string) bool {
+	return len(s) > 0 && len(s) <= 512 && s[0] == '/' && !strings.Contains(s, "//") && !strings.ContainsFunc(s, func(r rune) bool {
+		return r <= ' ' || r >= 0x7f || r == '?' || r == '#' || r == '\\'
+	})
+}
 func Action(a v.Action) error {
 	allowed, ok := actionAllowed[a.Type]
 	if !ok {
@@ -211,10 +216,10 @@ func Action(a v.Action) error {
 		rule{allowed&fImage != 0 && !matchBytes(a.Image, 512, cAlnum, cAlnum|cUnd|cDot|cSlash|cColon|cAt|cDash) || allowed&fTrack != 0 && !Name(a.Track), "image or track is required"},
 		rule{multiPortAct && ((a.Port != 0) == (len(a.Ports) > 0) || len(a.Ports) > 0 && a.TargetPort != 0), "specify either port or ports (and omit targetPort with ports)"},
 		rule{outRange(a.TargetPort, 0, 65535) || (allowed&fPort != 0 && (!multiPortAct || a.Port != 0)) && outRange(a.Port, 1, 65535) || allowed&fReplicas != 0 && (a.Replicas == nil || outRange(*a.Replicas, 0, 10000)) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240) || !validLocalTrafficMode(a.LocalTrafficMode), "invalid port, replicas, minReady, drainSeconds or localTrafficMode"},
-		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || len(a.Path) > 512 || !strings.HasPrefix(a.Path, "/") || strings.ContainsAny(a.Path, "?# \r\n") || strings.Contains(a.Path, "//") || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
+		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || !validPath(a.Path) || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
 		rule{a.Type == "configure" && a.ConfigMap == "" && a.Secret == "" || a.Type == "job" && !Name(a.Template), "missing configure reference or job template"},
-		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !strings.HasPrefix(a.Path, "/") || len(a.Path) > 512), "invalid service, host or path"},
+		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !validPath(a.Path)), "invalid service, host or path"},
 	), portsErr)
 }
 func Needs(plan v.Plan, i int) []string {
@@ -303,7 +308,16 @@ func EffectivePatrol(p v.PatrolPolicy) v.PatrolPolicy {
 }
 func Maintenance(app v.Application) error {
 	r, p := EffectiveRetention(app.Retention), EffectivePatrol(app.Patrol)
-	return check(rule{outRange(r.KeepVersions, 1, MaxVersions) || outRange(r.VersionDays, 0, 3650) || outRange(r.WarnPercent, 1, 100) || outRange(r.KeepRuns, 1, 10000) || outRange(r.HistoryDays, 1, 3650) || outRange(r.ArchiveDays, r.HistoryDays, 3650) || !c.OneOf(p.Mode, "ignore", "notify", "approval", "auto") || outRange(p.IntervalSeconds, 5, 86400) || outRange(p.GraceSeconds, 5, 86400), "invalid retention or patrol policy"})
+	if err := check(rule{outRange(r.KeepVersions, 1, MaxVersions) || outRange(r.VersionDays, 0, 3650) || outRange(r.WarnPercent, 1, 100) || outRange(r.KeepRuns, 1, 10000) || outRange(r.HistoryDays, 1, 3650) || outRange(r.ArchiveDays, r.HistoryDays, 3650) || !c.OneOf(p.Mode, "ignore", "notify", "approval", "auto") || outRange(p.IntervalSeconds, 5, 86400) || outRange(p.GraceSeconds, 5, 86400), "invalid retention or patrol policy"}); err != nil {
+		return err
+	}
+	if idle := app.IdleSlot; idle != nil {
+		return check(
+			rule{outRange(idle.ScaleDownDelaySeconds, 5, 604800), "idleSlot.scaleDownDelaySeconds must be in 5..604800"},
+			rule{idle.Replicas != nil && (outRange(*idle.Replicas, 0, 10000) || app.Risk.MaxReplicas > 0 && *idle.Replicas > app.Risk.MaxReplicas), "idleSlot.replicas must be in 0..maxReplicas"},
+		)
+	}
+	return nil
 }
 func configured(app v.Application) bool {
 	return len(app.Versions) > 0 && app.Versions[0].ConfigMap != "" || len(app.Versions) == 0 && app.ArtifactSource != nil && app.ArtifactSource.ConfigMap != ""
@@ -717,7 +731,7 @@ func Finish(a *v.Attempt, step v.Step, now time.Time) {
 	if a.State == v.Failed {
 		a.Retryable = a.Retryable && len(step.RetryOn) == 0 || len(step.RetryOn) > 0 && slices.Contains(step.RetryOn, a.Code) && (a.Retryable || a.Job != nil && a.Job.Stopped && !a.Job.RequireEvidence && c.OneOf(a.Code, "JOB_FAILED", "TIMEOUT"))
 		if a.Retryable && a.Number <= step.Retries {
-			a.RetryAt = new(now.Add(time.Duration(max(1, step.Backoff)) * time.Second << (a.Number - 1)))
+			a.RetryAt = new(now.Add(time.Duration(max(1, step.Backoff)) * time.Second << min(max(0, a.Number-1), 20)))
 		}
 	}
 }

@@ -20,7 +20,12 @@ spec:
     mode: notify
     intervalSeconds: 60
     graceSeconds: 120
+  idleSlot:
+    scaleDownDelaySeconds: 1800
+    replicas: 0
 ```
+
+可选的 `spec.idleSlot` 控制转正或回退后闲置槽位的延迟缩容（默认未启用，保留旧槽全量副本用于热回退）。`scaleDownDelaySeconds` 范围为 5 至 604800 秒，`replicas` 默认为 0（范围 0 至 `risk.maxReplicas`）。控制器在当前稳定槽通过健康与路由核验且目标空闲后，持久化 `ScalingDown` 意图并将闲置 Deployment 缩容至目标副本数；该操作不改变 `appDigest`，且在 `suspended`/`archived` 或存在恢复锁时不会执行。缩容后，`app_inspect` 与 `rollback_readiness` 的 `rollbackMode` 变为 `cold`；触发历史回退时，控制器会先核验闲置槽位归属、镜像与模板，再按授权将其扩容至原副本数并等待就绪，随后切回正式流量。
 
 | 字段 | 行为 |
 |---|---|
@@ -99,7 +104,8 @@ MCP 写入工具使用嵌套目标。以下为 `event_subscribe` 的输入，去
 | `recovery.failed` | 查看回退未知操作、恢复锁或 `run.repair.error`，核实现场后接管、重新审批或升级处理 |
 | `application.repaired` | 核实同一稳定版本已恢复，查看业务是否回到预期 |
 | `application.capacity_warning` | 查 `retention_status` 和存储容量，处理保护引用与积压 |
-| `application.rollback_changed` | 复核 `rollback_readiness` 返回的来源快照、镜像和 ConfigMap。首发可能没有前序版本 |
+| `application.rollback_changed` | 复核 `rollback_readiness` 返回的来源快照、镜像、ConfigMap 以及 `rollbackMode`（`warm`/`cold`）。首发可能没有前序版本 |
+| `application.idle_slot_scaled` | 闲置槽位在热回退窗口结束后完成延迟缩容（`ScaledDown`）或被阻断（`Blocked`）。`Blocked` 时检查 `app_inspect(view=diagnosis)` 中的 `IDLE_SLOT_SCALE_DOWN_BLOCKED` |
 | `run.assignment_changed` | 重查持有者、邀请、租期和控制代次，避免使用旧上下文写入 |
 | `approval.requested`、`approval.reviewed` | 用 `approval_get` 核对提案范围、票数、时限和状态，批准后仍需发起者提交 |
 | `run.reviewed` | 查看 `run_context.reviews` 中当前门禁的摘要、独立投票、状态和期限 |

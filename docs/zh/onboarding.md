@@ -50,7 +50,7 @@ expectedConfig: shipping-{version}
 
 控制器对原始清单字节计算 SHA-256，支持 OCI 镜像及索引、Docker v2 镜像及清单列表。首次核验成功且仓库返回的强 `ETag` 与该摘要完全一致时，后续访问同一标签会带上 [`If-None-Match`](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)。轮到该批次时仍会向仓库确认标签。只有收到相符的 `304` 才复用已核验摘要，`200` 响应始终重新校验正文。没有合适的 `ETag` 就继续完整下载。校验信息只保存在主进程内存中，重启后重新核验。仓库接口见 [OCI Distribution 规范](https://github.com/opencontainers/distribution-spec/blob/main/spec.md)。
 
-默认使用 HTTPS。私有仓库可在对应来源中填写 `username` 和 `password`，或单独填写 `bearerToken`。私有 CA 可将 `caFile` 设为 `/registry/ca.crt`，并将 CA 文件与 `sources.json` 放进同一个 Secret。来源由管理员预先绑定，客户端不能传入任意仓库 URL。仅隔离测试可用 `plainHTTP: true`，此时不能配置凭证或 CA。控制器不跟随重定向，不自动协商登录令牌。需要动态凭证时可让有权限的 CI 直接登记摘要。
+默认使用 HTTPS。私有仓库可在对应来源中填写 `username` 和 `password`，或单独填写 `bearerToken`。私有 CA 可将 `caFile` 设为 `/registry/ca.crt`，并将 CA 文件与 `sources.json` 放进同一个 Secret；若私有仓库需要同时信任系统根证书（例如重定向到公网对象存储），可再设 `useSystemRoots: true`。来源由管理员预先绑定，客户端不能传入任意仓库 URL。仅隔离测试可用 `plainHTTP: true`，此时不能配置凭证、CA 或 `useSystemRoots`。当仓库返回 `401` 与 `WWW-Authenticate: Bearer` 时（且未设置静态 `bearerToken`），控制器会自动向同源 `realm` 或管理员显式声明的 `authHosts`（精确域名或 `.后缀`）交换 pull-only 短期令牌并在内存中缓存去重。需要跟随对象存储/CDN 重定向（`301`/`302`/`303`/`307`/`308`）拉取清单或层时，由管理员在对应来源显式配置 `redirectHosts`（最多 3 跳，禁止 HTTPS 降级，跳转时自动剥离 `Authorization` 等认证头）。跨主机令牌交换与重定向连接均在拨号前执行 SSRF 出站 IP 校验，拦截回环、链路本地、云元数据及控制面地址。需要动态外部登录流程时，仍可由有权限的 CI 直接登记摘要。
 
 ```bash
 # 在首次安装时创建命名空间，已有命名空间可直接使用。

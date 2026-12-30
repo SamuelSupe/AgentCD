@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Download v1.1.5</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Download v1.1.6</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.1.5 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.6 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -88,11 +88,9 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.1.5** extends the template reconciliation workflow introduced in 1.1.4 to support [reviewed exec startup probes](docs/onboarding.md#review-an-exec-startup-probe) ([#7](https://github.com/SamuelSupe/AgentCD/issues/7)). Compute the digest offline from a trusted probe with `agentctl exec-probe-digest -f reviewed-probe.json`. AgentCD verifies the Deployment and every serving Pod. Confirmation preserves release history, Pods and traffic, and keeps commands and arguments out of previews, logs and audit records.
+**1.1.6** adds standard OCI Registry `WWW-Authenticate: Bearer` token exchange and administrator-declared [controlled redirects](docs/onboarding.md#poll-the-registry-from-the-leader) (`authHosts`, `redirectHosts`, `useSystemRoots`) with SSRF egress validation and credential stripping, plus [post-promotion idle-slot delayed scale-down](docs/maintenance.md#retention-policy) (`spec.idleSlot`) with explicit `warm`/`cold` rollback readiness and automatic scale-up before cold-rollback traffic cutover, alongside controller, notification, transport and policy security hardening.
 
-A later managed release that inherits the probe requires fresh approval of the candidate image and probe digest.
-
-[Upgrade the CRDs, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before setting `spec.templateReconciliation`. Grant `reconcileTemplate` explicitly and require independent or dual approval. Existing `app_rebaseline` permissions still cover artifact changes only, including [shared pins](docs/onboarding.md#share-a-pin-with-an-init-container). See the [verification results](docs/verification.md).
+[Upgrade the CRDs, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before setting `spec.idleSlot` or `spec.templateReconciliation`. See the [verification results](docs/verification.md).
 
 The controller runs per cluster and delegates traffic weighting to your Gateway implementation. See [architecture](docs/architecture.md), [OTLP export](docs/observability.md) and the [recovery runbook](docs/resilience.md).
 

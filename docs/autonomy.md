@@ -119,7 +119,7 @@ agentctl release plan shop/shipping --release-version v3
 
 Inspect `checks` for `candidate`, `stable` and `rollback`. Omit the version to check current state alone. The controller verifies manifests by digest including child manifests, and checks config and layer availability with HEAD. Limits include one index level, 128 descriptors and 1,024 distinct blobs per image. Versioned ConfigMaps must match UID, ownership, immutability and content. `CreateFromPlan` marks a creatable candidate config. Submission checks must still be valid after live and approval verification, within 30 seconds. Refresh after `ARTIFACT_CHECK_STALE` or catalog changes.
 
-`ready` summarizes the required artifacts and snapshots. `rollbackReady` answers whether the stable version has a usable historical rollback. A first release can satisfy only the former. Trace the actual promotion and predecessor, never catalog order. Recheck after restoration. Resolve `TARGET_BUSY` or `RECOVERY_REQUIRED` first. Exercise a cold worker since future connectivity, credentials, scheduling and pulls remain external conditions.
+`ready` summarizes the required artifacts and snapshots. `rollbackReady` answers whether the stable version has a usable historical rollback. When [`spec.idleSlot`](maintenance.md#retention-policy) is configured, also check `rollbackMode` (`warm` for full-replica standby, `cold` when the idle slot has scaled down and rollback must scale it up and wait for readiness before cutting traffic), `warmUntil` and `idleSlot`. A first release can satisfy only the former. Trace the actual promotion and predecessor, never catalog order. Recheck after restoration. Resolve `TARGET_BUSY` or `RECOVERY_REQUIRED` first. Exercise a cold worker since future connectivity, credentials, scheduling and pulls remain external conditions.
 
 ## Change approval and business gates
 
@@ -235,4 +235,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py) and [verification](verification.md).

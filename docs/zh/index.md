@@ -5,7 +5,7 @@
 ## 接入 Agent
 
 1. 新环境按[安装指南](operations.md)部署，也可先启动[一次性演示集群](quickstart.md)。
-2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[API 参考](api.md)介绍 1.1.5 的 15 个默认工具、27 个角色扩展（共 42 个工具）、41 个 HTTP 操作，以及丢失响应的处理方式。
+2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[API 参考](api.md)介绍 1.1.6 的 15 个默认工具、27 个角色扩展（共 42 个工具）、41 个 HTTP 操作，以及丢失响应的处理方式。
 3. 将 Agent 单独连接到观测平台，约定信号、最低样本量、业务目标与可执行的恢复动作。原始数据和查询凭据留在外部。
 
 ## 执行发布与恢复
@@ -30,4 +30,4 @@
 - [架构说明](architecture.md)阐述 Go 控制面、11 类 CRD、持久化状态、派发、权限复核和执行器边界。
 - [版本验收](verification.md)列出可复现的测试、安全与不变量属性测试及其适用范围。
 
-[1.1.5 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。
+[1.1.6 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。

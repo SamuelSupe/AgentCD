@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -79,8 +80,8 @@ func compileDoc(row store.Record) (*compiledDoc, error) {
 		}
 	}
 	var spec v.Policy
-	if err := row.Decode(&spec, nil); err != nil {
-		return nil, err
+	if err := c.Strict(row.Spec, &spec); err != nil {
+		return nil, fmt.Errorf("%s spec: %w", row.Name, err)
 	}
 	doc := &compiledDoc{key: key, version: row.Name + "@" + row.Version, raw: bytes.Clone(row.Spec), rules: make([]compiledRule, len(spec.Rules)), bySub: map[string][]int{}}
 	doc.snap = &snapshot{docs: []*compiledDoc{doc}}

@@ -5,7 +5,7 @@ description: Use agentctl to plan and deliver Kubernetes releases, correlate ext
 
 # Deliver an application from a shell
 
-Stay within the authorized cluster, target, version and objective. Stop after preview when asked to plan. Keep secrets and raw telemetry outside AgentCD. Use `AGENTCD_SERVER` (HTTPS), `AGENTCD_TOKEN_FILE`, optional `AGENTCD_CA` and a private `AGENTCD_STATE_DIR`. Inspect `agentctl help`, `agentctl schema` for 15 core tools, `agentctl schema --all` for all 42 tools in 1.1.5, or `agentctl schema run_decide`. The MCP guide is available offline via `agentctl skill get mcp`.
+Stay within the authorized cluster, target, version and objective. Stop after preview when asked to plan. Keep secrets and raw telemetry outside AgentCD. Use `AGENTCD_SERVER` (HTTPS), `AGENTCD_TOKEN_FILE`, optional `AGENTCD_CA` and a private `AGENTCD_STATE_DIR`. Inspect `agentctl help`, `agentctl schema` for 15 core tools, `agentctl schema --all` for all 42 tools in 1.1.6, or `agentctl schema run_decide`. The MCP guide is available offline via `agentctl skill get mcp`.
 
 ## Discover and resume
 
@@ -37,7 +37,7 @@ agentctl release plan "$app" --release-version "$version" > "$work/plan.json"
 jq '{target,allowed,findings,impacts,release,previewDigest}' "$work/plan.json"
 ```
 
-Check the exact diff, risk limits, rollback readiness, lifecycle hooks (`release.hooks`), notification coverage (`notifications`) and external effects. On blue-green applications with multi-port or `LoadBalancer` Services, inspect `LOCAL_TRAFFIC_POLICY` findings and `affectedServices`. For protected releases obtain the required `approval request`, `approval get` and `approval review` results. Include the approved fields and digest. The following example assumes an approved scope with no separate review requirement. Set `task` to the scheduler's ID, or omit the optional flag. It correlates commands and events. Idempotency uses `requestId`.
+Check the exact diff, risk limits, rollback readiness, lifecycle hooks (`release.hooks`), notification coverage (`notifications`) and external effects. On blue-green applications with multi-port or `LoadBalancer` Services, inspect `LOCAL_TRAFFIC_POLICY` findings and `affectedServices`. When `spec.idleSlot` is enabled, inspect `IDLE_SLOT_POLICY` findings and check `rollbackMode` (`warm` vs `cold`), `warmUntil` and `idleSlot` in `app inspect` or `rollback readiness`—a `cold` rollback scales the idle slot back up and waits for readiness before switching traffic. For protected releases obtain the required `approval request`, `approval get` and `approval review` results. Include the approved fields and digest. The following example assumes an approved scope with no separate review requirement. Set `task` to the scheduler's ID, or omit the optional flag. It correlates commands and events. Idempotency uses `requestId`.
 
 ```bash
 jq -e 'select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}' \

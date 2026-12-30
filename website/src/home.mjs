@@ -11,6 +11,7 @@ const symbols = [
 
 export function home({ version, report, locale }) {
   const { t, href, prefix } = locale
+  const film = '/assets/film/agentcd-' + t('zh', 'en')
   const features = [
     ['/docs/maintenance/#订阅与确认', t('应用事件订阅', 'Application events'),
       t('订阅待评审、熔断和漂移事件，断线后从确认的位置接续。', 'Follow reviews, circuit breakers, and drift. Resume from the last acknowledged event.')],
@@ -30,7 +31,8 @@ export function home({ version, report, locale }) {
         <h1>${t('面向 AI Agent 的<br>持续交付系统','Continuous delivery<br>for AI agents')}<span class="period"></span></h1>
         <p>${t('Agent 从外部观测平台获取证据，决定放量或回退。<br class="wide">AgentCD 在 Kubernetes 上执行发布、核验资源并记录结果。','Your agent checks the evidence in your observability platform. AgentCD rolls out each stage on Kubernetes, verifies resources, and records the outcome.')}</p>
         <div class="cta"><a class="btn primary" href="${prefix}/docs/quickstart/">${t('快速开始','Get started')} ${icon('arrow-right')}</a>
-        <a class="btn secondary" href="#demo">${icon('circle-play')} ${t('发布演示','View demo')}</a></div>
+        <a class="btn secondary" href="#demo">${icon('circle-play')} ${t('发布演示','View demo')}</a>
+        <a class="film-link" href="#film">${icon('clapperboard')} ${t('观看短片','Watch film')} · 1:00</a></div>
       </div>
       <div class="hero-art">${diagram()}</div>
     </section>
@@ -41,6 +43,18 @@ export function home({ version, report, locale }) {
           <h2>${name} ${icon('arrow-up-right')}</h2>
           <p>${summary}</p></a>`).join('')}
       </div>
+    </section>
+    <section id="film" class="shell film" aria-labelledby="film-title">
+      <div>
+        <span class="film-label">${icon('clapperboard')} ${t('产品短片', 'Product film')} · 1:00</span>
+        <h2 id="film-title">${t('凌晨两点的发布', 'The 2 AM rollout')}</h2>
+        <p id="film-summary">${t('这次模拟发布中，请求错误率为零，订单接受率却跌至 93.5%。智能体如何发现问题、通过 AgentCD 回退版本并确认业务恢复？', 'In this simulation, the error rate is zero, yet order acceptance falls to 93.5%. Watch the agent roll back with AgentCD and verify recovery.')}</p>
+        <a href="?scenario=business#demo">${t('逐步查看这次回退', 'Step through the rollback')} ${icon('arrow-right')}</a>
+      </div>
+      <video controls playsinline preload="none" width="1280" height="720" poster="${film}.webp" src="${film}.mp4"
+        aria-labelledby="film-title" aria-describedby="film-summary">
+        <a href="${film}.mp4">${t('下载 AgentCD 宣传片', 'Download the AgentCD film')} (MP4)</a>
+      </video>
     </section>
     ${demo(locale)}
   </main><script src="/assets/demo.js" type="module"></script>`

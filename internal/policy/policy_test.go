@@ -224,6 +224,49 @@ func TestBUG07StrictReplicasAndNegativeReject(t *testing.T) {
 	}
 }
 
+func TestReleasePolicyUnknownFieldsFailClosed(t *testing.T) {
+	target := v.Target{Namespace: "shop", App: "orders"}
+	digest := strings.Repeat("a", 64)
+	cases := []struct {
+		name string
+		spec string
+		act  v.Action
+	}{
+		{
+			name: "misspelled-trafficLimits",
+			spec: `{"rules":[{"subjects":["agent"],"namespaces":["shop"],"apps":["orders"],"actions":["traffic"],"resources":{"HTTPRoute":["r"],"Gateway":["gw"],"Service":["s","c"]},"hosts":["orders.test"],"trafficLimit":{"maxPercent":10,"stableService":"s","candidateService":"c"}}]}`,
+			act:  v.Action{Type: "traffic", Name: "r", Host: "orders.test", Traffic: &v.Traffic{Gateway: "gw", StableService: "s", CandidateService: "c", Percent: new(50)}},
+		},
+		{
+			name: "misspelled-boundTarget",
+			spec: fmt.Sprintf(`{"rules":[{"subjects":["agent"],"namespaces":["shop"],"apps":["orders"],"actions":["job"],"jobs":[{"name":"check","purpose":"check","image":"example.io/check@sha256:%s","interpreter":"/bin/sh","script":"echo ok","serviceAccount":"sa","direct":true,"boundtarget":{"namespace":"shop","app":"orders"}}]}]}`, digest),
+			act:  v.Action{Type: "job", Template: "check"},
+		},
+		{
+			name: "misspelled-requireEvidence",
+			spec: fmt.Sprintf(`{"rules":[{"subjects":["agent"],"namespaces":["shop"],"apps":["orders"],"actions":["job"],"jobs":[{"name":"check","purpose":"check","image":"example.io/check@sha256:%s","interpreter":"/bin/sh","script":"echo ok","requireevidence":true}]}]}`, digest),
+			act:  v.Action{Type: "job", Template: "check"},
+		},
+		{
+			name: "misspelled-maxReplicas",
+			spec: `{"rules":[{"subjects":["agent"],"namespaces":["shop"],"apps":["orders"],"actions":["scale"],"resources":{"Deployment":["orders"]},"maxReplica":2}]}`,
+			act:  v.Action{Type: "scale", Name: "orders", Replicas: new(100)},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := store.Record{Name: tc.name, UID: "u-" + tc.name, Version: "1", Spec: json.RawMessage(tc.spec)}
+			if _, err := Evaluate([]store.Record{row}, "agent", target, tc.act); err == nil {
+				t.Fatalf("ReleasePolicy with unknown field %q failed open and granted access", tc.name)
+			}
+			snap := compile(row)
+			if snap.err == nil {
+				t.Fatalf("compile(%s) accepted unknown field", tc.name)
+			}
+		})
+	}
+}
+
 func BenchmarkPolicyScale256(b *testing.B) {
 	rules := make([]v.Rule, 256)
 	for i := range rules {

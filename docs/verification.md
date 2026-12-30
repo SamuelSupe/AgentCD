@@ -1,5 +1,11 @@
 # AgentCD verification
 
+## 1.1.6 registry auth, idle-slot scale-down and hardening
+
+Version 1.1.6 adds standard OCI Registry `WWW-Authenticate: Bearer` token exchange and administrator-declared controlled redirects (`authHosts`, `redirectHosts`, `useSystemRoots`) with SSRF egress validation and credential stripping, post-promotion idle-slot delayed scale-down (`spec.idleSlot`) with explicit `warm`/`cold` rollback readiness and cold-rollback scale-up, and controller/notification/transport/policy security hardening.
+
+In OrbStack (Linux ARM64, Go 1.27.5), we verified formatting, module integrity, `go vet ./...`, `go vet -tags=integration ./...`, all 17 Go packages under `go test -count=1 ./...` and `go test -count=1 -race ./...`, plus `make site-check` and `make package-all` (verifying 15 default tools, 42 total tools, 41 HTTP operations and SHA-256 checksums across Linux AMD64 and ARM64 bundles). Dedicated unit and security tests cover Bearer challenge parsing, token caching/coalescing/refresh, scope-escalation and downgrade rejection, redirect credential stripping and SHA-256 manifest verification, SSRF/DNS-rebinding IP blocking, idle-slot scale-down crash safety (`ScalingDown` intent persistence), `appDigest` invariance, cold-rollback `scaleStable`/`readyStable` ordering and template drift blocking before scale-up.
+
 ## 1.1.5 reviewed exec startup probes
 
 For [issue #7](https://github.com/SamuelSupe/AgentCD/issues/7), run the [exec probe](onboarding.md#review-an-exec-startup-probe) suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Linux release separately and load its controller image locally.

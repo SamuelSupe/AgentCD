@@ -63,7 +63,7 @@ function write(url, content) {
   if (url.endsWith('/')) {
     // Relative links keep the same bundle usable at / and under GitHub project Pages.
     const base = '../'.repeat(url.split('/').filter(Boolean).length) || './'
-    content = content.replace(/(href|src)="\/(?!\/)/g, `$1="${base}`)
+    content = content.replace(/(href|src|poster)="\/(?!\/)/g, `$1="${base}`)
   }
   writeFileSync(path, content)
 }

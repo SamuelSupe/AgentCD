@@ -66,7 +66,7 @@ func PeerTransport(leaf *x509.Certificate, name string) (*http.Transport, error)
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
 	return &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name, RootCAs: roots, VerifyConnection: func(s tls.ConnectionState) error {
-		return contract.Pick[error](bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw), nil, errors.New("peer serving certificate mismatch"))
+		return contract.Pick[error](len(s.PeerCertificates) > 0 && bytes.Equal(leaf.Raw, s.PeerCertificates[0].Raw), nil, errors.New("peer serving certificate mismatch"))
 	}}, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSHandshakeTimeout: 3 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 16, ResponseHeaderTimeout: 55 * time.Second}, nil
 }
 func bearerToken(r *http.Request) (string, bool) {
@@ -112,22 +112,36 @@ func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTr
 		if r.URL.Path == "/readyz" {
 			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 			defer cancel()
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, dest.String()+"/leaderz", nil)
-			if resp, err := peers.RoundTrip(req); err == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-				resp.Body.Close()
-				if resp.StatusCode == 200 {
-					send(w, 200, map[string]bool{"ready": true})
-					return
+			if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, dest.String()+"/leaderz", nil); rerr == nil {
+				if resp, err := peers.RoundTrip(req); err == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					resp.Body.Close()
+					if resp.StatusCode == 200 {
+						send(w, 200, map[string]bool{"ready": true})
+						return
+					}
 				}
 			}
 			unavail(w, r, true)
 			return
 		}
+		if r.ContentLength > v.MaxCommand {
+			failure(w, r, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, v.MaxCommand)
+		}
 		relay, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer context.AfterFunc(standby, cancel)()
-		(&httputil.ReverseProxy{Transport: peers, ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) { unavail(w, r, true) }, Rewrite: func(p *httputil.ProxyRequest) {
+		(&httputil.ReverseProxy{Transport: peers, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				failure(w, r, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand))
+				return
+			}
+			unavail(w, r, true)
+		}, Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(dest)
 			p.Out = p.Out.WithContext(relay)
 			p.Out.URL.RawQuery = p.In.URL.RawQuery
@@ -185,7 +199,15 @@ func (s *Server) dispatch(op contract.Operation, allowed []string, w http.Respon
 }
 func (s *Server) command(op contract.Operation, r *http.Request, who string) (any, error) {
 	b, rerr := io.ReadAll(r.Body)
-	contract.Ensure(rerr == nil, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand))
+	if rerr != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](rerr); ok {
+			return nil, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand)
+		}
+		if ne, ok := errors.AsType[net.Error](rerr); ok && ne.Timeout() {
+			return nil, v.Err(408, "REQUEST_TIMEOUT", "timed out reading request body")
+		}
+		return nil, v.Err(400, "INVALID_REQUEST_BODY", "could not read request body")
+	}
 	var args contract.Args
 	contract.Check(op.Decode(b, &args))
 	id, keys := r.PathValue("runId"), r.Header.Values("Idempotency-Key")

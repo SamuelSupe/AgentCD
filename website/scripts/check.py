@@ -45,7 +45,7 @@ class Page(HTMLParser):
                 if value in self.ids:
                     self.errors.append(f"{self.path.relative_to(DIST)}:{self.getpos()[0]}: duplicate id {value!r}")
                 self.ids.add(value)
-            elif key in ("href", "src", "data-evidence-href") and value:
+            elif key in ("href", "src", "poster", "data-evidence-href") and value:
                 self.links.append((self.getpos()[0], value, attr.get("hreflang")))
 
     def handle_data(self, data):

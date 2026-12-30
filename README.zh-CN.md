@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载 v1.1.5</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载 v1.1.6</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.1.5 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.1.6 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -88,11 +88,9 @@ agentctl openapi
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.1.5** 扩展了 1.1.4 引入的模板确认流程，支持[经审核的 exec 启动探针](docs/zh/onboarding.md#审核-exec-启动探针)（[#7](https://github.com/SamuelSupe/AgentCD/issues/7)）。用 `agentctl exec-probe-digest -f reviewed-probe.json` 离线计算可信探针的摘要。AgentCD 核对 Deployment 和每个提供服务的 Pod，确认时保留发布历史、Pod 和流量，命令与参数不会写入预览、日志或审计记录。
+**1.1.6** 新增 OCI 镜像仓库标准 `WWW-Authenticate: Bearer` 令牌交换与管理员显式声明的[受控重定向](docs/zh/onboarding.md#让主副本自动读取镜像仓库)（`authHosts`、`redirectHosts`、`useSystemRoots`，内置 SSRF 出站校验与跳转认证头剥离），新增[转正后闲置槽位延迟缩容](docs/zh/maintenance.md#保留策略)（`spec.idleSlot`）及 `warm`/`cold` 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。
 
-后续托管发布如需继承探针，必须针对候选镜像和探针摘要重新审批。
-
-配置 `spec.templateReconciliation` 前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)，显式授予 `reconcileTemplate` 权限并启用独立审批或双人审批。已有的 `app_rebaseline` 授权仍仅适用于制品变更，包括[共享制品版本](docs/zh/onboarding.md#与初始化容器共享制品版本)。详见[验收记录](docs/zh/verification.md)。
+配置 `spec.idleSlot` 或 `spec.templateReconciliation` 前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
 
 每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。另见[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。
 

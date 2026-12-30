@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-1.1.5 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+1.1.6 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 

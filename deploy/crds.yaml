@@ -507,6 +507,12 @@ spec:
                   mode: {type: string, enum: ["ignore", "notify", "approval", "auto"]}
                   intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
                   graceSeconds: {type: integer, minimum: 5, maximum: 86400}
+              idleSlot:
+                type: object
+                required: [scaleDownDelaySeconds]
+                properties:
+                  scaleDownDelaySeconds: {type: integer, minimum: 5, maximum: 604800}
+                  replicas: {type: integer, minimum: 0, maximum: 10000}
               hooks:
                 type: object
                 properties:

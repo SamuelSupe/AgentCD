@@ -20,7 +20,12 @@ spec:
     mode: notify
     intervalSeconds: 60
     graceSeconds: 120
+  idleSlot:
+    scaleDownDelaySeconds: 1800
+    replicas: 0
 ```
+
+The optional `spec.idleSlot` policy scales down the superseded Deployment slot after promotion or restoration (disabled by default, keeping full replicas for instant warm rollback). `scaleDownDelaySeconds` accepts 5–604,800 seconds and `replicas` defaults to 0 (0..`risk.maxReplicas`). Once the active stable slot passes health and routing verification and the target is idle, the leader persists `ScalingDown` intent and scales down the idle Deployment without changing `appDigest`; suspended, archived or recovering applications are skipped. Afterwards `app_inspect` and `rollback_readiness` report `rollbackMode: cold`, and a historical rollback first verifies ownership, image and template integrity, scales the previous slot back up to its recorded replica count and waits for readiness before switching production traffic.
 
 | Field | Behavior |
 | --- | --- |
@@ -98,7 +103,8 @@ For `event_subscribe` use a nested target. Omit `eventTypes` for all types.
 | `recovery.failed` | Diagnose uncertain rollback operations or repair errors. Escalate if necessary. |
 | `application.repaired` | Confirm the same stable generation and business recovery. |
 | `application.capacity_warning` | Inspect retention, storage, protected references and backlogs. |
-| `application.rollback_changed` | Recheck snapshots, images and ConfigMaps. A first release may lack a predecessor. |
+| `application.rollback_changed` | Recheck snapshots, images, ConfigMaps and `rollbackMode` (`warm`/`cold`). A first release may lack a predecessor. |
+| `application.idle_slot_scaled` | The superseded slot scaled down after its warm window (`ScaledDown`) or was blocked (`Blocked`). On `Blocked`, inspect `IDLE_SLOT_SCALE_DOWN_BLOCKED` in `app_inspect(view=diagnosis)`. |
 | `run.assignment_changed` | Refresh owner, invitation, lease and control epoch. |
 | `approval.requested`, `approval.reviewed` | Inspect scope, votes, expiration and status. The initiator must still submit. |
 | `run.reviewed` | Check live gate digest, votes, status and deadline. |

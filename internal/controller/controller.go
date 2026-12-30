@@ -97,6 +97,15 @@ type (
 		mu    sync.RWMutex
 		items map[K]V
 	}
+	keyLock struct {
+		key  string
+		mu   sync.Mutex
+		refs int
+	}
+	keyLocks struct {
+		mu    sync.Mutex
+		items map[string]*keyLock
+	}
 	targetMeta struct {
 		target                v.Target
 		id, appName, specJSON string
@@ -409,8 +418,8 @@ type (
 		Ready                                atomic.Bool
 		nonZeroActive                        atomic.Int32
 		globalMu                             sync.RWMutex
-		tmu                                  sync.Map
-		ndmu                                 sync.Map
+		tmu                                  keyLocks
+		ndmu                                 keyLocks
 		mu, watchMu                          sync.Mutex
 		active                               map[string]targetSchedule
 		waiting, dirty, running, pending     map[string]bool
@@ -460,8 +469,8 @@ func (c *boundCache[K, V]) put(k K, val V) {
 		c.items = make(map[K]V, cap)
 	}
 	c.items[k] = val
-	c.mu.Unlock()
 	c.hot.Store(&kvSlot[K, V]{k, val})
+	c.mu.Unlock()
 }
 func (c *boundCache[K, V]) del(k K) {
 	c.mu.Lock()
@@ -645,31 +654,41 @@ func (e *Engine) withMu(fns ...func()) {
 	defer e.mu.Unlock()
 	do(fns...)
 }
-func (e *Engine) lockTargetID(id string) *sync.Mutex {
-	e.globalMu.RLock()
-	m, ok := e.tmu.Load(id)
-	if !ok {
-		m, _ = e.tmu.LoadOrStore(id, &sync.Mutex{})
+func (l *keyLocks) lock(key string) *keyLock {
+	l.mu.Lock()
+	if l.items == nil {
+		l.items = map[string]*keyLock{}
 	}
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu
+	ent := l.items[key]
+	if ent == nil {
+		ent = &keyLock{key: key}
+		l.items[key] = ent
+	}
+	ent.refs++
+	l.mu.Unlock()
+	ent.mu.Lock()
+	return ent
 }
-func (e *Engine) unlockTarget(mu *sync.Mutex) {
-	mu.Unlock()
+func (l *keyLocks) unlock(ent *keyLock) {
+	ent.mu.Unlock()
+	l.mu.Lock()
+	ent.refs--
+	if ent.refs == 0 && l.items[ent.key] == ent {
+		delete(l.items, ent.key)
+	}
+	l.mu.Unlock()
+}
+func (e *Engine) lockTargetID(id string) *keyLock {
+	e.globalMu.RLock()
+	return e.tmu.lock(id)
+}
+func (e *Engine) unlockTarget(kl *keyLock) {
+	e.tmu.unlock(kl)
 	e.globalMu.RUnlock()
 }
-func (e *Engine) lockTarget(t v.Target) *sync.Mutex { return e.lockTargetID(tMeta(t).id) }
-func (e *Engine) lockDelivery(name string) *sync.Mutex {
-	m, ok := e.ndmu.Load(name)
-	if !ok {
-		m, _ = e.ndmu.LoadOrStore(name, &sync.Mutex{})
-	}
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu
-}
-func (e *Engine) unlockDelivery(mu *sync.Mutex) { mu.Unlock() }
+func (e *Engine) lockTarget(t v.Target) *keyLock    { return e.lockTargetID(tMeta(t).id) }
+func (e *Engine) lockDelivery(name string) *keyLock { return e.ndmu.lock(name) }
+func (e *Engine) unlockDelivery(kl *keyLock)        { e.ndmu.unlock(kl) }
 func (e *Engine) queueTarget(id string) {
 	e.withMu(func() {
 		_, ok := e.active[id]
@@ -808,7 +827,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	goEvery(cmp.Or(e.MaintenanceInterval, time.Hour), func() { logErr(ctx, e.Compact(ctx), "history maintenance deferred") })
 	ct.Call1(e.Registry != nil, e.workers.Go, func() { e.Registry.Run(ctx, e, e.Telemetry) })
-	if ct.As[patrolDriver](e.Driver) != nil {
+	if ct.As[patrolDriver](e.Driver) != nil || ct.As[idleSlotDriver](e.Driver) != nil {
 		goEvery(5*time.Second, func() {
 			now, next, slots, wg := e.now(), map[[3]string]time.Time{}, make(chan struct{}, 4), sync.WaitGroup{}
 			werr := store.Walk(pctx, e.DB, store.Applications, func(row store.Record) error {
@@ -825,8 +844,9 @@ func (e *Engine) Start(ctx context.Context) error {
 						ct.AddIf(&fns, !hit, fn)
 					}
 				}
-				sched(p.Mode != "ignore", "p", p.IntervalSeconds, e.Patrol)
+				sched(p.Mode != "ignore" && ct.As[patrolDriver](e.Driver) != nil, "p", p.IntervalSeconds, e.Patrol)
 				sched(app.ArtifactPolicy.Mode != "", "a", cmp.Or(app.ArtifactPolicy.IntervalSeconds, 300), e.monitorReadiness)
+				sched(app.IdleSlot != nil && ct.As[idleSlotDriver](e.Driver) != nil, "i", 5, e.ReconcileIdleSlot)
 				if len(fns) == 0 {
 					return nil
 				}
@@ -977,7 +997,16 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 				next := workflow.Start(r, stepDef, 1, 1, r.Revision, x.Actor, now)
 				x.RetryOf, next.UndoOf, changed = "", ref, true
 				prefix, _, ok := strings.Cut(next.UndoOf, ":")
-				ct.SetIf(&next.Type, ok && ct.OneOf(prefix, "endpoints", "ready", "drain"), prefix)
+				if ok {
+					switch prefix {
+					case "endpoints", "ready", "drain":
+						next.Type = prefix
+					case "scaleStable":
+						next.Type = "scale"
+					case "readyStable":
+						next.Type = "ready"
+					}
+				}
 				r.Steps = append(r.Steps, next)
 			})
 		} else if r.Restore == nil {
@@ -1114,6 +1143,9 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 				app.RecoveryRun, rel.Result = ct.Pick(recov, r.ID, ""), ct.Pick(recov, "RecoveryRequired", "NotPromoted")
 			}
 			ct.DoIf(!ct.OneOf(rel.Result, "Adopted", "Rebaselined", "TemplateReconciled"), func() { app.Generation, rel.Protection = app.Generation+1, nil })
+		}
+		if state.IdleSlot != nil && (state.Application == nil || state.IdleSlot.Generation != state.Application.Generation) {
+			state.IdleSlot = nil
 		}
 		ct.EachPtr(r.Steps, func(a *v.Attempt) {
 			p := ct.Pick(before.Run != nil && before.Run.ID == r.ID, func() *v.Attempt { return before.Run.Find(a.ID) }, func() *v.Attempt { return nil })()
@@ -1572,11 +1604,11 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
 		ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 	}
-	if t.InRestore && t.Release != nil && (t.Action.Type == "job" || t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute") && t.Release.Stable != nil && (t.Release.Stable.VersionEnv != "" || t.Release.Stable.Template != nil)) {
+	if t.InRestore && t.Release != nil && (t.Action.Type == "job" || t.Undo == nil && t.Action.Type == "scale" && t.Release.Stable != nil || t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute") && t.Release.Stable != nil && (t.Release.Stable.VersionEnv != "" || t.Release.Stable.Template != nil)) {
 		app, _, aerr := e.appSpec(ctx, t.Target)
 		fail(aerr != nil || workflow.Topology(app) != t.Release.TopologyDigest, 409, "APP_STALE", "application topology changed during rollback")
 		t.ApplicationContainer = app.Container
-		if t.Undo != nil && t.Release.Stable != nil {
+		if t.Release.Stable != nil && (t.Undo != nil || t.Action.Type == "scale") {
 			ct.Check(checkTemplateDeployment(ctx, auth, t.Actor, t.Target, *t.Release.Stable))
 		}
 	}
@@ -1735,6 +1767,19 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 			w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Restore: &v.Restore{State: v.Running}}
 			w.Step = v.Step{ID: a.StepID, Action: v.Action{Type: "job", Template: pr.Template}, Timeout: cmp.Or(pr.TimeoutSeconds, 60), TemplateDigest: pr.TemplateDigest}
 			w.Hook = e.buildHookContext(r, source, a, "postRollback")
+			ct.Each(r.Steps, func(prev v.Attempt) {
+				ct.AddIf(&w.Expected.Steps, prev.UndoOf != "" && prev.UndoOf != "hook:postRollback" && prev.State == v.Succeeded, prev)
+			})
+			return w, nil
+		}
+		if kind, name, cut := strings.Cut(w.Attempt.UndoOf, ":"); cut && (kind == "scaleStable" || kind == "readyStable") {
+			req(r.Release == nil || r.Release.Stable == nil || r.Release.Stable.Slot.Deployment != name, errors.New("missing rollback stable slot"))
+			w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Restore: &v.Restore{State: v.Running}}
+			if kind == "scaleStable" {
+				w.Step = v.Step{ID: a.StepID, Action: v.Action{Type: "scale", Name: name, Replicas: new(r.Release.Stable.Replicas)}, Timeout: 300}
+			} else {
+				w.Step = v.Step{ID: a.StepID, Action: v.Action{Type: "ready", Name: name}, Timeout: 300}
+			}
 			ct.Each(r.Steps, func(prev v.Attempt) {
 				ct.AddIf(&w.Expected.Steps, prev.UndoOf != "" && prev.UndoOf != "hook:postRollback" && prev.State == v.Succeeded, prev)
 			})
@@ -2203,6 +2248,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				}
 				ops := workflow.RestoreOrder(source)
 				conf(len(ops) == 0, source, "NO_ROLLBACK", "no recorded managed writes to restore")
+				ops = prependColdRollbackScale(state, source, ops)
 				ops = appendPostRollbackHook(r, source, r.Subject, now, ops)
 				r.Restore, r.State = &v.Restore{StartedAt: r.Created, SourceRunID: source.ID, Operations: ops, Actor: r.Subject, State: v.Running}, v.Running
 			}
@@ -2504,7 +2550,7 @@ func (e *Engine) checkCapacity(ctx context.Context, state v.TargetState) {
 			if done[ref] {
 				continue
 			}
-			if prefix, _, ok := strings.Cut(ref, ":"); ok && ct.OneOf(prefix, "ready", "drain", "endpoints", "hook") {
+			if prefix, _, ok := strings.Cut(ref, ":"); ok && ct.OneOf(prefix, "ready", "drain", "endpoints", "hook", "scaleStable", "readyStable") {
 				rem -= v.MaxResult + envelope
 			} else {
 				op := source.Operation(ref)
@@ -2960,6 +3006,9 @@ func (e *Engine) preview(ctx context.Context, who string, t v.Target, plan v.Pla
 		}
 	}
 	addFindings(&p, p.Plan.Protect != nil, "", "info", "GRACE_PERIOD_ONLY", "A fixed grace period does not establish that connections are idle.")
+	if app.spec.IdleSlot != nil && rel != nil && rel.Stable != nil {
+		p.Add("", "info", "IDLE_SLOT_POLICY", fmt.Sprintf("After promotion, superseded slot %s will scale down to %d replicas after %ds (cold rollback will scale it back up before cutting traffic).", rel.Stable.Slot.Deployment, app.spec.IdleSlot.TargetReplicas(), app.spec.IdleSlot.ScaleDownDelaySeconds))
+	}
 	ct.DoIf(p.Allowed, func() {
 		chkPlan := p.Plan
 		if rel != nil && rel.Hooks != nil {
@@ -2993,6 +3042,16 @@ func (e *Engine) preview(ctx context.Context, who string, t v.Target, plan v.Pla
 				im.Recovery = "additionalPermission"
 				p.Add(im.StepID, "warning", "ROLLBACK_PERMISSION_REQUIRED", fmt.Sprintf("current actor cannot restore %s with the current grants", im.Resource))
 			}
+		}
+	}
+	if app.spec.IdleSlot != nil && rel != nil && rel.Stable != nil && app.spec.IdleSlot.TargetReplicas() < rel.Stable.Replicas {
+		denied := cmp.Or(
+			ct.ErrOnly(auth.Check(ctx, who, t, v.Action{Type: "scale", Name: rel.Stable.Slot.Deployment, Replicas: new(rel.Stable.Replicas)})),
+			ct.ErrOnly(auth.Check(ctx, who, t, v.Action{Type: "ready", Name: rel.Stable.Slot.Deployment})),
+		)
+		if denied != nil {
+			req(clientFault(denied).Status != 403, denied)
+			p.Add("", "warning", "ROLLBACK_PERMISSION_REQUIRED", fmt.Sprintf("current actor cannot scale Deployment/%s back up for a cold rollback with the current grants", rel.Stable.Slot.Deployment))
 		}
 	}
 	return p, nil
@@ -3368,7 +3427,7 @@ func (e *Engine) scheduleRepair(ctx context.Context, r *v.Run, now time.Time) {
 				e.retire(cur, row.Name)
 			}), "repair checkpoint deferred", "run", r.ID)
 		})
-		return done, ct.Pick(ctx.Err() == nil, e.now().Add(time.Second), time.Time{})
+		return done, ct.Pick(!done && ctx.Err() == nil, e.now().Add(time.Second), time.Time{})
 	})
 }
 func (e *Engine) RollbackReadiness(ctx context.Context, who string, t v.Target, version string) (out v.Readiness, err error) {
@@ -3426,9 +3485,18 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 			artifacts, badPast, badSnap := checkArt("rollback", ref, nil), perr != nil || past.Release == nil || v.Digest(past.Release.Candidate) != v.Digest(ref), !source.Finished() || source.Restore != nil || source.Release.PromotedAt == nil || !workflow.HasRestorableWrite(source) || len(source.Blockers()) > 0
 			report.RollbackReason, report.Ready = firstCode(badPast, "ROLLBACK_EXPIRED", badSnap, "NO_EXECUTABLE_SNAPSHOT", !artifacts, "ROLLBACK_ARTIFACT_UNAVAILABLE"), report.Ready && !badPast && !badSnap
 			report.RollbackReady = report.RollbackReason == ""
+			idle, mode, wu := e.idleSlotView(ctx, a, source)
+			report.IdleSlot = idle
+			if !badPast && !badSnap {
+				report.RollbackMode = cmp.Or(mode, "warm")
+				report.WarmUntil = wu
+			}
 		}
 	}
-	ct.SetIf2(&report.RollbackReady, &report.RollbackReason, a.state.RecoveryRun != "" || a.busy(), false, ct.Pick(a.state.RecoveryRun != "", "RECOVERY_REQUIRED", "TARGET_BUSY"))
+	if a.state.RecoveryRun != "" || a.busy() {
+		report.RollbackReady, report.RollbackReason = false, ct.Pick(a.state.RecoveryRun != "", "RECOVERY_REQUIRED", "TARGET_BUSY")
+		report.RollbackMode, report.WarmUntil = "", nil
+	}
 	return report, nil
 }
 func readinessError(report v.Readiness) error {
@@ -3463,7 +3531,7 @@ func (e *Engine) monitorReadiness(ctx context.Context, t v.Target) error {
 			}
 			old := s.Readiness
 			s.Readiness = &report
-			e.emitIf(old == nil || old.Generation != report.Generation || old.RollbackReason != report.RollbackReason || old.Ready != report.Ready || v.Digest(old.Checks) != v.Digest(report.Checks), ctx, t, &s.Feed, v.DeliveryEvent{Type: "application.rollback_changed", RunID: a.state.Stable.RunID, Version: a.state.Stable.Version, Status: ct.Pick(report.RollbackReady && report.Ready, "Ready", ct.Pick(report.Ready, "NoPreviousVersion", "Unavailable")), Code: report.RollbackReason})
+			e.emitIf(old == nil || old.Generation != report.Generation || old.RollbackReason != report.RollbackReason || old.Ready != report.Ready || old.RollbackMode != report.RollbackMode || v.Digest(old.Checks) != v.Digest(report.Checks), ctx, t, &s.Feed, v.DeliveryEvent{Type: "application.rollback_changed", RunID: a.state.Stable.RunID, Version: a.state.Stable.Version, Status: ct.Pick(report.RollbackReady && report.Ready, "Ready", ct.Pick(report.Ready, "NoPreviousVersion", "Unavailable")), Code: report.RollbackReason})
 			return true
 		})
 	})
@@ -4407,8 +4475,24 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	ct.Check(gerr)
 	nd := decStat[v.NotificationDeliveryStatus](ndRow)
 	q := lane.policyState(&nd)
+	syncPin := func() {
+		if i := policyPinIdx(log.PolicyPins, key); i >= 0 && inp.Mode == "isolate" {
+			newMinAck := min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)
+			log.PolicyPins[i].Ack = min(log.Sequence, max(log.PolicyPins[i].Ack, newMinAck))
+			var pend int64
+			_ = e.visitEvents(ctx, t, log, max(log.PolicyPins[i].Ack, log.Floor), func(x v.DeliveryEvent) bool {
+				if slices.Contains(x.Routes, key) {
+					pend++
+				}
+				return true
+			})
+			log.PolicyPins[i].Pending = pend
+			trimEvents(log)
+		}
+	}
 	// Crash-idempotency guard if the prior ChangeRequest updated NotificationDelivery before failing to write ChangeRequest receipt.
-	if q.Replay != nil && q.Replay.AuditRunID == reqRow.RunID || q.Transfer != nil && q.Transfer.AuditRunID == reqRow.RunID {
+	if q.Replay != nil && q.Replay.AuditRunID == reqRow.RunID || q.Transfer != nil && q.Transfer.AuditRunID == reqRow.RunID || inp.Mode == "isolate" && q.LastIsolatedRunID == reqRow.RunID {
+		syncPin()
 		return nil
 	}
 	if inp.Mode == "isolate" {
@@ -4418,6 +4502,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 		deadEv.Hook, deadEv.Routes = cmp.Or(nd.Route, liveRoute), nil
 		ct.Check(e.quarantine(ctx, t, q, v.DeadLetter{Event: deadEv, Error: "OperatorIsolated", Attempts: q.Delivery.Attempts, FailedAt: e.now()}))
 		e.advancePolicyDelivery(ctx, t, log, key, lane, x.Sequence, q)
+		q.LastIsolatedRunID = reqRow.RunID
 	} else {
 		failAny(!destFound || liveRoute == "" || liveRoute != inp.ToRoute, 409, "ROUTE_CHANGED", "toRoute must match the currently configured destination receiver", q.Replay != nil && !q.Replay.Done, 409, "REDRIVE_BUSY", "wait for the current replay to finish")
 		move, live, first := v.RouteTransfer{From: inp.FromRoute, To: inp.ToRoute, Through: log.Sequence, AuditRunID: reqRow.RunID}, false, v.DeadLetter{}
@@ -4447,19 +4532,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	nd.UpdatedAt = e.now()
 	ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd))
 	e.trackPolicyDelivery(ndName, &nd)
-	if i := policyPinIdx(log.PolicyPins, key); i >= 0 && inp.Mode == "isolate" {
-		newMinAck := min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)
-		log.PolicyPins[i].Ack = min(log.Sequence, max(log.PolicyPins[i].Ack, newMinAck))
-		var pend int64
-		_ = e.visitEvents(ctx, t, log, max(log.PolicyPins[i].Ack, log.Floor), func(x v.DeliveryEvent) bool {
-			if slices.Contains(x.Routes, key) {
-				pend++
-			}
-			return true
-		})
-		log.PolicyPins[i].Pending = pend
-		trimEvents(log)
-	}
+	syncPin()
 	ct.DoIf(e.policyQueues[lane] != nil, func() { e.policyQueues[lane].Add(policyDeliveryKey{target: t, key: key}) })
 	return nil
 }
@@ -4559,16 +4632,45 @@ func (e *Engine) NotificationPreview(ctx context.Context, who string, t v.Target
 	putStr(out, "legacyWebhookRoute", ct.Pick(legacyMatched, e.route(), ""))
 	return out, nil
 }
-func (e *Engine) findDeadByEventID(ctx context.Context, t v.Target, q *v.WebhookState, evID string) (v.DeadLetter, bool) {
-	var found v.DeadLetter
-	_ = e.visitDead(ctx, t, q, 0, func(d v.DeadLetter) bool {
-		if d.Event.ID == evID {
-			found = d
-			return false
+func (e *Engine) findDeadByEvent(ctx context.Context, t v.Target, q *v.WebhookState, evID string, seq int64, pageCache map[string][]v.DeadLetter) (v.DeadLetter, bool) {
+	if q.DeadCount == 0 {
+		return v.DeadLetter{}, false
+	}
+	loadPage := func(i int) ([]v.DeadLetter, bool) {
+		if i == len(q.Pages) {
+			return q.Tail, true
 		}
-		return true
-	})
-	return found, found.Event.ID != ""
+		name := q.Pages[i].Name
+		if cached, ok := pageCache[name]; ok {
+			return cached, true
+		}
+		var items []v.DeadLetter
+		if ct.Try(func() { items = e.deadPage(ctx, t, q, i) }) != nil {
+			return nil, false
+		}
+		pageCache[name] = items
+		return items, true
+	}
+	start, end := 0, len(q.Pages)
+	if seq > 0 {
+		i, _ := slices.BinarySearchFunc(q.Pages, seq, func(p v.DeadPage, n int64) int { return cmp.Compare(p.End, n) })
+		start, end = i, i
+	}
+	for i := start; i <= end; i++ {
+		items, ok := loadPage(i)
+		if !ok {
+			continue
+		}
+		for _, d := range items {
+			if d.Event.ID == evID {
+				return d, true
+			}
+			if seq > 0 && d.Event.Sequence > seq {
+				return v.DeadLetter{}, false
+			}
+		}
+	}
+	return v.DeadLetter{}, false
 }
 func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target, policyFilter, destFilter, laneName, runID, eventID, after string, limit int) (out M, err error) {
 	defer ct.Catch(&err)
@@ -4586,12 +4688,10 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 
 	// Gather existing NotificationDelivery CRDs for this target.
 	ndByKey := map[string]v.NotificationDeliveryStatus{}
-	ndSpecByKey := map[string]v.NotificationDeliverySpec{}
 	if werr := e.walk(ctx, store.NotificationDeliveries, func(row store.Record) {
 		spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](row)
-		req(spec.Target != t, nil)
-		k := spec.Policy + "/" + spec.Destination
-		ndByKey[k], ndSpecByKey[k] = nd, spec
+		req(spec.Target != t || row.Name != v.NotificationDeliveryName(spec.Target, spec.Policy, spec.Destination), nil)
+		ndByKey[spec.Policy+"/"+spec.Destination] = nd
 	}); werr != nil && !errors.Is(werr, store.NotFound) {
 		ct.Check(werr)
 	}
@@ -4690,6 +4790,8 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 			warnings = append(warnings, "EVENT_LOG_TRIMMED")
 		}
 		explainEvents := make([]M, 0, len(matchedEvents))
+		deadPageCache := map[string][]v.DeadLetter{}
+		headCache := map[string]v.DeliveryEvent{}
 		for _, ev := range matchedEvents {
 			evLane := eventLane(ev)
 			candKeys := map[string]bool{}
@@ -4739,11 +4841,16 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 						}
 					} else {
 						q := evLane.policyState(&nd)
-						if dl, isDead := e.findDeadByEventID(ctx, t, q, ev.ID); isDead {
+						if dl, isDead := e.findDeadByEvent(ctx, t, q, ev.ID, ev.Sequence, deadPageCache); isDead {
 							putStr(dEntry, "route", dl.Event.Hook)
 							dEntry["state"], dEntry["attempts"], dEntry["lastError"], dEntry["failedAt"] = "dead_lettered", dl.Attempts, dl.Error, dl.FailedAt
 						} else if !hasND || ev.Sequence > q.Delivery.Ack {
-							head := e.nextPolicyEvent(ctx, t, &s.Feed, ct.Pick(hasND, q.Delivery.Ack, s.Feed.Floor), k, evLane)
+							headKey := k + "\x00" + strconv.Itoa(int(evLane))
+							head, ok := headCache[headKey]
+							if !ok {
+								head = e.nextPolicyEvent(ctx, t, &s.Feed, ct.Pick(hasND, q.Delivery.Ack, s.Feed.Floor), k, evLane)
+								headCache[headKey] = head
+							}
 							if hasND && head.ID == ev.ID && q.Delivery.Attempts > 0 && q.Delivery.LastError != "" {
 								dEntry["state"], dEntry["attempts"], dEntry["lastError"] = "failed", q.Delivery.Attempts, q.Delivery.LastError
 								put(dEntry, !q.Delivery.RetryAt.IsZero(), "retryAt", q.Delivery.RetryAt)
@@ -5339,7 +5446,39 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				}
 			}
 			for _, ndMeta := range x.deliveries {
+				needsMutate := false
 				func() {
+					mu := e.lockDelivery(ndMeta.Name)
+					defer e.unlockDelivery(mu)
+					ndRow, gerr := e.DB.Get(ctx, store.NotificationDeliveries, ndMeta.Name)
+					if errors.Is(gerr, store.NotFound) {
+						return
+					}
+					ct.Check(gerr)
+					spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](ndRow)
+					key := spec.Policy + "/" + spec.Destination
+					for lane := range laneCount {
+						if q := lane.policyState(&nd); (q.Replay == nil || q.Replay.Done) && len(q.Pages) > 0 {
+							items := e.deadPage(ctx, t, q, 0)
+							if !slices.ContainsFunc(items, func(d v.DeadLetter) bool { return d.FailedAt.AddDate(0, 0, pol.ArchiveDays).After(now) }) {
+								needsMutate = true
+								return
+							}
+						}
+					}
+					if !activePolicyKeys[key] && nd.Standard.Pending == 0 && nd.Incidents.Pending == 0 && nd.Standard.DeadCount == 0 && nd.Incidents.DeadCount == 0 && min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence {
+						needsMutate = true
+						return
+					}
+					liveDeliveryKeys[key] = true
+					for lane := range laneCount {
+						ct.Each(lane.policyState(&nd).Pages, func(k v.DeadPage) { ix.pages[k.Name] = true })
+					}
+				}()
+				if !needsMutate {
+					continue
+				}
+				mutate(func() {
 					mu := e.lockDelivery(ndMeta.Name)
 					defer e.unlockDelivery(mu)
 					ndRow, gerr := e.DB.Get(ctx, store.NotificationDeliveries, ndMeta.Name)
@@ -5381,7 +5520,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					for lane := range laneCount {
 						ct.Each(lane.policyState(&nd).Pages, func(k v.DeadPage) { ix.pages[k.Name] = true })
 					}
-				}()
+				})
 			}
 			pinsPruned := slices.ContainsFunc(state.Feed.PolicyPins, func(p v.PolicyDeliveryPin) bool {
 				return !activePolicyKeys[p.Key] && !liveDeliveryKeys[p.Key] && p.Pending == 0 && p.Ack >= state.Feed.Sequence
@@ -6023,6 +6162,9 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 	fail(!all && !ct.OneOf(view, "summary", "permissions", "live"), 400, "INVALID_ARGUMENT", "unknown application view")
 	out, app := a.summary(), a.spec
 	out["artifactPolicy"], out["approval"], out["windowOpen"] = app.ArtifactPolicy, app.Approval, app.Approval.Open(e.now())
+	if idle, mode := e.appIdleSlotView(ctx, a); idle != nil || mode != "" {
+		putIf(out, idle != nil, "idleSlot", idle, mode != "", "rollbackMode", mode)
+	}
 	if all || view == "summary" {
 		app.Versions, app.ArtifactSource = slices.Clone(app.Versions), ptr(app.ArtifactSource)
 		ct.EachPtr(app.Versions, func(ver *v.Artifact) { ver.Config = nil })
@@ -6646,11 +6788,14 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 		add(ierr != nil, "OBSERVATION_UNAVAILABLE", "Refresh the live deployment, service and routing evidence.", "app_inspect", nil, drifted, "STABLE_DRIFT", "Inspect the current repair preview and the blocked reason. Recheck health after any repair.", "app_repair", M{"mode": "preview", "target": t}, ierr == nil && !drifted && view.Blocked == "NO_STABLE_VERSION", "NO_STABLE_VERSION", "Check the catalog or inspect an adoption baseline.", "app_inspect", nil)
 		if s.Application != nil && s.Application.Stable != nil {
 			if inspectable(&s) == "" {
-				report, rerr := e.checkArtifacts(ctx, application{spec: spec, digest: digest, state: *s.Application}, "")
+				report, rerr := e.checkArtifacts(ctx, application{spec: spec, digest: digest, state: *s.Application, snap: &targetSnap{state: s}}, "")
 				put(out, rerr == nil, "readiness", report)
 				add(rerr != nil, "READINESS_UNKNOWN", "Recheck registry access, versioned configuration and rollback snapshots.", "rollback_readiness", nil, rerr == nil && !report.Ready, "ARTIFACT_UNAVAILABLE", "Check each image and config status before relying on a fresh pull.", "rollback_readiness", nil)
 			} else {
 				put(out, s.Readiness != nil && s.Readiness.Generation == s.Application.Generation, "lastReadiness", s.Readiness)
+			}
+			if s.IdleSlot != nil && s.IdleSlot.Generation == s.Application.Generation && s.IdleSlot.Status == "Blocked" {
+				add(true, "IDLE_SLOT_SCALE_DOWN_BLOCKED", fmt.Sprintf("Idle slot scale-down is blocked (%s). Inspect live resources, bindings and stable health.", cmp.Or(s.IdleSlot.Error, "BLOCKED")), "app_inspect", M{"namespace": t.Namespace, "app": t.App, "view": "live"})
 			}
 		}
 	}

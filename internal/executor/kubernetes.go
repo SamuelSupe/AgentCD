@@ -381,6 +381,20 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 			dep := k.mustGet(ctx, t.Target, res("Deployment", t.Release.Candidate.Slot.Deployment))
 			t.legacyTargetName = containerPortName(dep, t.ApplicationContainer, cmp.Or(a.TargetPort, a.Port))
 		}
+		if t.InRestore && t.Undo == nil && a.Type == "scale" && t.Release != nil && t.Release.Stable != nil {
+			c.Ensure(!missing, drift(r, "rollback stable Deployment disappeared"))
+			k.owned(ctx, t.Target, r, o)
+			if t.ApplicationContainer != "" {
+				ctr := container(o, t.ApplicationContainer, true)
+				c.Ensure(ctr["image"] == t.Release.Stable.Image, drift(r, "rollback stable Deployment image changed while idle"))
+				if cm := t.Release.Stable.ConfigMap; cm != "" {
+					hasCM := slices.ContainsFunc(c.As[[]any](ctr["envFrom"]), func(raw any) bool {
+						return at[string](at[M](c.As[M](raw), "configMapRef"), "name") == cm
+					})
+					c.Ensure(hasCM, drift(r, "rollback stable Deployment config changed while idle"))
+				}
+			}
+		}
 		k.verifyDeploymentTemplate(ctx, t, o)
 		t.Op.Change = propose(t, r, o, missing)
 		k.checkRouting(ctx, t, t.Op.Change)
@@ -1757,7 +1771,7 @@ func (k *workloadView) Verify(ctx context.Context, r *v.Run) (err error) {
 	ready := map[string]bool{}
 	c.DoIf(r.Restore != nil && r.Restore.State == v.Running, func() {
 		c.Each(r.Steps, func(a v.Attempt) {
-			c.PutIf(ready, a.State == v.Succeeded && strings.HasPrefix(a.UndoOf, "ready:") && at[string](a.Result, "uid") != "", at[string](a.Result, "uid"), true)
+			c.PutIf(ready, a.State == v.Succeeded && (strings.HasPrefix(a.UndoOf, "ready:") || strings.HasPrefix(a.UndoOf, "readyStable:")) && at[string](a.Result, "uid") != "", at[string](a.Result, "uid"), true)
 		})
 	})
 	for idx, s := range managedFields(r) {
@@ -2408,6 +2422,52 @@ func (k *Kubernetes) ReuseConfig(ctx context.Context, t v.Target, art v.Artifact
 }
 func (k *Kubernetes) CheckStable(ctx context.Context, a v.Application, r v.VersionRef) error {
 	return (&workloadView{Kubernetes: k}).CheckStable(ctx, a, r)
+}
+func (k *Kubernetes) idleSlotDeployment(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot) (*obj, bool) {
+	c.Ensure(idle.Deployment != "" && idle.Deployment != stable.Slot.Deployment, v.Err(409, "INVALID_SLOT", "idle slot matches active stable slot"))
+	c.Check(k.CheckStable(ctx, app, stable))
+	r := res("Deployment", idle.Deployment)
+	dep := k.getOpt(ctx, app.Target, r)
+	if dep == nil {
+		return nil, false
+	}
+	c.Ensure(!del(dep), drift(r, "idle Deployment is deleting"))
+	k.owned(ctx, app.Target, r, dep)
+	podLabels := mapAt(dep, "spec", "template", "metadata", "labels")
+	for _, svcSpec := range app.EffectiveServices() {
+		svcRes := res("Service", svcSpec.Name)
+		svc := k.mustGet(ctx, app.Target, svcRes)
+		sel := mapAt(svc, "spec", "selector")
+		c.Ensure(!matchesSelector(sel, podLabels), v.Err(409, "AVAILABILITY_RISK", "idle Deployment is still selected by Service %s", svcSpec.Name))
+	}
+	return dep, true
+}
+func (k *Kubernetes) InspectIdleSlot(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot) (replicas int, exists bool, err error) {
+	defer c.Catch(&err)
+	dep, ok := k.idleSlotDeployment(ctx, app, stable, idle)
+	if !ok {
+		return 0, false, nil
+	}
+	return int(integer(dep, "spec", "replicas")), true, nil
+}
+func (k *Kubernetes) ScaleIdleSlot(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot, replicas int, marker string) (scaled bool, err error) {
+	defer c.Catch(&err)
+	c.Ensure(replicas >= 0 && replicas <= 10000, v.Err(422, "INVALID_ARGUMENT", "invalid idle slot replicas"))
+	dep, ok := k.idleSlotDeployment(ctx, app, stable, idle)
+	if !ok {
+		return false, nil
+	}
+	if integer(dep, "spec", "replicas") <= int64(replicas) {
+		return false, nil
+	}
+	next := dep.DeepCopy()
+	ensureMap(next.Object, "spec", true)["replicas"] = int64(replicas)
+	if marker != "" {
+		setMarker(next, marker)
+	}
+	_, uerr := k.client(app.Target, "Deployment").Update(ctx, next, metav1.UpdateOptions{})
+	c.Check(uerr)
+	return true, nil
 }
 func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v.VersionRef) (err error) {
 	defer c.Catch(&err)

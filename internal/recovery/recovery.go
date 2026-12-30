@@ -203,7 +203,7 @@ func (m *management) offline(ctx context.Context) (uid string, lease *coordinati
 	lease = contract.Must(m.client.CoordinationV1().Leases(m.namespace).Get(ctx, leadership.Name, metav1.GetOptions{}))
 	if id := lease.Spec.HolderIdentity; id != nil && *id != "" && !strings.HasPrefix(*id, leadership.Maintenance) {
 		r, s := lease.Spec.RenewTime, lease.Spec.LeaseDurationSeconds
-		contract.Ensuref(r != nil && s != nil && !time.Now().Before(r.Add(time.Duration(*s)*time.Second)), "leader lease is still active")
+		contract.Ensuref(r != nil && s != nil && *s > 0 && !time.Now().Before(r.Add(time.Duration(*s)*time.Second)), "leader lease is still active")
 	}
 	return string(sys.UID), lease
 }

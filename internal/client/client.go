@@ -66,6 +66,7 @@ func New(cfg Config) (_ *Client, err error) {
 	contract.Ensure(uerr == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()), v.Err(400, "CLIENT_CONFIG", "AGENTCD_SERVER must be an HTTPS URL or loopback HTTP URL"))
 	contract.Ensure(cfg.TokenFile != "", v.Err(400, "CLIENT_CONFIG", "AGENTCD_TOKEN_FILE is required"))
 	contract.DoIf(cfg.StateDir == "", func() { cfg.StateDir = filepath.Join(contract.Must(os.UserHomeDir()), ".agentcd", "requests") })
+	contract.Ensure(cfg.Timeout >= 0, v.Err(400, "CLIENT_CONFIG", "timeout must not be negative"))
 	cfg.Timeout = cmp.Or(cfg.Timeout, 45*time.Second)
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	contract.DoIf(cfg.CAFile != "", func() {
@@ -176,7 +177,7 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 		res, err = nil, v.Err(503, "INVALID_RESPONSE", "incomplete %s response. Check the original request before retrying", op.Name)
 	}
 	if fault, ok := err.(*v.Error); ok {
-		fault.RequestID = cmp.Or(id, contract.Pick(op.Name == "request_get", args.RequestID, ""))
+		fault.RequestID = cmp.Or(id, contract.Pick(op.Name == "request_get", args.RequestID, ""), fault.RequestID)
 	}
 	return res, err
 }
@@ -186,13 +187,25 @@ func (c *Client) directory(who contract.Identity) string {
 func (c *Client) save(who contract.Identity, id, digest, operation string) (err error) {
 	defer contract.Catch(&err)
 	dir, now := c.directory(who), time.Now().UTC()
-	contract.Check(errors.Join(os.MkdirAll(dir, 0700), os.Chmod(dir, 0700)))
+	contract.Check(os.MkdirAll(dir, 0700))
+	contract.Check(os.Chmod(dir, 0700))
 	f := contract.Must(os.CreateTemp(dir, ".pending-"))
 	defer os.Remove(f.Name())
-	contract.Check(errors.Join(json.NewEncoder(f).Encode(JournalEntry{id, who.Cluster, c.cfg.Server, v.Hash(who.Subject), digest, operation, now}), f.Sync(), f.Close()))
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
+	contract.Check(json.NewEncoder(f).Encode(JournalEntry{id, who.Cluster, c.cfg.Server, v.Hash(who.Subject), digest, operation, now}))
+	contract.Check(f.Sync())
+	closed = true
+	contract.Check(f.Close())
 	parent := contract.Must(os.Open(dir))
 	defer parent.Close()
-	contract.Check(errors.Join(syscall.Flock(int(parent.Fd()), syscall.LOCK_EX), os.Rename(f.Name(), filepath.Join(dir, v.Hash(id+"."+digest)+".json")), parent.Sync()))
+	contract.Check(syscall.Flock(int(parent.Fd()), syscall.LOCK_EX))
+	contract.Check(os.Rename(f.Name(), filepath.Join(dir, v.Hash(id+"."+digest)+".json")))
+	contract.Check(parent.Sync())
 	marker := filepath.Join(dir, ".rotation")
 	if info, serr := os.Lstat(marker); serr != nil || now.Sub(info.ModTime()) >= 24*time.Hour {
 		files, _ := os.ReadDir(dir)

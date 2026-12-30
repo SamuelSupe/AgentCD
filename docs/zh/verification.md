@@ -1,5 +1,11 @@
 # AgentCD 验收记录
 
+## 1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固
+
+1.1.6 新增 OCI 镜像仓库标准 `WWW-Authenticate: Bearer` 令牌交换与管理员显式声明的受控重定向（`authHosts`、`redirectHosts`、`useSystemRoots`，内置 SSRF 出站 IP 校验与跳转认证头剥离），新增转正后闲置槽位延迟缩容（`spec.idleSlot`）及 `warm`/`cold` 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。
+
+在 OrbStack（Linux ARM64，Go 1.27.5）中完成了格式检查、模块校验、`go vet ./...`、`go vet -tags=integration ./...`、全部 17 个 Go 包的 `go test -count=1 ./...` 与 `-race` 竞态检测，以及 `make site-check` 和 `make package-all`（校验 15 个默认工具、42 个全量工具、41 个 HTTP 操作及 Linux AMD64/ARM64 发行包 SHA-256 摘要）。专项单元与安全测试覆盖 Bearer 挑战解析、令牌缓存/并发去重/提前失效刷新、越权 `scope` 与 HTTPS 降级拦截、重定向认证头剥离与清单 SHA-256 校验、SSRF/混合 DNS 拦截、闲置槽 `ScalingDown` 意图持久化崩溃恢复、`appDigest` 不变性、冷回退前置 `scaleStable`/`readyStable` 顺序以及扩容前镜像/模板漂移阻断。
+
 ## 1.1.5 经审核的 exec 启动探针
 
 针对 [Issue #7](https://github.com/SamuelSupe/AgentCD/issues/7)，在临时 Kind 集群中验证 [exec 启动探针](onboarding.md#审核-exec-启动探针)。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。

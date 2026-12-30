@@ -19,7 +19,7 @@ const (
 
 var (
 	Actions        = map[string]ActionFields{"deploy": {"name image replicas track", "port ports container configMap secret"}, "scale": {"name replicas", ""}, "image": {"name image", "container"}, "restart": {"name", ""}, "configure": {"name", "container configMap secret"}, "config": {"name data", ""}, "service": {"name track", "port targetPort ports minReady drainSeconds localTrafficMode"}, "ingress": {"name host service port path", "class"}, "observe": {"name", ""}, "ready": {"name", ""}, "endpoints": {"name", "minReady ports localTrafficMode"}, "traffic": {"name host path port traffic", "minReady drainSeconds"}, "routeReady": {"name", ""}, "drain": {"seconds track", ""}, "wait": {"seconds", ""}, "decision": {"", ""}, "job": {"template", ""}, "rollback": {"", "sourceRunId"}}
-	EventTypes     = strings.Fields("artifact.registered release.started release.traffic_changed release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.rollback_started release.completed release.hook_completed recovery.failed application.repaired application.capacity_warning application.rollback_changed run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
+	EventTypes     = strings.Fields("artifact.registered release.started release.traffic_changed release.waiting_decision operation.waiting_decision application.drift application.health_changed release.circuit_opened release.rollback_started release.completed release.hook_completed recovery.failed application.repaired application.capacity_warning application.rollback_changed application.idle_slot_scaled run.assignment_changed approval.requested approval.reviewed run.reviewed operation.resolution_required operation.completed run.intervention_required run.lease_expired release.recovery_required")
 	actionResource = map[string]string{"deploy": "Deployment", "image": "Deployment", "scale": "Deployment", "restart": "Deployment", "configure": "Deployment", "observe": "Deployment", "ready": "Deployment", "config": "ConfigMap", "service": "Service", "endpoints": "Service", "ingress": "Ingress", "traffic": "HTTPRoute", "routeReady": "HTTPRoute"}
 )
 
@@ -275,6 +275,7 @@ type Application struct {
 	ArtifactPolicy         ArtifactPolicy    `json:"artifactPolicy,omitzero"`
 	Retention              Retention         `json:"retention,omitzero"`
 	Patrol                 PatrolPolicy      `json:"patrol,omitzero"`
+	IdleSlot               *IdleSlotPolicy   `json:"idleSlot,omitempty"`
 	Hooks                  *ReleaseHooks     `json:"hooks,omitempty"`
 	ServicePort            int               `json:"servicePort,omitempty"`
 	Target                 Target            `json:"target"`
@@ -541,6 +542,9 @@ type Readiness struct {
 	Checks         []ArtifactCheck `json:"checks"`
 	Ready          bool            `json:"ready"`
 	RollbackReady  bool            `json:"rollbackReady"`
+	RollbackMode   string          `json:"rollbackMode,omitempty"`
+	WarmUntil      *time.Time      `json:"warmUntil,omitempty"`
+	IdleSlot       *IdleSlotState  `json:"idleSlot,omitempty"`
 	RollbackReason string          `json:"rollbackReason,omitempty"`
 }
 type ArtifactProof struct {
@@ -746,6 +750,7 @@ type TargetState struct {
 	RollbackLimits  []RollbackLimit        `json:"rollbackLimits,omitempty"`
 	Approval        *Approval              `json:"approval,omitempty"`
 	Readiness       *Readiness             `json:"readiness,omitempty"`
+	IdleSlot        *IdleSlotState         `json:"idleSlot,omitempty"`
 	FailedRepair    string                 `json:"failedRepair,omitempty"`
 	PinHistory      PinHistory             `json:"pinHistory,omitzero"`
 	Feed            EventLog               `json:"feed,omitzero"`
@@ -826,15 +831,16 @@ type Redrive struct {
 	Done      bool   `json:"done"`
 }
 type WebhookState struct {
-	Delivery   EventDelivery  `json:"delivery,omitzero"`
-	Pending    int64          `json:"pending,omitempty"`
-	Oldest     time.Time      `json:"oldest,omitzero"`
-	DeadCount  int64          `json:"deadCount,omitempty"`
-	Pages      []DeadPage     `json:"pages,omitempty"`
-	Tail       []DeadLetter   `json:"tail,omitempty"`
-	Transfer   *RouteTransfer `json:"transfer,omitempty"`
-	Replay     *Redrive       `json:"replay,omitempty"`
-	PreferLive bool           `json:"preferLive,omitempty"`
+	Delivery          EventDelivery  `json:"delivery,omitzero"`
+	Pending           int64          `json:"pending,omitempty"`
+	Oldest            time.Time      `json:"oldest,omitzero"`
+	DeadCount         int64          `json:"deadCount,omitempty"`
+	Pages             []DeadPage     `json:"pages,omitempty"`
+	Tail              []DeadLetter   `json:"tail,omitempty"`
+	Transfer          *RouteTransfer `json:"transfer,omitempty"`
+	Replay            *Redrive       `json:"replay,omitempty"`
+	PreferLive        bool           `json:"preferLive,omitempty"`
+	LastIsolatedRunID string         `json:"lastIsolatedRunId,omitempty"`
 }
 type Retention struct {
 	KeepVersions int  `json:"keepVersions,omitempty"`
@@ -850,6 +856,31 @@ type PatrolPolicy struct {
 	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
 	GraceSeconds    int    `json:"graceSeconds,omitempty"`
 }
+type IdleSlotPolicy struct {
+	ScaleDownDelaySeconds int  `json:"scaleDownDelaySeconds"`
+	Replicas              *int `json:"replicas,omitempty"`
+}
+type IdleSlotState struct {
+	Slot             Slot       `json:"slot"`
+	Version          string     `json:"version,omitempty"`
+	Generation       int64      `json:"generation"`
+	SourceRunID      string     `json:"sourceRunId"`
+	PreviousReplicas int        `json:"previousReplicas"`
+	TargetReplicas   int        `json:"targetReplicas"`
+	Status           string     `json:"status"`
+	WarmUntil        time.Time  `json:"warmUntil"`
+	ScaledAt         *time.Time `json:"scaledAt,omitempty"`
+	LastAttemptAt    *time.Time `json:"lastAttemptAt,omitempty"`
+	Error            string     `json:"error,omitempty"`
+}
+
+func (p *IdleSlotPolicy) TargetReplicas() int {
+	if p == nil || p.Replicas == nil {
+		return 0
+	}
+	return *p.Replicas
+}
+
 type PinHistory struct {
 	Head  string         `json:"head,omitempty"`
 	Count int            `json:"count,omitempty"`

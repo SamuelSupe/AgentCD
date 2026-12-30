@@ -469,3 +469,46 @@ func TestProperty_Proved_ApprovalWindowHalfOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestActionIngressAndTrafficPathHardening(t *testing.T) {
+	badPaths := []string{
+		"",
+		"relative",
+		"/api?debug=1",
+		"/api#frag",
+		"/api path",
+		"/api\r\nX-Injected: 1",
+		"/api\tfoo",
+		"/api\x00null",
+		"/api\x7fdel",
+		"/api\\win",
+		"/api//double",
+	}
+	pct := 25
+	for _, p := range badPaths {
+		ing := v.Action{Type: "ingress", Name: "ing", Service: "svc", Host: "orders.test", Port: 8080, Path: p}
+		if err := Action(ing); err == nil {
+			t.Errorf("ingress Action accepted unsafe path %q", p)
+		}
+		tr := v.Action{
+			Type: "traffic", Name: "rt", Host: "orders.test", Path: p, Port: 8080,
+			Traffic: &v.Traffic{Gateway: "gw", StableService: "s", CandidateService: "c", Percent: &pct},
+		}
+		if err := Action(tr); err == nil {
+			t.Errorf("traffic Action accepted unsafe path %q", p)
+		}
+	}
+	if err := Action(v.Action{Type: "ingress", Name: "ing", Service: "svc", Host: "orders.test", Port: 8080, Path: "/api/v1/orders"}); err != nil {
+		t.Fatalf("valid ingress path rejected: %v", err)
+	}
+
+	// Verify Finish handles non-positive or large Attempt.Number without panic.
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, num := range []int{0, -1, 1, 100} {
+		att := v.Attempt{Operation: v.Operation{State: v.Failed, Retryable: true}, Number: num}
+		Finish(&att, v.Step{Retries: 200, Backoff: 2}, now)
+		if att.RetryAt == nil || !att.RetryAt.After(now) {
+			t.Fatalf("Finish(num=%d) produced invalid RetryAt=%v", num, att.RetryAt)
+		}
+	}
+}

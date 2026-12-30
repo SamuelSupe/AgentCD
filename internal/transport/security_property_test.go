@@ -2,9 +2,16 @@ package transport
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	cryptorand "crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -15,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	v "agentcd/api/v1alpha1"
 	"agentcd/internal/controller"
 )
 
@@ -299,5 +307,125 @@ func TestPropertySEC04StandbyPeerCacheInvalidationAndReadyzDrain(t *testing.T) {
 					trial, st, rec.Code, callsBeforeReadyz, term.calls.Load())
 			}
 		}
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+type timeoutNetErr struct{}
+
+func (timeoutNetErr) Error() string   { return "i/o timeout" }
+func (timeoutNetErr) Timeout() bool   { return true }
+func (timeoutNetErr) Temporary() bool { return true }
+
+func TestCommandBodyErrorClassificationStandbyCapAndEmptyPeerCert(t *testing.T) {
+	eng := &controller.Engine{}
+	eng.Ready.Store(true)
+	s := &Server{
+		Engine: eng,
+		Auth:   func(context.Context, string) (string, error) { return "agent", nil },
+	}
+	h := s.Handler()
+
+	// 1. Oversized body -> 413 COMMAND_TOO_LARGE
+	bigReq := httptest.NewRequest(http.MethodPost, "/v1/releases", strings.NewReader(strings.Repeat("a", v.MaxCommand+16)))
+	bigReq.Header.Set("Authorization", "Bearer tok")
+	bigRec := httptest.NewRecorder()
+	h.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(bigRec.Body.String(), "COMMAND_TOO_LARGE") {
+		t.Fatalf("oversized body: code=%d body=%s", bigRec.Code, bigRec.Body.String())
+	}
+
+	// 2. Truncated/broken client body -> 400 INVALID_REQUEST_BODY (not 413)
+	eofReq := httptest.NewRequest(http.MethodPost, "/v1/releases", errReader{io.ErrUnexpectedEOF})
+	eofReq.Header.Set("Authorization", "Bearer tok")
+	eofRec := httptest.NewRecorder()
+	h.ServeHTTP(eofRec, eofReq)
+	if eofRec.Code != http.StatusBadRequest || !strings.Contains(eofRec.Body.String(), "INVALID_REQUEST_BODY") {
+		t.Fatalf("truncated body: code=%d body=%s", eofRec.Code, eofRec.Body.String())
+	}
+
+	// 3. Timed-out body read -> 408 REQUEST_TIMEOUT (not 413)
+	toReq := httptest.NewRequest(http.MethodPost, "/v1/releases", errReader{timeoutNetErr{}})
+	toReq.Header.Set("Authorization", "Bearer tok")
+	toRec := httptest.NewRecorder()
+	h.ServeHTTP(toRec, toReq)
+	if toRec.Code != http.StatusRequestTimeout || !strings.Contains(toRec.Body.String(), "REQUEST_TIMEOUT") {
+		t.Fatalf("timeout body: code=%d body=%s", toRec.Code, toRec.Body.String())
+	}
+
+	// 4. Standby HA relay rejects oversized POST bodies with 413 without thrashing peer cache.
+	term := &secPropTerm{peer: "10.0.0.20"}
+	var upstreamHits atomic.Int32
+	peers := secPropRT(func(r *http.Request) (*http.Response, error) {
+		upstreamHits.Add(1)
+		if r.Body != nil {
+			if _, err := io.ReadAll(r.Body); err != nil {
+				return nil, err
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+	})
+	ha := s.HA(t.Context(), term, peers, "8443")
+
+	// Warm peer cache.
+	warm := httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)
+	warm.Header.Set("Authorization", "Bearer tok")
+	ha.ServeHTTP(httptest.NewRecorder(), warm)
+	callsAfterWarm := term.calls.Load()
+
+	// Oversized known Content-Length rejected before hitting upstream.
+	clReq := httptest.NewRequest(http.MethodPost, "/v1/releases", strings.NewReader(strings.Repeat("x", v.MaxCommand+32)))
+	clReq.Header.Set("Authorization", "Bearer tok")
+	clRec := httptest.NewRecorder()
+	ha.ServeHTTP(clRec, clReq)
+	if clRec.Code != http.StatusRequestEntityTooLarge || upstreamHits.Load() != 1 {
+		t.Fatalf("standby known-length oversized: code=%d hits=%d", clRec.Code, upstreamHits.Load())
+	}
+
+	// Oversized unknown Content-Length (chunked) capped by MaxBytesReader -> 413 without peer cache invalidation.
+	chunkReq := httptest.NewRequest(http.MethodPost, "/v1/releases", io.NopCloser(strings.NewReader(strings.Repeat("y", v.MaxCommand+32))))
+	chunkReq.ContentLength = -1
+	chunkReq.Header.Set("Authorization", "Bearer tok")
+	chunkRec := httptest.NewRecorder()
+	ha.ServeHTTP(chunkRec, chunkReq)
+	if chunkRec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(chunkRec.Body.String(), "COMMAND_TOO_LARGE") {
+		t.Fatalf("standby chunked oversized: code=%d body=%s", chunkRec.Code, chunkRec.Body.String())
+	}
+	checkReq := httptest.NewRequest(http.MethodGet, "/v1/whoami", nil)
+	checkReq.Header.Set("Authorization", "Bearer tok")
+	ha.ServeHTTP(httptest.NewRecorder(), checkReq)
+	if term.calls.Load() != callsAfterWarm {
+		t.Fatalf("oversized standby POST invalidated peer cache: calls %d -> %d", callsAfterWarm, term.calls.Load())
+	}
+
+	// 5. PeerTransport VerifyConnection handles empty PeerCertificates without panic.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "agentcd.agentcd.svc"},
+		DNSNames:     []string{"agentcd.agentcd.svc"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(cryptorand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt, err := PeerTransport(leaf, "agentcd.agentcd.svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pt.TLSClientConfig.VerifyConnection(tls.ConnectionState{}); err == nil {
+		t.Fatal("VerifyConnection accepted empty PeerCertificates")
 	}
 }

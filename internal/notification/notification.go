@@ -51,17 +51,36 @@ const (
 	MaxDestinationsPerTarget = 8
 	MaxResponseBody          = 8192
 	secretCacheTTL           = 30 * time.Second
+	maxSecretCacheEntries    = 256
 )
 
 var (
 	ErrSecretUnavailable = errors.New("secret_unavailable")
 	DefaultFeishuHosts   = []string{"open.feishu.cn", "open.larksuite.com"}
 	awsIPv6IMDS          = netip.MustParseAddr("fd00:ec2::254")
+	alibabaIPv4IMDS      = netip.MustParseAddr("100.100.100.200")
+	ipv4Broadcast        = netip.MustParseAddr("255.255.255.255")
 	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
-	policyDocCache       sync.Map
-	policyDocLast        atomic.Pointer[compiledPolicyDoc]
-	policyDocCount       atomic.Int32
-	larkMDEscaper        = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, `~`, `\~`, "`", "\\`", `[`, `\[`, `]`, `\]`, `<`, `\<`, `>`, `\>`)
+	alwaysBlockedIPs     = []netip.Prefix{
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/32"),
+		netip.MustParsePrefix("2002::/16"),
+	}
+	privateSpecialIPs = []netip.Prefix{
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
+	policyDocCache sync.Map
+	policyDocLast  atomic.Pointer[compiledPolicyDoc]
+	policyDocCount atomic.Int32
+	larkMDEscaper  = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, `~`, `\~`, "`", "\\`", `[`, `\[`, `]`, `\]`, `<`, `\<`, `>`, `\>`)
 )
 
 type (
@@ -679,6 +698,19 @@ func parseCredFields(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsi
 		SecretVersion:  ver,
 	}, nil
 }
+func cacheStoreCreds(cache map[string]cachedCreds, key string, creds ResolvedCreds, now time.Time) {
+	if len(cache) >= maxSecretCacheEntries {
+		for k, ent := range cache {
+			if !now.Before(ent.expiresAt) {
+				delete(cache, k)
+			}
+		}
+		if len(cache) >= maxSecretCacheEntries {
+			clear(cache)
+		}
+	}
+	cache[key] = cachedCreds{creds: creds, expiresAt: now.Add(secretCacheTTL)}
+}
 func NewKubeSecretResolver(secrets coretyped.SecretInterface) SecretResolver {
 	return &kubeSecretResolver{secrets: secrets, now: time.Now, cache: map[string]cachedCreds{}}
 }
@@ -714,7 +746,7 @@ func (r *kubeSecretResolver) Resolve(ctx context.Context, secretRef string, forc
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
 	r.mu.Lock()
-	r.cache[secretRef] = cachedCreds{creds: creds, expiresAt: now.Add(secretCacheTTL)}
+	cacheStoreCreds(r.cache, secretRef, creds, now)
 	r.mu.Unlock()
 	return creds, nil
 }
@@ -741,7 +773,11 @@ func readRootFile(root *os.Root, name string, maxBytes int64) ([]byte, error) {
 	if err != nil || !st.Mode().IsRegular() || st.Size() > maxBytes {
 		return nil, ErrSecretUnavailable
 	}
-	return io.ReadAll(io.LimitReader(f, maxBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return nil, ErrSecretUnavailable
+	}
+	return b, nil
 }
 func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRefresh bool) (ResolvedCreds, error) {
 	if r == nil || r.root == nil || !workflow.Subdomain(secretRef) || strings.ContainsAny(secretRef, `/\`) || secretRef == "." || secretRef == ".." {
@@ -787,7 +823,7 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 		ca := readOpt("caPEM")
 		sys := readOpt("useSystemRoots")
 		uns := readOpt("allowUnsigned")
-		creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca)[:16])
+		creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca + "\x00" + sys + "\x00" + uns)[:16])
 	} else {
 		perr = ErrSecretUnavailable
 	}
@@ -798,7 +834,7 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
 	r.mu.Lock()
-	r.cache[secretRef] = cachedCreds{creds: creds, expiresAt: now.Add(secretCacheTTL)}
+	cacheStoreCreds(r.cache, secretRef, creds, now)
 	r.mu.Unlock()
 	return creds, nil
 }
@@ -876,9 +912,15 @@ func hostMatchesList(host string, list []string) bool {
 	}
 	return false
 }
+func ipInPrefixes(ip netip.Addr, list []netip.Prefix) bool {
+	return slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
 func (p EgressPolicy) checkIP(ip netip.Addr, allowPrivate bool) error {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return errors.New("egress_blocked_ip")
+	}
 	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip == awsIPv6IMDS {
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip == awsIPv6IMDS || ip == alibabaIPv4IMDS || ip == ipv4Broadcast || ipInPrefixes(ip, alwaysBlockedIPs) {
 		return errors.New("egress_blocked_ip")
 	}
 	if ip.Is4() && ip.As4()[0] == 0 {
@@ -890,7 +932,7 @@ func (p EgressPolicy) checkIP(ip netip.Addr, allowPrivate bool) error {
 	if slices.Contains(p.BlockedIPs, ip) {
 		return errors.New("egress_blocked_control_plane")
 	}
-	if !allowPrivate && (ip.IsPrivate() || cgnatPrefix.Contains(ip) || (ip.IsLoopback() && !p.AllowLoopback)) {
+	if !allowPrivate && (ip.IsPrivate() || cgnatPrefix.Contains(ip) || ipInPrefixes(ip, privateSpecialIPs) || (ip.IsLoopback() && !p.AllowLoopback)) {
 		return errors.New("egress_blocked_private")
 	}
 	return nil
@@ -917,6 +959,9 @@ func (p EgressPolicy) dialContext(allowPrivate bool) func(ctx context.Context, n
 			ips = make([]netip.Addr, 0, len(resolved))
 			for _, r := range resolved {
 				if addrIP, ok := netip.AddrFromSlice(r.IP); ok {
+					if r.Zone != "" {
+						addrIP = addrIP.WithZone(r.Zone)
+					}
 					ips = append(ips, addrIP.Unmap())
 				}
 			}
@@ -944,7 +989,16 @@ func (p EgressPolicy) dialContext(allowPrivate bool) func(ctx context.Context, n
 func buildNotificationClient(egress EgressPolicy, creds ResolvedCreds, allowPrivate bool, serverName string, timeoutSec int) (*http.Client, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
 	if creds.CAPEM != "" {
-		roots := x509.NewCertPool()
+		var roots *x509.CertPool
+		if creds.UseSystemRoots {
+			sys, err := x509.SystemCertPool()
+			if err != nil || sys == nil {
+				return nil, ErrSecretUnavailable
+			}
+			roots = sys
+		} else {
+			roots = x509.NewCertPool()
+		}
 		if !roots.AppendCertsFromPEM([]byte(creds.CAPEM)) {
 			return nil, ErrSecretUnavailable
 		}
@@ -1048,6 +1102,10 @@ func eventVerificationBanner(ev v.DeliveryEvent) (badge, detail string) {
 		return "Rollback Started", "Managed Release Rollback Started"
 	case ev.Type == "release.hook_completed":
 		return "Release Hook Completed", fmt.Sprintf("Lifecycle Hook %s: %s", cmp.Or(cleanText(s.HookStage, 32), "hook"), cmp.Or(cleanText(s.HookOutcome, 32), ev.Status))
+	case ev.Type == "application.idle_slot_scaled" && ev.Status == "Blocked":
+		return "Idle Slot Scale-Down Blocked", fmt.Sprintf("Idle slot scale-down blocked (%s)", cmp.Or(cleanText(ev.Code, 48), "BLOCKED"))
+	case ev.Type == "application.idle_slot_scaled":
+		return "Idle Slot Scaled Down", fmt.Sprintf("Idle slot %s scaled down after warm window", cmp.Or(cleanText(s.Resource, 64), "Deployment"))
 	default:
 		return "Managed Release", fmt.Sprintf("Managed Release — %s", cmp.Or(cleanText(ev.Status, 48), ev.Type))
 	}
@@ -1060,6 +1118,11 @@ func cardHeaderColor(ev v.DeliveryEvent) string {
 		return "purple"
 	case "release.waiting_decision", "operation.waiting_decision", "approval.requested", "application.drift", "application.capacity_warning":
 		return "orange"
+	case "application.idle_slot_scaled":
+		if ev.Status == "Blocked" {
+			return "orange"
+		}
+		return "blue"
 	case "application.repaired":
 		return "green"
 	case "release.completed":
@@ -1188,11 +1251,18 @@ func renderFeishuPayload(rc RenderContext) map[string]any {
 
 func (s *FeishuSink) Type() string { return "feishu" }
 func (s *FeishuSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
-	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
 		return errors.New("invalid_url")
 	}
-	if !strings.HasPrefix(u.Path, FeishuPathPrefix) || len(u.Path) <= len(FeishuPathPrefix) {
+	if u.EscapedPath() != u.Path || !strings.HasPrefix(u.Path, FeishuPathPrefix) {
 		return errors.New("invalid_feishu_path")
+	}
+	tok := strings.TrimPrefix(u.Path, FeishuPathPrefix)
+	if tok == "" || tok == "." || tok == ".." || strings.ContainsAny(tok, `/\%`) {
+		return errors.New("invalid_feishu_path")
+	}
+	if creds.SigningSecret == "" && !creds.AllowUnsigned {
+		return errors.New("feishu_signing_required")
 	}
 	host := u.Hostname()
 	if hostMatchesList(host, DefaultFeishuHosts) {
@@ -1240,9 +1310,12 @@ func (s *FeishuSink) Deliver(ctx context.Context, creds ResolvedCreds, rc Render
 		return DeliveryResult{FailureCode: "TransportError", Retryable: true}
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBody))
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBody+1))
 	if resp.StatusCode/100 != 2 {
 		return DeliveryResult{FailureCode: fmt.Sprintf("HTTP_%d", resp.StatusCode), Retryable: true}
+	}
+	if rerr != nil || len(raw) > MaxResponseBody {
+		return DeliveryResult{FailureCode: "INVALID_BOT_RESPONSE", Retryable: true}
 	}
 	var body struct {
 		Code       *int `json:"code"`
@@ -1267,7 +1340,7 @@ func (s *WebhookSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
 	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return errors.New("invalid_url")
 	}
-	if len(s.Egress.AllowedHosts) > 0 && !hostMatchesList(u.Hostname(), s.Egress.AllowedHosts) && creds.CAPEM == "" {
+	if len(s.Egress.AllowedHosts) > 0 && !hostMatchesList(u.Hostname(), s.Egress.AllowedHosts) {
 		return errors.New("webhook_host_not_allowed")
 	}
 	return nil

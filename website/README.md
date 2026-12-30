@@ -20,6 +20,7 @@ After editing the site or guides, use `npm run check` from this directory. Run `
 
 - Edit [the English guides](../docs/index.md) and [the Chinese guides](../docs/zh/index.md) together. Their section order determines where the language switcher takes readers. The site reads those Markdown files directly. Register new guides in `src/docs.mjs`.
 - Update `src/home.mjs` for homepage copy. The bilingual simulation uses `src/demo.mjs` and the state transitions in `assets/release.js`, `assets/handoff.js` and `assets/drift.js`. Keep business observations with the external agent and resource verification with the controller.
+- The homepage film at `#film` uses the local `assets/film/agentcd-en` or `agentcd-zh` MP4 and WebP poster pair. Keep the video and poster in the same language. The player requests no video preload. Serve MP4 files with byte-range support so viewers can seek before the full download finishes.
 - The API tables are checked against `agentctl schema`, `agentctl schema --all` and `agentctl openapi`. These exports are also available in `dist/files/`, alongside linked skills and examples. Update the binary before rebuilding the site.
 - `scripts/check.py` checks local links, fragments, assets, language pairs and search destinations before publishing the output directory. Node tests cover the release scenarios and search behavior.
 

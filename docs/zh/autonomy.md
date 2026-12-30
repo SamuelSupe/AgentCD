@@ -123,7 +123,7 @@ agentctl release plan shop/shipping --release-version v3
 
 检查 `checks` 里的 `candidate`、`stable` 和 `rollback`。省略版本可单独核查线上状态。按摘要读取并校验清单与镜像索引中的镜像子清单，对配置和各层做 HEAD 可用性检查。最多处理一层索引、128 个描述符，每个镜像检查至多 1024 个不同的 blob。检查版本化 ConfigMap 的 UID、归属、不可变性与内容。候选配置显示 `CreateFromPlan` 表示可按计划创建。服务端提交检查有效期为 30 秒。现场核验和审批复核结束时仍需有效。收到 `ARTIFACT_CHECK_STALE` 时重新预览并核实可用性。应用或目录变化后也应重新预览。
 
-`ready` 汇总本次所需制品和快照。`rollbackReady` 单独回答当前稳定版有没有可执行的历史回退路径。首发或没有前序版本时，前者可以为真，后者为假。系统从实际转正任务追溯前序及其原始快照。发生回退后应重新查询，不能根据目录排序推断回退目标。`TARGET_BUSY` 或 `RECOVERY_REQUIRED` 时先核对运行中任务。仓库检查无法保证将来的网络、节点凭据、调度和拉取结果，需另做冷节点恢复演练。
+`ready` 汇总本次所需制品和快照。`rollbackReady` 单独回答当前稳定版有没有可执行的历史回退路径。配置了 [`spec.idleSlot`](maintenance.md#保留策略) 时，另查 `rollbackMode`（`warm` 表示旧槽全量热备、`cold` 表示旧槽已缩容，回退时需先扩容并等待就绪）、`warmUntil` 与 `idleSlot` 状态。首发或没有前序版本时，前者可以为真，后者为假。系统从实际转正任务追溯前序及其原始快照。发生回退后应重新查询，不能根据目录排序推断回退目标。`TARGET_BUSY` 或 `RECOVERY_REQUIRED` 时先核对运行中任务。仓库检查无法保证将来的网络、节点凭据、调度和拉取结果，需另做冷节点恢复演练。
 
 ## 变更审批与业务门禁
 
@@ -243,4 +243,4 @@ agentctl run coordinate "$run" -f assignment.json
 
 回退独立检查原有的 `rollback`、必要时的 `rollbackCreated`、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。
 
-完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py)和[验收记录](verification.md)。
+完整的隔离集群场景见[专项用例](https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py)和[验收记录](verification.md)。

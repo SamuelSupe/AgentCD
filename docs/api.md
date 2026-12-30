@@ -1,6 +1,6 @@
 # Agent API reference
 
-In AgentCD 1.1.5, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
+In AgentCD 1.1.6, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
 
 The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 added [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 

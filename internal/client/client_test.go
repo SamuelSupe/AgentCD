@@ -218,3 +218,36 @@ func TestJournalPagesIsolateDamageAndRotateOnlyOwnedEntries(t *testing.T) {
 		t.Fatalf("invalid rotation %+v skipped %d", seen, skipped)
 	}
 }
+
+func TestClientRejectsNegativeTimeoutAndPreservesServerRequestID(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("tok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Server: "http://127.0.0.1:8443", TokenFile: token, StateDir: dir, Timeout: -time.Second}); err == nil {
+		t.Fatal("New accepted negative Timeout")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": v.Error{Status: 404, Code: "NOT_FOUND", Message: "missing", RequestID: "srv-req-123"},
+		})
+	}))
+	defer srv.Close()
+	c, err := New(Config{Server: srv.URL, TokenFile: token, StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, ok := contract.Lookup("app_list")
+	if !ok {
+		t.Fatal("app_list lookup failed")
+	}
+	_, err = c.Call(t.Context(), op, contract.Args{})
+	fault, ok := errors.AsType[*v.Error](err)
+	if !ok || fault.RequestID != "srv-req-123" {
+		t.Fatalf("expected server RequestID srv-req-123 to be preserved, got %#v", err)
+	}
+}

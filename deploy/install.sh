@@ -6,9 +6,17 @@ cd "$(dirname "$0")"
 retention=${AGENTCD_RETENTION:-720h}
 ttl=${AGENTCD_JOB_TTL:-86400}
 maintenance=${AGENTCD_MAINTENANCE_INTERVAL:-1h}
+notification_secrets_dir=${AGENTCD_NOTIFICATION_SECRETS_DIR:-}
+notification_allowed_hosts=${AGENTCD_NOTIFICATION_ALLOWED_HOSTS:-}
 [[ $maintenance =~ ^([5-9]|[1-9][0-9]+)s$ || $maintenance =~ ^[1-9][0-9]*[mh]$ ]] || { echo "Use a maintenance interval of at least 5s" >&2; exit 1; }
 [[ $AGENTCD_IMAGE =~ ^[a-zA-Z0-9._:/@-]+$ && $AGENTCD_CLUSTER_ID =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "Invalid image or cluster ID" >&2; exit 1; }
-[[ $retention =~ ^[0-9]+[hms]$ && $ttl =~ ^[0-9]+$ ]] || { echo "Use a duration such as 720h and an integer Job TTL in seconds" >&2; exit 1; }
+[[ $retention =~ ^[1-9][0-9]*[hms]$ && $ttl =~ ^[0-9]+$ ]] || { echo "Use a positive duration such as 720h and an integer Job TTL in seconds" >&2; exit 1; }
+if [[ -n $notification_secrets_dir ]]; then
+  [[ $notification_secrets_dir =~ ^/[a-zA-Z0-9._/-]+$ && $notification_secrets_dir != *..* ]] || { echo "Invalid AGENTCD_NOTIFICATION_SECRETS_DIR" >&2; exit 1; }
+fi
+if [[ -n $notification_allowed_hosts ]]; then
+  [[ $notification_allowed_hosts =~ ^[a-zA-Z0-9.,:_-]+$ ]] || { echo "Invalid AGENTCD_NOTIFICATION_ALLOWED_HOSTS" >&2; exit 1; }
+fi
 if [[ -n ${AGENTCD_TLS_CERT:-} || -n ${AGENTCD_TLS_KEY:-} ]]; then
   [[ -s ${AGENTCD_TLS_CERT:-} && -s ${AGENTCD_TLS_KEY:-} ]] || { echo "Provide both TLS files" >&2; exit 1; }
 fi
@@ -37,8 +45,6 @@ if [[ ${AGENTCD_NOTIFICATION_SECRETS:-0} == 1 ]]; then
     --role=agentcd-notification-secrets --serviceaccount=agentcd:agentcd \
     --dry-run=client -o yaml | kubectl apply -f -
 fi
-notification_secrets_dir=${AGENTCD_NOTIFICATION_SECRETS_DIR:-}
-notification_allowed_hosts=${AGENTCD_NOTIFICATION_ALLOWED_HOSTS:-}
 sed -e "s|-registry-config=\$|-registry-config=$registry_config|" \
     -e "s| -event-webhook-config=\$| -event-webhook-config=$event_config|" \
     -e "s| -notification-secrets-dir=\$| -notification-secrets-dir=$notification_secrets_dir|" \

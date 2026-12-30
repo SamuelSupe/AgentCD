@@ -236,12 +236,16 @@ setupScenario()
 render()
 
 const home = document.querySelector('#nav a[data-page="home"]')
+const film = byId('film')
 function followDemo() {
   const bounds = demo.getBoundingClientRect()
+  const filmBounds = film.getBoundingClientRect()
+  const atFilm = scrollY > 0 && filmBounds.top <= innerHeight / 2 && filmBounds.bottom > innerHeight / 2
   const threshold = location.hash === '#demo' ? innerHeight - 85 : innerHeight * 0.65
-  const visible = scrollY > 0 && bounds.top < threshold && bounds.bottom > 80
-  if (visible === (language.hash === '#demo')) return
-  language.hash = visible ? 'demo' : ''
+  const visible = !atFilm && scrollY > 0 && bounds.top < threshold && bounds.bottom > 80
+  const hash = atFilm ? '#film' : visible ? '#demo' : ''
+  if (language.hash === hash) return
+  language.hash = hash
   const active = visible ? demoLink : home
   const previous = visible ? home : demoLink
   previous.removeAttribute('aria-current')
