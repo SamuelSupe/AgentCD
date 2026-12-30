@@ -24,6 +24,7 @@ import (
 	"agentcd/internal/store"
 	"agentcd/internal/workflow"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -82,23 +83,28 @@ type (
 		ApplicationContainer string
 		legacyTargetName     string
 
-		Release     *v.ReleaseRecord
-		Baselines   []v.Baseline
-		Target      v.Target
-		Actor       string
-		Action      v.Action
-		Undo        *v.Change
-		InRestore   bool
-		Hook        *HookTaskContext
-		DrainRoutes []*v.Change
-		DrainPorts  map[string][]v.PortSpec
-		Expected    *v.Run
-		Protect     *v.Availability
-		Grant       policy.Grant
-		Op          v.Operation
-		ProbeOnly   bool
-		Checkpoint  func(v.Operation) (bool, error)
-		discard     func(context.Context) error
+		Release              *v.ReleaseRecord
+		Baselines            []v.Baseline
+		Target               v.Target
+		Actor                string
+		Action               v.Action
+		Undo                 *v.Change
+		InRestore            bool
+		Hook                 *HookTaskContext
+		DrainRoutes          []*v.Change
+		DrainPorts           map[string][]v.PortSpec
+		Expected             *v.Run
+		Protect              *v.Availability
+		Grant                policy.Grant
+		Op                   v.Operation
+		ProbeOnly            bool
+		Bundle               *v.ManifestBundle
+		BundleObjects        []*unstructured.Unstructured
+		BundlePruneList      []v.BundleResourceDiff
+		BundlePrevious       []v.BundleManifestDigest
+		BundlePreviousDigest string
+		Checkpoint           func(v.Operation) (bool, error)
+		discard              func(context.Context) error
 	}
 	localExpectation struct {
 		mode          string
@@ -122,10 +128,12 @@ type (
 		Verify(context.Context, *v.Run) error
 	}
 	Kubernetes struct {
-		Client dynamic.Interface
-		DB     store.Store
-		JobTTL int
-		Clock  func() time.Time
+		Client       dynamic.Interface
+		DB           store.Store
+		JobTTL       int
+		Clock        func() time.Time
+		Mapper       meta.RESTMapper
+		PollInterval time.Duration
 	}
 	unknownErr string
 	snapshot   struct {
@@ -173,7 +181,7 @@ type (
 )
 
 var (
-	resources    = map[string]schema.GroupVersionResource{"Deployment": {Group: "apps", Version: "v1", Resource: "deployments"}, "ConfigMap": {Version: "v1", Resource: "configmaps"}, "Service": {Version: "v1", Resource: "services"}, "HTTPRoute": {Group: gatewayGroup, Version: "v1", Resource: "httproutes"}, "Gateway": {Group: gatewayGroup, Version: "v1", Resource: "gateways"}, "Ingress": {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, "Job": {Group: "batch", Version: "v1", Resource: "jobs"}, "Pod": {Version: "v1", Resource: "pods"}, "ReplicaSet": {Group: "apps", Version: "v1", Resource: "replicasets"}, "EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}}
+	resources    = map[string]schema.GroupVersionResource{"Deployment": {Group: "apps", Version: "v1", Resource: "deployments"}, "StatefulSet": {Group: "apps", Version: "v1", Resource: "statefulsets"}, "DaemonSet": {Group: "apps", Version: "v1", Resource: "daemonsets"}, "PersistentVolumeClaim": {Version: "v1", Resource: "persistentvolumeclaims"}, "ConfigMap": {Version: "v1", Resource: "configmaps"}, "Service": {Version: "v1", Resource: "services"}, "HTTPRoute": {Group: gatewayGroup, Version: "v1", Resource: "httproutes"}, "Gateway": {Group: gatewayGroup, Version: "v1", Resource: "gateways"}, "Ingress": {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}, "Job": {Group: "batch", Version: "v1", Resource: "jobs"}, "Pod": {Version: "v1", Resource: "pods"}, "ReplicaSet": {Group: "apps", Version: "v1", Resource: "replicasets"}, "EndpointSlice": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}}
 	hookCodeRe   = regexp.MustCompile(`^[A-Z0-9_]{1,64}$`)
 	hookMetricRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
 	hookSecretRe = regexp.MustCompile(`(?i)(?:(?:^|[^a-z0-9])(?:bearer|basic)(?:\s|%20|\+)+\S|-----begin\s|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}|(?:token|secret|password|passwd|apikey|api_key|api-key|authorization|access_key|private_key)\s*[=:]\s*\S|gh[pousr]_[A-Za-z0-9]{10,}|sk-[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})`)
@@ -358,8 +366,17 @@ func binding(ctx context.Context, db store.Store, t v.Target, ch *v.Change, conf
 }
 func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 	defer c.Catch(&err)
-	if a := t.Action; c.OneOf(a.Type, "ready", "routeReady") {
+	if a := t.Action; c.OneOf(a.Type, "ready", "routeReady", "statefulReady") {
 		t.Op.ObservedUID = uid(k.mustGet(ctx, t.Target, a.Resource()))
+	} else if a.Type == "crReady" {
+		gvk := c.Must(parseCRGVK(a.APIVersion, a.ResourceKind))
+		t.Op.ObservedUID = uid(c.Must(k.getGVK(ctx, gvk, t.Target.Namespace, a.Name)))
+	} else if a.Type == "crPatch" {
+		k.prepareCRPatch(ctx, t)
+	} else if a.Type == "daemonWave" {
+		k.prepareDaemonWave(ctx, t)
+	} else if a.Type == "bundleApply" {
+		k.prepareBundleApply(ctx, t)
 	} else if a.Type == "job" {
 		j := t.Grant.Job
 		c.Ensure(j != nil && j.Name == a.Template, v.Err(403, "FORBIDDEN", "missing Job template grant"))
@@ -373,6 +390,13 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 	} else if !a.ReadOnly() {
 		r := c.Pick(t.Undo != nil, c.Deref(t.Undo).Resource, a.Resource())
 		c.Ensure(r.Kind != "", v.Err(422, "INVALID_ACTION", "unknown resource"))
+		c.Ensure(!isProtectedKindOrResource(r.Kind, ""), v.Err(403, v.CodeProtectedResource, "%s is protected/read-only and cannot be mutated", r.Kind))
+		if t.Undo != nil {
+			c.Ensure(!(r.Kind == "DaemonSet" && t.Undo.After["wave"] != nil), v.Err(422, "INVALID_ACTION", "daemonWave undo requires original daemonWave action"))
+			c.Ensure(r.Kind != "ManifestBundle", v.Err(422, "INVALID_ACTION", "bundleApply undo requires original bundleApply action and bundle objects"))
+			_, known := resources[r.Kind]
+			c.Ensure(known && !isCRPatch(t.Undo.After), v.Err(422, "INVALID_ACTION", "CustomResource undo requires original crPatch action with apiVersion and managedFields"))
+		}
 		o := k.getOpt(ctx, t.Target, r)
 		missing := o == nil
 		c.DoIf(missing, func() { o = k.newObject(ctx, t) })
@@ -405,6 +429,7 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 }
 func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 	a := t.Action
+	c.Ensure(!isProtectedKindOrResource(r.Kind, ""), v.Err(403, v.CodeProtectedResource, "%s is protected and cannot be mutated or removed", r.Kind))
 	ch := &v.Change{Resource: r, Marker: t.Op.ID, Container: a.Container, Created: missing, Drain: c.Pick(a.DrainSeconds > 0, &v.Drain{Seconds: a.DrainSeconds}, nil)}
 	if missing {
 		c.Ensure(t.Undo == nil, drift(r, "object no longer exists"))
@@ -420,11 +445,12 @@ func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 		compare(o, old.Container, old.After)
 		c.DoIf(old.Created, func() {
 			ch.After = nil
+			c.Ensure(r.Kind != "StatefulSet" && r.Kind != "DaemonSet" && !isProtectedKindOrResource(r.Kind, ""), v.Err(403, v.CodeProtectedResource, "removal of %s is prohibited", r.Kind))
 			c.Ensure(r.Kind == "ConfigMap" || old.CreatedDigest != "" && objectDigest(o) == old.CreatedDigest, drift(r, "created object changed, refusing removal"))
 			c.DoIf(r.Kind != "ConfigMap", func() { ch.CreatedDigest, ch.Remove = old.CreatedDigest, true })
 		})
 	} else {
-		c.DoIf(c.OneOf(a.Type, "image", "deploy", "configure"), func() { ch.Container = at[string](container(o, a.Container, true), "name") })
+		c.DoIf(c.OneOf(a.Type, "image", "deploy", "configure", "statefulPatch", "daemonPatch"), func() { ch.Container = at[string](container(o, a.Container, true), "name") })
 		ch.After = desired(o, t.Target, a, t.Op.ID, missing, t.legacyTargetName)
 		c.DoIf(!missing, func() { ch.Before = values(o, a.Container, ch.After) })
 	}
@@ -473,6 +499,16 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 					})
 				})
 				Succeed(&t.Op, facts)
+			case "statefulReady":
+				k.execStatefulReady(ctx, t)
+			case "crPatch":
+				Succeed(&t.Op, k.execCRPatch(ctx, t, recovering))
+			case "crReady":
+				k.execCRReady(ctx, t)
+			case "daemonWave":
+				k.execDaemonWave(ctx, t)
+			case "bundleApply":
+				k.execBundleApply(ctx, t)
 			default:
 				Succeed(&t.Op, k.execWrite(ctx, t, recovering))
 			}
@@ -482,7 +518,13 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M {
 	ch := t.Op.Change
 	ensureUnk(ch != nil, "missing durable change record")
+	c.Ensure(!isProtectedKindOrResource(ch.Resource.Kind, ""), v.Err(403, v.CodeProtectedResource, "%s is protected and cannot be mutated or deleted", ch.Resource))
+	c.Ensure(!(ch.Resource.Kind == "DaemonSet" && ch.After["wave"] != nil), v.Err(422, "INVALID_ACTION", "daemonWave must execute via action type daemonWave"))
+	c.Ensure(ch.Resource.Kind != "ManifestBundle", v.Err(422, "INVALID_ACTION", "bundleApply must execute via action type bundleApply"))
+	_, knownKind := resources[ch.Resource.Kind]
+	c.Ensure(knownKind && !isCRPatch(ch.After), v.Err(422, "INVALID_ACTION", "unsupported resource kind %q for generic write (use crPatch)", ch.Resource.Kind))
 	if ch.Remove {
+		c.Ensure(ch.Resource.Kind != "StatefulSet" && ch.Resource.Kind != "DaemonSet", v.Err(403, v.CodeProtectedResource, "removal of %s is prohibited", ch.Resource))
 		c.Ensure(t.Undo != nil && t.Undo.Created && t.Undo.UID != "" && ch.CreatedDigest != "" && t.Undo.UID == ch.UID, drift(ch.Resource, "no complete creation proof"))
 		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
@@ -520,11 +562,18 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "UID changed or deletion in progress"))
 			compare(o, ch.Container, ch.Before)
 		}
-		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && (ch.Resource.Kind == "Deployment" || ch.Resource.Kind == "Service")
+		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && c.OneOf(ch.Resource.Kind, "Deployment", "Service", "StatefulSet", "DaemonSet")
 		for tries := 1; ; tries++ {
 			before := o
 			c.DoIf(retryStatusOnly, func() { o = before.DeepCopy() })
+			var vctBefore string
+			if ch.Resource.Kind == "StatefulSet" {
+				vctBefore = v.Digest(field(o, "spec", "volumeClaimTemplates"))
+			}
 			apply(o, ch.Container, ch.After)
+			if ch.Resource.Kind == "StatefulSet" {
+				verifyStatefulImmutableClaims(vctBefore, o)
+			}
 			k.verifyDeploymentTemplate(ctx, t, o)
 			k.checkRouting(ctx, t, ch)
 			c.DoIf(t.Expected != nil && c.OneOf(ch.Resource.Kind, "Ingress", "Service", "HTTPRoute"), func() {
@@ -564,6 +613,12 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 	c.DoIf(ch.Resource.Kind == "Deployment", func() {
 		out["replicas"], out["available"] = integer(o, "spec", "replicas"), integer(o, "status", "availableReplicas")
 	})
+	c.DoIf(ch.Resource.Kind == "StatefulSet", func() {
+		out["replicas"], out["readyReplicas"], out["updatedReplicas"], out["partition"], out["currentRevision"], out["updateRevision"] = stsReplicas(o), integer(o, "status", "readyReplicas"), integer(o, "status", "updatedReplicas"), effectivePartition(o), textAt(o, "status", "currentRevision"), textAt(o, "status", "updateRevision")
+	})
+	c.DoIf(ch.Resource.Kind == "DaemonSet", func() {
+		out["desiredNumberScheduled"], out["currentNumberScheduled"], out["numberReady"], out["updatedNumberScheduled"], out["updateStrategy"] = integer(o, "status", "desiredNumberScheduled"), integer(o, "status", "currentNumberScheduled"), integer(o, "status", "numberReady"), integer(o, "status", "updatedNumberScheduled"), daemonStrategyType(o)
+	})
 	return out
 }
 func objectDigest(o *obj) string {
@@ -572,12 +627,24 @@ func objectDigest(o *obj) string {
 	delete(a, c.Pick(o.GetKind() == "Deployment", "deployment.kubernetes.io/revision", opAnnotation))
 	return v.Digest(M{"spec": o.Object["spec"], "labels": o.GetLabels(), "annotations": a, "ownerReferences": o.GetOwnerReferences(), "finalizers": o.GetFinalizers()})
 }
+func isCRPatch(p v.Patch) bool {
+	for k := range p {
+		if strings.HasPrefix(k, ".") || strings.HasPrefix(k, "spec.") {
+			return true
+		}
+	}
+	return false
+}
 func verifyExpected(o *obj, r v.Resource, expected *v.Run) {
 	if expected != nil {
 		for idx, s := range managedFields(expected) {
 			if idx.resource == r {
 				c.Ensure(!s.removed && !del(o) && uid(o) == s.uid, drift(idx.resource, "object removed, deleting or UID changed"))
-				compare(o, idx.container, s.values)
+				if isCRPatch(s.values) {
+					compareCR(o, s.values)
+				} else {
+					compare(o, idx.container, s.values)
+				}
 			}
 		}
 	}
@@ -1150,6 +1217,9 @@ func (k *Kubernetes) ConfigUsers(ctx context.Context, t v.Target) (names map[str
 func (k *Kubernetes) RetireBinding(ctx context.Context, b v.Binding, state v.BindingState) (ok bool, err error) {
 	defer c.Catch(&err)
 	r := b.Resource
+	if isProtectedKindOrResource(r.Kind, "") {
+		return false, nil
+	}
 	if _, known := resources[r.Kind]; !known {
 		return false, nil
 	} else if o := k.getOpt(ctx, b.Target, r); o == nil {
@@ -1393,6 +1463,10 @@ func desired(o *obj, t v.Target, a v.Action, id string, creating bool, legacyTar
 	case "ingress":
 		p["host"], p["path"], p["service"], p["backendPort"] = a.Host, a.Path, a.Service, int64(a.Port)
 		c.PutIf(p, a.Class != "", "class", any(a.Class))
+	case "statefulPatch", "statefulPartition":
+		return desiredStateful(o, a)
+	case "daemonPatch":
+		return desiredDaemon(o, a)
 	default:
 		c.Ensure(false, v.Err(422, "INVALID_ACTION", "unsupported resource operation"))
 	}
@@ -1477,9 +1551,24 @@ func slot(o *obj, cont, key string, write bool) (M, string) {
 func values(o *obj, cont string, keys v.Patch) v.Patch {
 	out := v.Patch{}
 	for key := range keys {
-		if key == "configDigest" {
+		switch key {
+		case "configDigest":
 			out[key] = v.Digest(o.Object["data"])
-		} else {
+		case "updateStrategyType":
+			out[key] = effectiveUpdateStrategyType(o)
+		case "partition":
+			if effectiveUpdateStrategyType(o) == "OnDelete" {
+				out[key] = nil
+			} else {
+				out[key] = effectivePartition(o)
+			}
+		case "updateStrategy":
+			if us := mapAt(o, "spec", "updateStrategy"); us != nil {
+				out[key] = canonical(us)
+			} else {
+				out[key] = M{"type": "RollingUpdate"}
+			}
+		default:
 			m, name := slot(o, cont, key, false)
 			out[key] = m[name]
 		}
@@ -1487,8 +1576,43 @@ func values(o *obj, cont string, keys v.Patch) v.Patch {
 	return out
 }
 func apply(o *obj, cont string, patch v.Patch) {
+	if ust, has := patch["updateStrategyType"]; has {
+		spec := at[M](o.Object, "spec")
+		c.Ensure(spec != nil, v.Err(422, "UNSUPPORTED_RESOURCE", "missing spec"))
+		us := ensureMap(spec, "updateStrategy", true)
+		if ust == nil {
+			delete(us, "type")
+		} else {
+			us["type"] = canonical(ust)
+			if ust == "OnDelete" {
+				delete(us, "rollingUpdate")
+			}
+		}
+	}
 	for k, val := range patch {
-		if k != "configDigest" {
+		switch k {
+		case "configDigest", "updateStrategyType":
+		case "partition":
+			spec := at[M](o.Object, "spec")
+			c.Ensure(spec != nil, v.Err(422, "UNSUPPORTED_RESOURCE", "missing spec"))
+			if val == nil {
+				if us := at[M](spec, "updateStrategy"); us != nil {
+					delete(us, "rollingUpdate")
+				}
+			} else {
+				us := ensureMap(spec, "updateStrategy", true)
+				ru := ensureMap(us, "rollingUpdate", true)
+				ru["partition"] = canonical(val)
+			}
+		case "updateStrategy":
+			spec := at[M](o.Object, "spec")
+			c.Ensure(spec != nil, v.Err(422, "UNSUPPORTED_RESOURCE", "missing spec"))
+			if val == nil {
+				delete(spec, "updateStrategy")
+			} else {
+				spec["updateStrategy"] = canonical(val)
+			}
+		default:
 			if m, name := slot(o, cont, k, true); val == nil {
 				delete(m, name)
 			} else {
@@ -1714,6 +1838,9 @@ func managedFields(r *v.Run) map[managedKey]snapshot {
 			} else {
 				c.DoIf(ch.Created, func() { delete(last, managedKey{resource: ch.Resource}) })
 				for name, value := range ch.After {
+					if ch.Resource.Kind == "DaemonSet" && name == "wave" {
+						continue
+					}
 					idx := fieldKey(ch, name)
 					item := last[idx]
 					item.uid, item.values = ch.UID, c.Pick(item.values != nil, item.values, v.Patch{})
@@ -1725,10 +1852,13 @@ func managedFields(r *v.Run) map[managedKey]snapshot {
 	return last
 }
 func CheckPreimage(r *v.Run, ch *v.Change) error {
-	if ch == nil || ch.Created || len(ch.Before) == 0 {
+	if ch == nil || ch.Created || len(ch.Before) == 0 || ch.Resource.Kind == "ManifestBundle" {
 		return nil
 	}
 	for name, current := range ch.Before {
+		if ch.Resource.Kind == "DaemonSet" && name == "wave" {
+			continue
+		}
 		wantKey, seen := fieldKey(ch, name), false
 		for i := len(r.Steps) - 1; i >= 0; i-- {
 			op := &r.Steps[i].Operation
@@ -1774,14 +1904,43 @@ func (k *workloadView) Verify(ctx context.Context, r *v.Run) (err error) {
 			c.PutIf(ready, a.State == v.Succeeded && (strings.HasPrefix(a.UndoOf, "ready:") || strings.HasPrefix(a.UndoOf, "readyStable:")) && at[string](a.Result, "uid") != "", at[string](a.Result, "uid"), true)
 		})
 	})
+	crGVKs := map[v.Resource]schema.GroupVersionKind{}
+	for _, st := range r.Plan.Steps {
+		if st.Action.APIVersion != "" && st.Action.ResourceKind != "" {
+			if gvk, err := parseCRGVK(st.Action.APIVersion, st.Action.ResourceKind); err == nil {
+				crGVKs[st.Action.Resource()] = gvk
+			}
+		}
+	}
 	for idx, s := range managedFields(r) {
+		if idx.resource.Kind == "ManifestBundle" {
+			continue
+		}
+		if gvk, isCR := crGVKs[idx.resource]; isCR {
+			o, gerr := k.getGVK(ctx, gvk, r.Target.Namespace, idx.resource.Name)
+			if apierrors.IsNotFound(gerr) {
+				c.Ensure(s.removed, drift(idx.resource, "object missing"))
+			} else {
+				c.Check(gerr)
+				c.Ensure(!s.removed && !del(o) && uid(o) == s.uid, drift(idx.resource, "object removed, deleting or UID changed"))
+				compareCR(o, s.values)
+			}
+			continue
+		}
 		if o, gerr := k.get(ctx, r.Target, idx.resource); apierrors.IsNotFound(gerr) {
 			c.Ensure(s.removed, drift(idx.resource, "object missing"))
 		} else {
 			c.Check(gerr)
 			c.Ensure(!s.removed && !del(o) && uid(o) == s.uid, drift(idx.resource, "object removed, deleting or UID changed"))
 			compare(o, idx.container, s.values)
-			c.Ensure(!ready[s.uid] || deploymentFacts(o)["ready"] == true, drift(idx.resource, "restored workload is no longer ready"))
+			isReady := deploymentFacts(o)["ready"] == true
+			switch o.GetKind() {
+			case "StatefulSet":
+				isReady = stsStableReady(o)
+			case "DaemonSet":
+				isReady = daemonStableReady(o)
+			}
+			c.Ensure(!ready[s.uid] || isReady, drift(idx.resource, "restored workload is no longer ready"))
 		}
 	}
 	return nil
@@ -2098,6 +2257,10 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 	for _, b := range bindings {
 		if b.Target == t {
 			r := b.Resource
+			if _, known := resources[r.Kind]; !known {
+				objects = append(objects, M{"resource": r.String(), "expectedUid": b.UID})
+				continue
+			}
 			o, gerr := k.get(ctx, t, r)
 			view.objects[r] = observedObject{o, b.UID, gerr}
 			facts := M{"resource": r.String(), "expectedUid": b.UID}
@@ -2111,6 +2274,10 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 				switch r.Kind {
 				case "Deployment":
 					facts["status"] = deploymentFacts(o)
+				case "StatefulSet":
+					facts["status"] = statefulFacts(o)
+				case "DaemonSet":
+					facts["status"] = daemonFacts(o)
 				case "ConfigMap":
 					facts["digest"] = v.Digest(o.Object["data"])
 				case "Service":
@@ -2125,7 +2292,7 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 	}
 	sets := k.podOwners(ctx, t, allowed, "")
 	for i, list := 0, c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{})); i < len(list.Items) && len(pods) < 100; i++ {
-		if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil {
+		if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil || allowed[owner(o, "StatefulSet")] || allowed[owner(o, "DaemonSet")] {
 			pods = append(pods, M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")})
 		}
 	}
@@ -2148,6 +2315,14 @@ func (k *Kubernetes) Stopped(ctx context.Context, t v.Target, op v.Operation) (o
 }
 func (k *Kubernetes) AdoptionCandidate(ctx context.Context, app v.Application, slot v.Slot) (out *v.AdoptionCandidate, err error) {
 	defer c.Catch(&err)
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		return k.statefulAdoptionCandidate(ctx, app)
+	case v.WorkloadCustomResource:
+		return k.crAdoptionCandidate(ctx, app)
+	case v.WorkloadDaemonSet:
+		return k.daemonAdoptionCandidate(ctx, app)
+	}
 	if dep := k.getOpt(ctx, app.Target, res("Deployment", slot.Deployment)); unowned(dep, app.Target.App) {
 		if ct := container(dep, app.Container, false); ct != nil {
 			return &v.AdoptionCandidate{Slot: slot, UID: uid(dep), Image: at[string](ct, "image"), Replicas: int(integer(dep, "spec", "replicas")), Ready: depReady(dep) && field(dep, "spec", "paused") != true}, nil
@@ -2157,6 +2332,14 @@ func (k *Kubernetes) AdoptionCandidate(ctx context.Context, app v.Application, s
 }
 func (k *Kubernetes) InspectAdoption(ctx context.Context, app v.Application, version string) (ref v.VersionRef, err error) {
 	defer c.Catch(&err)
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		return k.inspectStatefulAdoption(ctx, app, version), nil
+	case v.WorkloadCustomResource:
+		return k.inspectCRAdoption(ctx, app, version), nil
+	case v.WorkloadDaemonSet:
+		return k.inspectDaemonAdoption(ctx, app, version), nil
+	}
 	return k.inspectAdoption(ctx, app, version, nil), nil
 }
 func (k *Kubernetes) inspectAdoption(ctx context.Context, app v.Application, version string, proof *rebaselineCheck) (ref v.VersionRef) {
@@ -2363,6 +2546,19 @@ func (k *Kubernetes) servicePods(ctx context.Context, t v.Target, r v.Resource, 
 }
 func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	defer c.Catch(&err)
+	if r.Release != nil {
+		switch {
+		case r.Release.WorkloadKind == v.WorkloadStatefulSet || r.Release.Strategy == v.StrategyPartition:
+			k.verifyStatefulGate(ctx, r)
+			return nil
+		case r.Release.WorkloadKind == v.WorkloadCustomResource || r.Release.Strategy == v.StrategyOperator:
+			k.verifyCRGate(ctx, r)
+			return nil
+		case r.Release.WorkloadKind == v.WorkloadDaemonSet || r.Release.Strategy == v.StrategyWave:
+			k.verifyDaemonGate(ctx, r)
+			return nil
+		}
+	}
 	ready := workflow.Latest(r, "ready")
 	c.Ensure(workflow.Done(ready), v.Err(409, "NOT_READY", "candidate readiness is missing"))
 	k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}})
@@ -2471,6 +2667,17 @@ func (k *Kubernetes) ScaleIdleSlot(ctx context.Context, app v.Application, stabl
 }
 func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v.VersionRef) (err error) {
 	defer c.Catch(&err)
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		k.checkStatefulStable(ctx, app, ref)
+		return nil
+	case v.WorkloadCustomResource:
+		k.checkCRStable(ctx, app, ref)
+		return nil
+	case v.WorkloadDaemonSet:
+		k.checkDaemonStable(ctx, app, ref)
+		return nil
+	}
 	if ref.Adopted != nil {
 		k.Kubernetes.checkOriginal(ctx, app, ref, nil)
 		return nil
@@ -2603,6 +2810,14 @@ func (k *Kubernetes) ObserveStable(ctx context.Context, app v.Application, ref v
 	return k.observeStable(ctx, app, ref).Inspection, nil
 }
 func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v.VersionRef) stableCheck {
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		return k.observeStatefulStable(ctx, app, ref)
+	case v.WorkloadCustomResource:
+		return k.observeCRStable(ctx, app, ref)
+	case v.WorkloadDaemonSet:
+		return k.observeDaemonStable(ctx, app, ref)
+	}
 	x := stableCheck{k: k, app: app, ref: ref, Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}
 	if r := res("ConfigMap", ref.ConfigMap); ref.ConfigMap != "" {
 		if cfg := x.load(ctx, r); cfg != nil {
@@ -2824,6 +3039,53 @@ func sameBaseline(got, want v.Patch) bool {
 func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 	a, r, p := s.Action, s.Action.Resource(), x.report
 	if r.Kind == "" {
+		return
+	}
+	if a.Type == "bundleApply" {
+		im.Effect, im.Recovery = "ssa", "reverseBundleApply"
+		return
+	}
+	if a.Type == "crPatch" || a.Type == "crReady" {
+		gvk := c.Must(parseCRGVK(a.APIVersion, a.ResourceKind))
+		c.Ensure(!x.conflicts[r], v.Err(409, v.CodeOwnershipConflict, "%s is bound to another application", r))
+		o, ok := x.live[r]
+		if !ok {
+			var gerr error
+			o, gerr = x.k.getGVK(ctx, gvk, p.Target.Namespace, a.Name)
+			c.Ensure(!apierrors.IsNotFound(gerr), v.Err(404, "NOT_FOUND", "%s is not present at this step", r))
+			c.Check(gerr)
+			c.Ensure(!(x.bindings[r].UID != "" && uid(o) != x.bindings[r].UID || o != nil && x.bindings[r].RetiredUID != ""), drift(r, "resource was removed or replaced"))
+			p.Baselines = append(p.Baselines, baseline(r, o))
+			x.live[r] = o
+		}
+		if a.Type == "crReady" {
+			c.Ensure(o != nil, v.Err(404, "NOT_FOUND", "%s is not present at this step", r))
+			im.UID = uid(o)
+			return
+		}
+		c.Ensure(o != nil && !del(o), drift(r, "CustomResource missing or deleting"))
+		c.Ensure(o.GetLabels()[appLabel] == "" || o.GetLabels()[appLabel] == p.Target.App, v.Err(409, v.CodeOwnershipConflict, "%s is labelled for a different app", r))
+		allowedPaths := allowedCRWritePaths(a.ManagedFields)
+		after := v.Patch{a.ManagedFields.ImagePath: a.Image}
+		before := v.Patch{a.ManagedFields.ImagePath: readCRPath(o, a.ManagedFields.ImagePath)}
+		if a.ManagedFields.ConfigPath != "" && len(a.Data) > 0 {
+			after[a.ManagedFields.ConfigPath] = canonical(a.Data)
+			before[a.ManagedFields.ConfigPath] = readCRPath(o, a.ManagedFields.ConfigPath)
+		}
+		im.Effect, im.Recovery, im.Before, im.After, im.UID = "ssa", "restoreFields", before, after, uid(o)
+		next := o.DeepCopy()
+		for path, val := range after {
+			setNestedWritePath(next.Object, allowedPaths[path], val)
+		}
+		setMarker(next, "<preview>")
+		x.live[r] = next
+		return
+	}
+	if a.Type == "daemonWave" {
+		o := x.load(ctx, r)
+		c.Ensure(o != nil && !del(o), v.Err(404, "NOT_FOUND", "%s is not present at this step", r))
+		c.Ensure(daemonStrategyType(o) == "OnDelete", v.Err(409, v.CodeUnsupportedResource, "DaemonSet updateStrategy.type must be OnDelete before wave rollout"))
+		im.Effect, im.Recovery, im.UID = "wave", "restoreTemplateAndWaves", uid(o)
 		return
 	}
 	c.DoIf(a.ConfigMap != "", func() {

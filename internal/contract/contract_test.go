@@ -351,6 +351,124 @@ func TestIssue1MultiPortActionAndAppSchemas(t *testing.T) {
 	}
 }
 
+func TestStatefulApprovalRunAssessAndBundleContracts(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	tgt := &v.Target{Namespace: "data", App: "redis"}
+
+	// 1. approval_request mode=operation (both operationTemplate and action variants)
+	proposeOp, ok := Lookup("approval_request")
+	if !ok {
+		t.Fatal("missing approval_request")
+	}
+	proposeSchema := invPropResolveSchema(t, proposeOp.Schema())
+	validOpProposals := []Args{
+		{Input: v.Input{Target: tgt, Mode: "operation", OperationTemplate: "redis-stepdown", Reason: "step down primary before partition 0", EvidenceRefs: []string{"prom/repl-lag-0"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", Action: &v.Action{Type: "job", Template: "redis-stepdown"}, Reason: "step down primary", EvidenceRefs: []string{"prom/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", OperationTemplate: "pvc-expand", PreviewDigest: hex64, Reason: "expand pvc", EvidenceRefs: []string{"alert/disk-85"}}},
+		{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "bundle", BundleVersion: "v1.0.0", PreviewDigest: hex64, Reason: "apply infra bundle", EvidenceRefs: []string{"ci/run-9"}}},
+		{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "bundleRepair", PreviewDigest: hex64, Reason: "repair bundle drift", EvidenceRefs: []string{"patrol/1"}}},
+	}
+	for i, a := range validOpProposals {
+		if err := proposeSchema.Validate(invPropToMap(t, a)); err != nil {
+			t.Fatalf("valid proposal[%d] rejected by schema: %v", i, err)
+		}
+		if err := proposeOp.Validate(a); err != nil {
+			t.Fatalf("valid proposal[%d] rejected by Validate: %v", i, err)
+		}
+		if err := ValidateCommand(proposeOp.Command(a)); err != nil {
+			t.Fatalf("valid proposal[%d] rejected by ValidateCommand: %v", i, err)
+		}
+	}
+	invalidOpProposals := []Args{
+		{Input: v.Input{Target: tgt, Mode: "operation", Reason: "missing template and action", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", OperationTemplate: "redis-stepdown", Action: &v.Action{Type: "job", Template: "redis-stepdown"}, Reason: "both template and action forbidden", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", Action: &v.Action{Type: ""}, Reason: "empty action type", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", Action: &v.Action{Type: "rollback", SourceRunID: "run-1"}, Reason: "rollback forbidden in operation proposal", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", Action: &v.Action{Type: "statefulPatch", Name: "redis"}, Reason: "internal statefulPatch forbidden", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", Action: &v.Action{Type: "bundleApply", Name: "infra"}, Reason: "internal bundleApply forbidden", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "operation", OperationTemplate: "redis-stepdown", ReleaseVersion: "v1", Reason: "no releaseVersion allowed", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "release", ReleaseVersion: "v1", OperationTemplate: "redis-stepdown", PreviewDigest: hex64, Reason: "template forbidden on release", EvidenceRefs: []string{"ci/1"}}},
+		{Input: v.Input{Target: tgt, Mode: "bundle", PreviewDigest: hex64, Reason: "missing bundleVersion", EvidenceRefs: []string{"ci/1"}}},
+	}
+	for i, a := range invalidOpProposals {
+		if proposeSchema.Validate(invPropToMap(t, a)) == nil || proposeOp.Validate(a) == nil || ValidateCommand(proposeOp.Command(a)) == nil {
+			t.Fatalf("invalid proposal[%d] accepted: %+v", i, a)
+		}
+	}
+
+	// 2. run_review mode=assess (allowed with assess grant, optional approvalDigest, recommendation + summary)
+	if !slices.Contains(EligibleTools(map[string]bool{"assess": true}), "run_review") {
+		t.Fatal("assess grant must make run_review discoverable")
+	}
+	reviewOp, _ := Lookup("run_review")
+	reviewSchema := invPropResolveSchema(t, reviewOp.Schema())
+	assessArgs := Args{Input: v.Input{
+		RunID: "run-1", BaseRevision: 1, Epoch: 1, StepID: "reviewPartition-4", Iteration: 1,
+		Mode: "assess", Recommendation: v.RecommendationProceed, Summary: "pod-4 replication lag 0ms, error rate 0%",
+		Reason: "checked prometheus and redis info", EvidenceRefs: []string{"prom/redis-lag-0"},
+	}}
+	if err := reviewSchema.Validate(invPropToMap(t, assessArgs)); err != nil {
+		t.Fatalf("valid assess rejected by schema: %v", err)
+	}
+	if err := reviewOp.Validate(assessArgs); err != nil {
+		t.Fatalf("valid assess rejected by Validate: %v", err)
+	}
+	if err := ValidateCommand(reviewOp.Command(assessArgs)); err != nil {
+		t.Fatalf("valid assess rejected by ValidateCommand: %v", err)
+	}
+	// Approve without approvalDigest or with recommendation must be rejected.
+	badApprove1 := assessArgs
+	badApprove1.Mode, badApprove1.Recommendation, badApprove1.Summary = "approve", "", ""
+	if reviewSchema.Validate(invPropToMap(t, badApprove1)) == nil || reviewOp.Validate(badApprove1) == nil || ValidateCommand(reviewOp.Command(badApprove1)) == nil {
+		t.Fatal("approve without approvalDigest accepted")
+	}
+	badApprove2 := badApprove1
+	badApprove2.ApprovalDigest, badApprove2.Recommendation = hex64, v.RecommendationProceed
+	if reviewSchema.Validate(invPropToMap(t, badApprove2)) == nil || reviewOp.Validate(badApprove2) == nil || ValidateCommand(reviewOp.Command(badApprove2)) == nil {
+		t.Fatal("approve with recommendation accepted")
+	}
+
+	// 3. Bundle MCP role & catalog & preview/apply contracts.
+	bundleOps, err := Catalog("bundle")
+	if err != nil {
+		t.Fatalf("Catalog(bundle) failed: %v", err)
+	}
+	var bundleNames []string
+	for _, op := range bundleOps {
+		if ToolRole(op.Name) == "bundle" {
+			bundleNames = append(bundleNames, op.Name)
+		}
+	}
+	slices.Sort(bundleNames)
+	wantBundles := []string{"bundle_adopt", "bundle_inspect", "bundle_list", "bundle_plan", "bundle_register", "bundle_repair", "bundle_rollback", "bundle_submit"}
+	if !slices.Equal(bundleNames, wantBundles) {
+		t.Fatalf("bundle role tools = %v, want %v", bundleNames, wantBundles)
+	}
+	adoptOp, _ := Lookup("bundle_adopt")
+	adoptPreview := Args{Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "preview", BundleVersion: "v1.0.0"}}
+	if !adoptOp.Preview(adoptPreview) || adoptOp.Validate(adoptPreview) != nil || ValidateCommand(adoptOp.Command(adoptPreview)) == nil {
+		t.Fatal("bundle_adopt preview must be read-only")
+	}
+	// Verify BundlePreview response validates against bundle_plan OutputSchema.
+	planOp, _ := Lookup("bundle_plan")
+	prev := v.BundlePreview{
+		Target: v.Target{Namespace: "shop", App: "infra"}, Mode: "apply", BundleVersion: "v1.0.0",
+		BundleDigest: "sha256:" + hex64, Allowed: true, PreviewDigest: hex64,
+		Diffs:    []v.BundleResourceDiff{{GVK: v.GVK{Version: "v1", Kind: "ConfigMap"}, Namespace: "shop", Name: "cfg", AfterDigest: hex64, Op: v.BundleOpCreate}},
+		Findings: []v.Finding{},
+	}
+	if err := planOp.ValidateReply(Must(json.Marshal(prev)), Args{Namespace: "shop", App: "infra", Input: v.Input{BundleVersion: "v1.0.0"}}, ""); err != nil {
+		t.Fatalf("bundle_plan ValidateReply failed: %v", err)
+	}
+
+	// 4. identity_get reply with isHuman + principalClass validates.
+	idOp, _ := Lookup("identity_get")
+	idRaw := Must(json.Marshal(Identity{Subject: "oidc:alice@example.com", Cluster: "prod", IsHuman: true, PrincipalClass: v.PrincipalClassHuman}))
+	if err := idOp.ValidateReply(idRaw, Args{}, ""); err != nil {
+		t.Fatalf("identity_get ValidateReply failed: %v", err)
+	}
+}
+
 func BenchmarkContractHotPaths(b *testing.B) {
 	op, _ := Lookup("release_submit")
 	hex64 := strings.Repeat("a", 64)

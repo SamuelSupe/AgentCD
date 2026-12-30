@@ -30,8 +30,9 @@ const (
 )
 
 var (
-	order   = []string{store.Policies, store.NotificationPolicies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.NotificationDeliveries, store.Targets}
-	orderV2 = []string{store.Policies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.Targets}
+	order       = []string{store.Policies, store.NotificationPolicies, store.Applications, store.Bundles, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.NotificationDeliveries, store.Targets}
+	orderV3Base = []string{store.Policies, store.NotificationPolicies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.NotificationDeliveries, store.Targets}
+	orderV2     = []string{store.Policies, store.Applications, store.Archives, store.Revisions, store.Bindings, store.Requests, store.Runs, store.Notices, store.Targets}
 )
 
 type (
@@ -92,6 +93,10 @@ func (s *Snapshot) verify() (err error) {
 	curOrder := order
 	if s.Format == formatV2 {
 		curOrder = orderV2
+	} else if s.Format == format && len(s.Records) == len(orderV3Base) {
+		if _, hasBundles := s.Records[store.Bundles]; !hasBundles {
+			curOrder = orderV3Base
+		}
 	}
 	d, derr := s.digest()
 	contract.Ensuref((s.Format == format || s.Format == formatV2) && !s.At.IsZero() && s.ClusterUID != "" && s.Cluster != "" && s.Namespace != "" && len(s.Records) == len(curOrder) && len(order) == len(store.Kinds) && derr == nil && d == s.SHA256, "incomplete, unsupported or corrupted management snapshot")

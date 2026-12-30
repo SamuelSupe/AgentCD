@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	MaxParallel, MaxAttemptHistory, MaxVersions, MaxPorts, MaxServices    = 8, v.MaxAttempts + 32, 1024, 8, 8
-	fName, fImage, fReplicas, fPort, fTrack                               = uint32(1 << 4), uint32(1 << 6), uint32(1 << 7), uint32(1 << 8), uint32(1 << 10)
-	cLow, cUp, cDig, cHex, cDash, cDot, cUnd, cSlash, cColon, cAt, cPrint = uint16(1 << 0), uint16(1 << 1), uint16(1 << 2), uint16(1 << 3), uint16(1 << 4), uint16(1 << 5), uint16(1 << 6), uint16(1 << 7), uint16(1 << 8), uint16(1 << 9), uint16(1 << 10)
-	cLoAn, cAlpha, cAlnum                                                 = cLow | cDig, cLow | cUp, cLow | cUp | cDig
+	MaxParallel, MaxAttemptHistory, MaxVersions, MaxPorts, MaxServices           = 8, v.MaxAttempts + 32, 1024, 8, 8
+	fName, fImage, fReplicas, fPort, fTrack                                      = uint64(1 << 4), uint64(1 << 6), uint64(1 << 7), uint64(1 << 8), uint64(1 << 10)
+	fPartition, fWave, fAPIVersion, fResourceKind, fBundleVersion, fBundleDigest = uint64(1 << 22), uint64(1 << 23), uint64(1 << 24), uint64(1 << 25), uint64(1 << 28), uint64(1 << 29)
+	cLow, cUp, cDig, cHex, cDash, cDot, cUnd, cSlash, cColon, cAt, cPrint        = uint16(1 << 0), uint16(1 << 1), uint16(1 << 2), uint16(1 << 3), uint16(1 << 4), uint16(1 << 5), uint16(1 << 6), uint16(1 << 7), uint16(1 << 8), uint16(1 << 9), uint16(1 << 10)
+	cLoAn, cAlpha, cAlnum                                                        = cLow | cDig, cLow | cUp, cLow | cUp | cDig
 )
 
 type (
@@ -36,12 +37,13 @@ type (
 )
 
 var (
-	ascii         [256]uint16
-	tagCache      sync.Map
-	tagCount      atomic.Int32
-	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode")
-	actionAllowed = map[string]uint32{}
-	HookStages    = []string{"preDeploy", "postDeploy", "prePromote", "postPromote", "postRollback"}
+	ascii          [256]uint16
+	tagCache       sync.Map
+	tagCount       atomic.Int32
+	fieldNames     = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode partition wave apiVersion resourceKind managedFields readiness bundleVersion bundleDigest prune")
+	actionAllowed  = map[string]uint64{}
+	actionRequired = map[string]uint64{}
+	HookStages     = []string{"preDeploy", "postDeploy", "prePromote", "postPartition", "postPromote", "postRollback"}
 )
 
 func init() {
@@ -51,10 +53,22 @@ func init() {
 	for i, ch := range []byte("-._/:@") {
 		ascii[ch] |= 1 << (4 + i)
 	}
-	for kind, spec := range v.Actions {
-		actionAllowed[kind] = 0
-		c.Each(strings.Fields(spec.Required+" "+spec.Optional), func(f string) { actionAllowed[kind] |= 1 << slices.Index(fieldNames, f) })
+	register := func(m map[string]v.ActionFields) {
+		for kind, spec := range m {
+			var reqMask, allMask uint64
+			c.Each(strings.Fields(spec.Required), func(f string) {
+				bit := uint64(1) << slices.Index(fieldNames, f)
+				reqMask |= bit
+				allMask |= bit
+			})
+			c.Each(strings.Fields(spec.Optional), func(f string) {
+				allMask |= uint64(1) << slices.Index(fieldNames, f)
+			})
+			actionRequired[kind], actionAllowed[kind] = reqMask, allMask
+		}
 	}
+	register(v.Actions)
+	register(v.ExtendedActions)
 }
 func Invalid(format string, args ...any) *v.Error { return v.Err(422, "INVALID_PLAN", format, args...) }
 func outRange(n, lo, hi int) bool                 { return n < lo || n > hi }
@@ -193,12 +207,16 @@ func Action(a v.Action) error {
 	if !ok {
 		return Invalid("unsupported action %q", a.Type)
 	}
-	var present uint32
-	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != ""} {
-		present |= c.Pick(set, uint32(1)<<i, 0)
+	required := actionRequired[a.Type]
+	var present uint64
+	for i, set := range [...]bool{
+		a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != "",
+		a.Partition != nil, a.Wave != nil, a.APIVersion != "", a.ResourceKind != "", a.ManagedFields != nil, a.Readiness != nil, a.BundleVersion != "", a.BundleDigest != "", a.Prune,
+	} {
+		present |= c.Pick(set, uint64(1)<<i, 0)
 	}
 	if bad := present &^ allowed; bad != 0 {
-		return Invalid("%s does not accept %s", a.Type, fieldNames[bits.TrailingZeros32(bad)])
+		return Invalid("%s does not accept %s", a.Type, fieldNames[bits.TrailingZeros64(bad)])
 	}
 	multiPortAct := a.Type == "deploy" || a.Type == "service"
 	var portsErr error
@@ -209,18 +227,36 @@ func Action(a v.Action) error {
 	for k := range c.Pick(a.Type == "config" && !badCfg, a.Data, nil) {
 		badCfg = badCfg || k == "." || k == ".." || !matchBytes(k, 253, cAlnum|cDash|cUnd|cDot, cAlnum|cDash|cUnd|cDot)
 	}
+	badCRData := a.Type == "crPatch" && len(a.Data) > 0 && v.Size(a.Data) > 8192
+	for k := range c.Pick(a.Type == "crPatch" && !badCRData, a.Data, nil) {
+		badCRData = badCRData || len(k) == 0 || len(k) > 253 || strings.ContainsAny(k, "\x00\r\n")
+	}
+	var waveErr, mfErr, readyErr error
+	if a.Wave != nil {
+		waveErr = ValidateDaemonWave(*a.Wave)
+	}
+	if a.ManagedFields != nil {
+		mfErr = ValidateManagedFields(*a.ManagedFields)
+	}
+	if a.Readiness != nil {
+		readyErr = ValidateCRReadiness(*a.Readiness)
+	}
 	tr := a.Traffic
 	return cmp.Or(check(
-		rule{badCfg, "invalid config data or key"},
-		rule{allowed&fName != 0 && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
-		rule{allowed&fImage != 0 && !matchBytes(a.Image, 512, cAlnum, cAlnum|cUnd|cDot|cSlash|cColon|cAt|cDash) || allowed&fTrack != 0 && !Name(a.Track), "image or track is required"},
+		rule{badCfg || badCRData, "invalid config data or key"},
+		rule{(required&fName != 0 || a.Name != "") && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
+		rule{(required&fImage != 0 || a.Image != "") && !validImageRef(a.Image) || required&fTrack != 0 && !Name(a.Track), "image or track is required"},
 		rule{multiPortAct && ((a.Port != 0) == (len(a.Ports) > 0) || len(a.Ports) > 0 && a.TargetPort != 0), "specify either port or ports (and omit targetPort with ports)"},
-		rule{outRange(a.TargetPort, 0, 65535) || (allowed&fPort != 0 && (!multiPortAct || a.Port != 0)) && outRange(a.Port, 1, 65535) || allowed&fReplicas != 0 && (a.Replicas == nil || outRange(*a.Replicas, 0, 10000)) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240) || !validLocalTrafficMode(a.LocalTrafficMode), "invalid port, replicas, minReady, drainSeconds or localTrafficMode"},
+		rule{outRange(a.TargetPort, 0, 65535) || (required&fPort != 0 || multiPortAct && a.Port != 0) && outRange(a.Port, 1, 65535) || required&fReplicas != 0 && a.Replicas == nil || a.Replicas != nil && outRange(*a.Replicas, 0, 10000) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240) || !validLocalTrafficMode(a.LocalTrafficMode), "invalid port, replicas, minReady, drainSeconds or localTrafficMode"},
+		rule{required&fPartition != 0 && a.Partition == nil || a.Partition != nil && outRange(*a.Partition, 0, 10000), "invalid partition value"},
+		rule{required&fWave != 0 && a.Wave == nil, "wave specification is required"},
+		rule{(required&fAPIVersion != 0 || a.APIVersion != "") && !ValidCRAPIVersion(a.APIVersion) || (required&fResourceKind != 0 || a.ResourceKind != "") && (!ValidK8sKind(a.ResourceKind) || strings.EqualFold(a.ResourceKind, "Secret")), "invalid apiVersion or resourceKind"},
+		rule{(required&fBundleVersion != 0 || a.BundleVersion != "") && !Version(a.BundleVersion) || (required&fBundleDigest != 0 || a.BundleDigest != "") && !ValidBundleDigestRef(a.BundleDigest), "invalid bundleVersion or bundleDigest"},
 		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || !validPath(a.Path) || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
 		rule{a.Type == "configure" && a.ConfigMap == "" && a.Secret == "" || a.Type == "job" && !Name(a.Template), "missing configure reference or job template"},
 		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !validPath(a.Path)), "invalid service, host or path"},
-	), portsErr)
+	), portsErr, waveErr, mfErr, readyErr)
 }
 func Needs(plan v.Plan, i int) []string {
 	if plan.Steps[i].Needs == nil && i > 0 {
@@ -294,6 +330,18 @@ func CheckResume(r *v.Run, pos *v.Position) error {
 }
 func EffectiveRisk(app v.Application) v.RiskPolicy {
 	r := app.Risk
+	if app.IsStateful() {
+		r.DecisionTimeoutSeconds = cmp.Or(r.DecisionTimeoutSeconds, 1800)
+		r.OnBreach = cmp.Or(r.OnBreach, "pause")
+		r.OnDecisionTimeout = cmp.Or(r.OnDecisionTimeout, "pause")
+		return r
+	}
+	if app.IsDaemonSet() {
+		r.DecisionTimeoutSeconds = cmp.Or(r.DecisionTimeoutSeconds, 300)
+		r.OnBreach = cmp.Or(r.OnBreach, "pause")
+		r.OnDecisionTimeout = cmp.Or(r.OnDecisionTimeout, r.OnBreach)
+		return r
+	}
 	r.DecisionTimeoutSeconds, r.OnDecisionTimeout = cmp.Or(r.DecisionTimeoutSeconds, 300), cmp.Or(r.OnDecisionTimeout, r.OnBreach)
 	return r
 }
@@ -408,17 +456,22 @@ func HookStepID(stage string) string {
 	}
 	return "hook_" + stage
 }
+func PostPartitionHookStepID(partition int) string {
+	return fmt.Sprintf("hook_postPartition_%d", partition)
+}
 func HookStageOfStep(stepID string) (string, bool) {
-	switch stepID {
-	case "hook_preDeploy":
+	switch {
+	case stepID == "hook_preDeploy":
 		return "preDeploy", true
-	case "hook_postDeploy":
+	case stepID == "hook_postDeploy":
 		return "postDeploy", true
-	case "hook_prePromote":
+	case stepID == "hook_prePromote":
 		return "prePromote", true
-	case "hook_postPromote":
+	case stepID == "hook_postPartition" || strings.HasPrefix(stepID, "hook_postPartition_") || strings.HasPrefix(stepID, "postPartition-"):
+		return "postPartition", true
+	case stepID == "hook_postPromote":
 		return "postPromote", true
-	case "hook:postRollback", "hook_postRollback":
+	case stepID == "hook:postRollback" || stepID == "hook_postRollback":
 		return "postRollback", true
 	default:
 		return "", false
@@ -441,6 +494,10 @@ func EffectiveHook(stage string, h *v.HookSpec) v.HookSpec {
 	eff := c.Deref(h)
 	eff.TimeoutSeconds = cmp.Or(eff.TimeoutSeconds, 60)
 	switch stage {
+	case "postPartition":
+		eff.OnFailure = cmp.Or(eff.OnFailure, "pause")
+		eff.OnInconclusive = cmp.Or(eff.OnInconclusive, "pause")
+		eff.OnTimeout = cmp.Or(eff.OnTimeout, eff.OnInconclusive)
 	case "postPromote":
 		eff.OnFailure = cmp.Or(eff.OnFailure, "review")
 		eff.OnInconclusive = cmp.Or(eff.OnInconclusive, "review")
@@ -487,6 +544,8 @@ func validateHooks(app v.Application) error {
 			); err != nil {
 				return err
 			}
+		case "postPartition":
+			return Invalid("postPartition hook is only valid for StatefulSet partition strategy")
 		case "postPromote":
 			if err := check(
 				rule{!c.OneOf(hs.OnFailure, "", "review", "rollback", "pause") || !c.OneOf(hs.OnInconclusive, "", "review", "pause", "rollback") || !c.OneOf(hs.OnTimeout, "", "review", "pause", "rollback"), "postPromote hook allows only review, pause or rollback policies"},
@@ -523,6 +582,23 @@ func validateStrategy(app v.Application) error {
 	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })(), validateHooks(app))
 }
 func Application(app v.Application) error {
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		return validateStatefulApplication(app)
+	case v.WorkloadCustomResource:
+		return validateOperatorApplication(app)
+	case v.WorkloadDaemonSet:
+		return validateDaemonSetApplication(app)
+	case v.WorkloadDeployment:
+		if err := check(
+			rule{len(app.Partitions) > 0 || len(app.Waves) > 0 || app.DataCompatibility != "", "partitions, waves and dataCompatibility are not valid for Deployment workloads"},
+			rule{app.Workload != nil && (app.Workload.ServiceName != "" || app.Workload.APIVersion != "" || app.Workload.ResourceKind != "" || app.Workload.ManagedFields != nil || app.Workload.Readiness != nil || app.Workload.Name != "" && !Name(app.Workload.Name)), "invalid Deployment workload specification"},
+		); err != nil {
+			return err
+		}
+	default:
+		return Invalid("unsupported workload kind %q", app.EffectiveWorkloadKind())
+	}
 	if err := ValidateTemplatePolicy(app); err != nil {
 		return err
 	}
@@ -568,6 +644,9 @@ func Application(app v.Application) error {
 	return nil
 }
 func Topology(app v.Application) string {
+	if app.EffectiveWorkloadKind() != v.WorkloadDeployment {
+		return statefulTopology(app)
+	}
 	if len(app.Services) == 0 && len(app.Ports) == 0 {
 		return v.Digest([]any{app.Target, app.Strategy, app.Slots, app.Service, app.PreviewService, app.Container, app.Port, app.PublicPort(), app.Route, app.Secret, configured(app)})
 	}
@@ -600,6 +679,14 @@ func StableActions(app v.Application, ref v.VersionRef) []v.Action {
 	return actions
 }
 func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, reuse bool) (p v.Plan, err error) {
+	switch app.EffectiveWorkloadKind() {
+	case v.WorkloadStatefulSet:
+		return StatefulPartitionPlan(app, art, bootstrap, reuse)
+	case v.WorkloadCustomResource:
+		return OperatorPlan(app, art, bootstrap)
+	case v.WorkloadDaemonSet:
+		return DaemonWavePlan(app, art, bootstrap, reuse)
+	}
 	if err = cmp.Or(validateStrategy(app), check(rule{art.Replicas < app.MinReady, "candidate replicas are below minReady"})); err != nil {
 		return p, err
 	}
@@ -720,7 +807,7 @@ func clampCutoverDeadline(r *v.Run, stepID string, dl *time.Time) *time.Time {
 	return dl
 }
 func stepDeadline(step v.Step, now time.Time) *time.Time {
-	t := cmp.Or(step.Timeout, c.Pick(c.OneOf(step.Action.Type, "decision", "wait"), 0, c.Pick(step.Action.Type == "drain", step.Action.Seconds+30, c.Pick(c.OneOf(step.Action.Type, "job", "ready", "routeReady", "endpoints"), 300, 30))))
+	t := cmp.Or(step.Timeout, c.Pick(c.OneOf(step.Action.Type, "decision", "wait"), 0, c.Pick(step.Action.Type == "drain", step.Action.Seconds+30, c.Pick(c.OneOf(step.Action.Type, "job", "ready", "routeReady", "endpoints", "statefulReady", "crReady", "daemonWave", "bundleApply"), 300, 30))))
 	return c.Pick(t > 0, new(now.Add(time.Duration(t)*time.Second)), nil)
 }
 func Start(r *v.Run, step v.Step, it, number, rev int, actor string, now time.Time) v.Attempt {
@@ -863,11 +950,26 @@ func RouteReadiness(r *v.Run, stepID string) (checks []v.Attempt) {
 	return checks
 }
 func HasRestorableWrite(r *v.Run) bool {
-	return r != nil && slices.ContainsFunc(r.Steps, func(a v.Attempt) bool {
-		return a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil && c.OneOf(a.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress")
+	if r == nil || IsForwardOnly(r) {
+		return false
+	}
+	return slices.ContainsFunc(r.Steps, func(a v.Attempt) bool {
+		if a.UndoOf != "" || a.State != v.Succeeded || a.Change == nil {
+			return false
+		}
+		if c.OneOf(a.Type, "statefulPatch", "statefulPartition", "crPatch", "daemonPatch", "daemonWave", "bundleApply") {
+			return true
+		}
+		return c.OneOf(a.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "StatefulSet", "DaemonSet", "ManifestBundle")
 	})
 }
 func RestoreOrder(r *v.Run) (result []string) {
+	if r == nil || IsForwardOnly(r) {
+		return nil
+	}
+	if ops, handled := statefulOrBundleRestoreOrder(r); handled {
+		return ops
+	}
 	ops, created, candidate, routed, promoted := []*v.Operation(nil), map[string]bool{}, map[string]bool{}, map[string]bool{}, ""
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil {

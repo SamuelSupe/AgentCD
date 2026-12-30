@@ -169,6 +169,14 @@ func TestProperty_OpenAPIAndOperationSchemaConsistency(t *testing.T) {
 		"identity_get":         {View: "permissions"},
 
 		"app_reconcile_template": {Input: v.Input{Target: tgt, Mode: "apply", ReleaseVersion: "v1", PreviewDigest: hex64, ApprovalDigest: hex64b, Reason: "accept reviewed startup probe", EvidenceRefs: []string{"sha256:" + hex64}}},
+		"bundle_list":            {Limit: 20},
+		"bundle_inspect":         {Namespace: "shop", App: "infra", View: "summary"},
+		"bundle_plan":            {Namespace: "shop", App: "infra", Input: v.Input{BundleVersion: "v1.0.0"}},
+		"bundle_register":        {Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, BundleVersion: "v1.0.0", BundleDigest: "registry.example.org/platform/shop-infra@sha256:" + hex64}},
+		"bundle_submit":          {Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, BundleVersion: "v1.0.0", PreviewDigest: hex64, Prune: true}},
+		"bundle_adopt":           {Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "apply", BundleVersion: "v1.0.0", PreviewDigest: hex64, Reason: "adopt live infra"}},
+		"bundle_repair":          {Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "apply", PreviewDigest: hex64, Reason: "repair drift"}},
+		"bundle_rollback":        {Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Reason: "rollback broken networkpolicy", BundleVersion: "v0.9.0"}},
 	}
 
 	for _, op := range Operations {

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -44,7 +45,23 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl run context RUN [--view full] [--until change|action|decision|intervention|finished] [--cursor CURSOR] [--wait-seconds 1..30]
   agentctl run watch RUN [--until change|action|decision|intervention|finished] [--cursor CURSOR] [--wait-seconds 1..30]
   agentctl run decide|control RUN -f command.json
-  agentctl operation submit -f operation.json [--external-task-id ID]
+  agentctl run review RUN --mode approve|reject|assess --base-revision N --control-epoch N --step-id STEP --iteration N --reason TEXT --evidence-refs REF[,REF...] [--approval-digest DIGEST] [--recommendation proceed|pause|rollback|investigate] [--summary TEXT]
+  agentctl approval get NAMESPACE/APP
+  agentctl approval request NAMESPACE/APP --mode release|repair|adopt|rebaseline|reconcileTemplate|operation|bundle|bundleAdopt|bundleRepair --reason TEXT --evidence-refs REF[,REF...] [--release-version VERSION] [--bundle-version VERSION] [--preview-digest DIGEST] [--operation-template TEMPLATE]
+  agentctl approval review NAMESPACE/APP --mode approve|reject|withdraw --approval-digest DIGEST --reason TEXT
+  agentctl operation submit -f operation.json [--external-task-id ID] [--approval-digest DIGEST]
+  agentctl bundle list [--limit N --after CURSOR]
+  agentctl bundle inspect NAMESPACE/APP [--view all|summary|live|permissions]
+  agentctl bundle plan NAMESPACE/APP --bundle-version VERSION
+  agentctl bundle register NAMESPACE/APP --bundle-version VERSION --bundle-digest REPO@sha256:DIGEST
+  agentctl bundle submit NAMESPACE/APP --bundle-version VERSION --preview-digest DIGEST [--prune] [--approval-digest DIGEST] [--reason TEXT] [--evidence-refs REF[,REF...]]
+  agentctl bundle adopt NAMESPACE/APP --mode preview|apply [--bundle-version VERSION] [--preview-digest DIGEST --reason TEXT]
+  agentctl bundle repair NAMESPACE/APP --mode preview|apply [--preview-digest DIGEST --reason TEXT]
+  agentctl bundle rollback NAMESPACE/APP --reason TEXT [--bundle-version VERSION] [--bundle-digest DIGEST] [--approval-digest DIGEST]
+  agentctl review list [--namespace NS --app APP] [--view actionable|pending]
+  agentctl review show NAMESPACE/APP [--run-id RUN] [--json]
+  agentctl review decide NAMESPACE/APP --continue|--freeze|--rollback [--reason TEXT] [--evidence-refs REF[,REF...]] [--confirm NAMESPACE/APP]
+  agentctl discover --namespace NS [--kubeconfig PATH] [--context NAME] [--output text|json|yaml] [--out-dir DIR]
   agentctl agent inbox [NAMESPACE/APP] [--subscription NAME] [--after CURSOR] [--wait-seconds 1..30]
   agentctl agent inbox [NAMESPACE/APP] --view actionable [--wait-seconds 1..30] [--limit N --after CURSOR]
   agentctl agent inbox --view pending [--limit N --after TARGET]
@@ -62,7 +79,7 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl exec-probe-digest -f FILE|-         (offline, reviewed startupProbe JSON only)
   agentctl skill list | skill get [cli|mcp]    (English, offline)
   agentctl schema [--all|TOOL] | openapi | version
-  agentctl mcp [--roles approval,collaboration,operations,diagnostics,onboarding,management,artifacts,governance|all]
+  agentctl mcp [--roles approval,collaboration,operations,diagnostics,onboarding,management,artifacts,governance,bundle|all]
 
 Use schema --all for approval, coordination, diagnostics and operations commands.
 Use -f FILE (or - for stdin) for JSON. Use --request-id ID to safely replay writes.
@@ -110,6 +127,10 @@ func run(ctx context.Context, argv []string) (err error) {
 		}
 		contract.Ensure(len(a) > 0 && a[0] == "get" && len(a) <= 2, v.Err(400, "INVALID_ARGUMENT", "use agentctl skill list or agentctl skill get [cli|mcp]"))
 		return writeOut(contract.Must(skills.Get(append(a, "cli")[1])).Markdown)
+	case "review":
+		return runReview(ctx, argv[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "discover":
+		return runDiscover(ctx, argv[1:], os.Stdout)
 	case "mcp":
 		cfg, c, fs := client.Env(), new(client.Client), flag.NewFlagSet("mcp", flag.ContinueOnError)
 		roles := fs.String("roles", os.Getenv("AGENTCD_MCP_ROLES"), "")
@@ -142,14 +163,31 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		extra = " image"
 	case op.SupportsPreview():
 		extra = " preview-digest reason"
-		if contract.OneOf(op.Kind, "rebaseline", "reconcileTemplate") {
+		if contract.OneOf(op.Kind, "rebaseline", "reconcileTemplate", "bundleAdopt", "bundleRepair") {
 			extra += " evidence-refs"
 		}
 	case op.Name == "notification_control" || op.Name == "webhook_control":
 		extra = " from-route to-route reason"
+	case op.Name == "approval_request":
+		extra = " preview-digest reason evidence-refs operation-template"
+	case op.Name == "approval_review":
+		extra = " reason"
+	case op.Name == "run_review":
+		extra = " base-revision control-epoch step-id iteration reason evidence-refs recommendation summary"
+	case op.Name == "bundle_register":
+		extra = " bundle-digest"
+	case op.Name == "bundle_submit":
+		extra = " preview-digest reason evidence-refs"
+	case op.Name == "bundle_rollback":
+		extra = " bundle-digest reason evidence-refs"
+	case op.Name == "operation_submit" || op.Name == "release_submit":
+		extra = " preview-digest reason evidence-refs"
 	}
-	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version category subscription cursor after event-types wait-seconds limit revision policy destination event-type event-id run-id" + extra) {
+	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version bundle-version category subscription cursor after event-types wait-seconds limit revision policy destination event-type event-id run-id" + extra) {
 		fs.String(k, "", "")
+	}
+	if op.Name == "bundle_submit" {
+		fs.Bool("prune", false, "")
 	}
 	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "")
 	contract.Check(fs.Parse(argv))
@@ -185,24 +223,52 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	rv, cfgFlags := reflect.ValueOf(&args).Elem(), map[string]*string{"server": &cfg.Server, "ca": &cfg.CAFile, "token-file": &cfg.TokenFile, "state-dir": &cfg.StateDir}
 	fs.Visit(func(f *flag.Flag) {
 		val, name := f.Value.String(), f.Name
-		switch fld := rv.FieldByNameFunc(func(s string) bool { return strings.EqualFold(s, strings.ReplaceAll(name, "-", "")) }); {
+		switch {
 		case cfgFlags[name] != nil:
 			*cfgFlags[name] = val
 		case name == "f" || name == "timeout":
-		case fld.Kind() == reflect.Slice:
-			if val != "" {
-				values := strings.Split(val, ",")
-				dst := fld.Addr().Interface().(*[]string)
-				contract.Ensure(len(*dst) == 0 || slices.Equal(*dst, values), v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
-				*dst = values
+		case name == "control-epoch":
+			n, perr := strconv.ParseInt(val, 10, 64)
+			contract.Ensure(perr == nil && n >= 1, v.Err(400, "INVALID_ARGUMENT", "control-epoch must be a positive integer"))
+			contract.Ensure(args.Epoch == 0 || args.Epoch == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+			args.Epoch = n
+		case name == "base-revision" || name == "iteration":
+			n, perr := strconv.ParseInt(val, 10, 32)
+			contract.Ensure(perr == nil && n >= 1, v.Err(400, "INVALID_ARGUMENT", "%s must be a positive integer", name))
+			if name == "base-revision" {
+				contract.Ensure(args.BaseRevision == 0 || args.BaseRevision == int(n), v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+				args.BaseRevision = int(n)
+			} else {
+				contract.Ensure(args.Iteration == 0 || args.Iteration == int(n), v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+				args.Iteration = int(n)
 			}
-		case fld.Kind() == reflect.Int:
-			n := contract.Must(contract.Number(contract.Pick(name == "wait-seconds", "waitSeconds", name), val))
-			contract.Ensure(fld.Int() == 0 || int(fld.Int()) == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
-			fld.SetInt(int64(n))
+		case name == "prune":
+			b, perr := strconv.ParseBool(val)
+			contract.Ensure(perr == nil, v.Err(400, "INVALID_ARGUMENT", "invalid boolean for prune"))
+			args.Prune = b
 		default:
-			contract.Ensure(name != "request-id" || val != "", v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID"))
-			assign(fld.Addr().Interface().(*string), val)
+			fld := rv.FieldByNameFunc(func(s string) bool { return strings.EqualFold(s, strings.ReplaceAll(name, "-", "")) })
+			contract.Ensure(fld.IsValid(), v.Err(400, "INVALID_ARGUMENT", "unknown flag %s", name))
+			switch fld.Kind() {
+			case reflect.Slice:
+				if val != "" {
+					values := strings.Split(val, ",")
+					dst := fld.Addr().Interface().(*[]string)
+					contract.Ensure(len(*dst) == 0 || slices.Equal(*dst, values), v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+					*dst = values
+				}
+			case reflect.Int:
+				n := contract.Must(contract.Number(contract.Pick(name == "wait-seconds", "waitSeconds", name), val))
+				contract.Ensure(fld.Int() == 0 || int(fld.Int()) == n, v.Err(400, "INVALID_ARGUMENT", "conflicting values for %s", name))
+				fld.SetInt(int64(n))
+			case reflect.Bool:
+				b, perr := strconv.ParseBool(val)
+				contract.Ensure(perr == nil, v.Err(400, "INVALID_ARGUMENT", "invalid boolean for %s", name))
+				fld.SetBool(b)
+			default:
+				contract.Ensure(name != "request-id" || val != "", v.Err(400, "REQUEST_ID_INVALID", "supply a nonempty request ID"))
+				assign(fld.Addr().Interface().(*string), val)
+			}
 		}
 	})
 	if contract.NestedTarget(op) && (args.Namespace != "" || args.App != "") {

@@ -251,3 +251,143 @@ func TestClientRejectsNegativeTimeoutAndPreservesServerRequestID(t *testing.T) {
 		t.Fatalf("expected server RequestID srv-req-123 to be preserved, got %#v", err)
 	}
 }
+
+func TestBundleAndHumanGovernanceClientCallsAndMCPRole(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("copilot-tok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotPlanQuery, gotAssessBody, gotOpPropBody, gotBundleSubmitBody string
+	digest := strings.Repeat("a", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/v1/whoami":
+			_ = json.NewEncoder(w).Encode(contract.Identity{
+				Cluster: "prod", Subject: "system:serviceaccount:shop:copilot",
+				RequestIDTag: "cp1-", IsHuman: false, PrincipalClass: v.PrincipalClassServiceAccount,
+				Extensions: []string{"bundle_list", "bundle_inspect", "bundle_plan", "bundle_register", "bundle_submit", "bundle_adopt", "bundle_repair", "bundle_rollback"},
+			})
+		case "/v1/bundles/shop/infra/plan":
+			gotPlanQuery = r.URL.RawQuery
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"target":  map[string]string{"namespace": "shop", "app": "infra"},
+				"allowed": true, "previewDigest": digest, "diffs": []any{}, "findings": []any{},
+			})
+		case "/v1/bundles/apply":
+			gotBundleSubmitBody = string(body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"requestId": r.Header.Get("Idempotency-Key"), "runId": "run-bundle-1",
+				"expiresAt": time.Now().UTC(), "replayed": false, "commandState": "Pending",
+			})
+		case "/v1/bundles/adopt":
+			if r.Header.Get("Idempotency-Key") != "" {
+				t.Errorf("bundle_adopt preview must not send Idempotency-Key")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"target":  map[string]string{"namespace": "shop", "app": "infra"},
+				"allowed": true, "previewDigest": digest, "diffs": []any{}, "findings": []any{},
+			})
+		case "/v1/approvals":
+			gotOpPropBody = string(body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"requestId": r.Header.Get("Idempotency-Key"), "runId": "run-prop-op",
+				"expiresAt": time.Now().UTC(), "replayed": false, "commandState": "Pending",
+			})
+		case "/v1/runs/run-sts-1/reviews":
+			gotAssessBody = string(body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"requestId": r.Header.Get("Idempotency-Key"), "runId": "run-sts-1",
+				"expiresAt": time.Now().UTC(), "replayed": false, "commandState": "Pending",
+			})
+		default:
+			t.Errorf("unexpected HTTP %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{Server: srv.URL, TokenFile: token, StateDir: filepath.Join(dir, "state")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. bundle_plan forwards ?bundleVersion=... query param.
+	planOp, ok := contract.Lookup("bundle_plan")
+	if !ok {
+		t.Fatal("bundle_plan lookup failed")
+	}
+	if _, err := c.Call(t.Context(), planOp, contract.Args{
+		Namespace: "shop", App: "infra", Input: v.Input{BundleVersion: "v1.2.0"},
+	}); err != nil {
+		t.Fatalf("bundle_plan failed: %v", err)
+	}
+	if gotPlanQuery != "bundleVersion=v1.2.0" {
+		t.Fatalf("bundle_plan query=%q, want bundleVersion=v1.2.0", gotPlanQuery)
+	}
+
+	// 2. bundle_adopt mode=preview does not journal or attach Idempotency-Key.
+	adoptOp, _ := contract.Lookup("bundle_adopt")
+	if _, err := c.Call(t.Context(), adoptOp, contract.Args{
+		Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, Mode: "preview", BundleVersion: "v1.2.0"},
+	}); err != nil {
+		t.Fatalf("bundle_adopt preview failed: %v", err)
+	}
+
+	// 3. bundle_submit with prune=true journals and posts JSON body.
+	submitOp, _ := contract.Lookup("bundle_submit")
+	if _, err := c.Call(t.Context(), submitOp, contract.Args{
+		Input: v.Input{Target: &v.Target{Namespace: "shop", App: "infra"}, BundleVersion: "v1.2.0", PreviewDigest: digest, Prune: true, ApprovalDigest: digest},
+	}); err != nil {
+		t.Fatalf("bundle_submit failed: %v", err)
+	}
+	if !strings.Contains(gotBundleSubmitBody, `"prune":true`) || !strings.Contains(gotBundleSubmitBody, `"bundleVersion":"v1.2.0"`) {
+		t.Fatalf("unexpected bundle_submit payload: %s", gotBundleSubmitBody)
+	}
+
+	// 4. approval_request mode=operation with operationTemplate.
+	propOp, _ := contract.Lookup("approval_request")
+	if _, err := c.Call(t.Context(), propOp, contract.Args{
+		Input: v.Input{
+			Target:            &v.Target{Namespace: "data", App: "redis"},
+			Mode:              "operation",
+			OperationTemplate: "redis-stepdown",
+			Reason:            "step down primary before partition 0",
+			EvidenceRefs:      []string{"prom/redis-quorum-ok"},
+		},
+	}); err != nil {
+		t.Fatalf("approval_request mode=operation failed: %v", err)
+	}
+	if !strings.Contains(gotOpPropBody, `"mode":"operation"`) || !strings.Contains(gotOpPropBody, `"operationTemplate":"redis-stepdown"`) {
+		t.Fatalf("unexpected approval_request payload: %s", gotOpPropBody)
+	}
+
+	// 5. run_review mode=assess with recommendation & summary.
+	revOp, _ := contract.Lookup("run_review")
+	if _, err := c.Call(t.Context(), revOp, contract.Args{
+		Input: v.Input{
+			RunID:          "run-sts-1",
+			BaseRevision:   2,
+			Epoch:          4,
+			StepID:         "reviewPartition-2",
+			Iteration:      1,
+			Mode:           "assess",
+			Recommendation: v.RecommendationProceed,
+			Summary:        "replication lag < 1ms across all replicas",
+			Reason:         "advisory telemetry check",
+			EvidenceRefs:   []string{"prom/redis-lag"},
+		},
+	}); err != nil {
+		t.Fatalf("run_review mode=assess failed: %v", err)
+	}
+	if !strings.Contains(gotAssessBody, `"mode":"assess"`) || !strings.Contains(gotAssessBody, `"recommendation":"proceed"`) {
+		t.Fatalf("unexpected run_review payload: %s", gotAssessBody)
+	}
+
+	// 6. MCP --roles bundle constructs cleanly and includes the bundle role catalog.
+	if _, err := c.MCP("test", "bundle"); err != nil {
+		t.Fatalf("MCP(--roles bundle) failed: %v", err)
+	}
+}

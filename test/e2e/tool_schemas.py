@@ -12,7 +12,7 @@ def contracts():
     tools = {t["name"]: t for t in cli("schema", "--all")}
     for tool in tools.values():
         assert tool["role"] in ("core", "approval", "collaboration", "operations", "diagnostics",
-                                "onboarding", "management", "artifacts", "governance")
+                                "onboarding", "management", "artifacts", "governance", "bundle")
         Schema.check_schema(tool["inputSchema"])
         Schema.check_schema(tool["outputSchema"])
         reply = Schema(tool["outputSchema"])

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -855,6 +856,35 @@ type (
 		FailureCode string
 		Retryable   bool
 	}
+	HookSnapshot struct {
+		Stage    string            `json:"stage"`
+		Template string            `json:"template,omitempty"`
+		Outcome  string            `json:"outcome,omitempty"`
+		Summary  string            `json:"summary,omitempty"`
+		Metrics  map[string]string `json:"metrics,omitempty"`
+	}
+	GroundTruthPanel struct {
+		TargetUID         string         `json:"targetUid,omitempty"`
+		Resource          string         `json:"resource,omitempty"`
+		WorkloadKind      string         `json:"workloadKind,omitempty"`
+		ExactDigest       string         `json:"exactDigest,omitempty"`
+		DiffSummary       []string       `json:"diffSummary,omitempty"`
+		DataCompatibility string         `json:"dataCompatibility,omitempty"`
+		PartitionOrWave   string         `json:"partitionOrWave,omitempty"`
+		HookEvidence      []HookSnapshot `json:"hookEvidence,omitempty"`
+		WindowStartUTC    string         `json:"windowStartUTC,omitempty"`
+		WindowEndUTC      string         `json:"windowEndUTC,omitempty"`
+		WindowOpen        *bool          `json:"windowOpen,omitempty"`
+		Deadline          *time.Time     `json:"deadline,omitempty"`
+		RequireHuman      bool           `json:"requireHuman,omitempty"`
+	}
+	AIAssessmentPanel struct {
+		Subject        string   `json:"subject,omitempty"`
+		Recommendation string   `json:"recommendation,omitempty"`
+		Summary        string   `json:"summary,omitempty"`
+		EvidenceRefs   []string `json:"evidenceRefs,omitempty"`
+		At             string   `json:"at,omitempty"`
+	}
 	RenderContext struct {
 		Cluster        string
 		Target         v.Target
@@ -864,6 +894,9 @@ type (
 		Template       string
 		TitlePrefix    string
 		TimeoutSeconds int
+		GroundTruth    *GroundTruthPanel
+		AIAssessment   *AIAssessmentPanel
+		Now            time.Time
 	}
 	Sink interface {
 		Type() string
@@ -1049,10 +1082,37 @@ func cleanText(s string, maxLen int) string {
 }
 func escLark(s string, maxLen int) string { return larkMDEscaper.Replace(cleanText(s, maxLen)) }
 func eventVerificationBanner(ev v.DeliveryEvent) (badge, detail string) {
+	switch ev.Type {
+	case "run.assessed":
+		return "AI Agent Assessment", "AI Copilot Assessment Recorded (advisory only — verify independently; does not advance gate)"
+	case "bundle.registered":
+		return "ManifestBundle Registered", "Immutable OCI ManifestBundle Registered (not yet applied)"
+	case "bundle.applied":
+		ver := cmp.Or(cleanText(ev.Version, 64), "")
+		if ver == "" && ev.Summary != nil {
+			ver = cleanText(ev.Summary.BundleVersion, 64)
+		}
+		if ver != "" {
+			return "ManifestBundle Applied", fmt.Sprintf("ManifestBundle %s Applied via Server-Side Apply", ver)
+		}
+		return "ManifestBundle Applied", "ManifestBundle Applied via Server-Side Apply"
+	case "bundle.rolled_back":
+		return "ManifestBundle Rolled Back", "ManifestBundle Reversed to Prior Immutable OCI Digest"
+	case "bundle.repaired":
+		return "ManifestBundle Repaired", "ManifestBundle Drift Reconciled via Server-Side Apply"
+	case "bundle.drift":
+		return "ManifestBundle Drift Detected", "ManifestBundle Drift Detected (patrol alert — no automatic overwrite)"
+	}
 	s := ev.Summary
 	if s == nil {
 		if strings.HasPrefix(ev.Type, "operation.") {
 			return "Unverified Standalone Operation", "Unverified Standalone Operation (application health NOT verified)"
+		}
+		if ev.Type == "approval.requested" {
+			return "Human Approval Requested", "Human-Gated Change Proposal Pending Review"
+		}
+		if ev.Type == "release.waiting_decision" {
+			return "Gate Review Waiting", "Managed Release Waiting at Decision Gate"
 		}
 		return "Managed Event", "Managed Release Event"
 	}
@@ -1116,8 +1176,25 @@ func cardHeaderColor(ev v.DeliveryEvent) string {
 		return "red"
 	case "release.rollback_started":
 		return "purple"
-	case "release.waiting_decision", "operation.waiting_decision", "approval.requested", "application.drift", "application.capacity_warning":
+	case "release.waiting_decision", "operation.waiting_decision", "approval.requested", "application.drift", "application.capacity_warning", "bundle.drift":
 		return "orange"
+	case "run.assessed":
+		// Advisory AI assessments are NEVER green.
+		if ev.Summary != nil && contract.OneOf(ev.Summary.Recommendation, v.RecommendationPause, v.RecommendationRollback, v.RecommendationInvestigate) {
+			return "orange"
+		}
+		return "wathet"
+	case "bundle.registered":
+		return "wathet"
+	case "bundle.applied":
+		if ev.Status == v.Failed || ev.Status == v.Cancelled {
+			return "red"
+		}
+		return "green"
+	case "bundle.repaired":
+		return "green"
+	case "bundle.rolled_back":
+		return "purple"
 	case "application.idle_slot_scaled":
 		if ev.Status == "Blocked" {
 			return "orange"
@@ -1154,6 +1231,321 @@ func cardHeaderColor(ev v.DeliveryEvent) string {
 		return "grey"
 	}
 }
+func isDualPanelEvent(rc RenderContext) bool {
+	if rc.GroundTruth != nil || rc.AIAssessment != nil {
+		return true
+	}
+	return contract.OneOf(rc.Event.Type, "approval.requested", "release.waiting_decision", "operation.waiting_decision", "run.assessed")
+}
+
+type dualPanelData struct {
+	GroundTruth  map[string]any
+	AIAssessment map[string]any
+	GTLines      []string
+	AILines      []string
+}
+
+func formatWindowRemaining(now time.Time, startUTC, endUTC string, open *bool) (windowStr, remaining string) {
+	if startUTC == "" && endUTC == "" {
+		return "", ""
+	}
+	state := "unknown"
+	if open != nil {
+		state = contract.Pick(*open, "OPEN", "CLOSED")
+	}
+	windowStr = fmt.Sprintf("%s-%s UTC [%s]", cleanText(startUTC, 8), cleanText(endUTC, 8), state)
+	if !now.IsZero() && open != nil && *open && len(endUTC) == 5 {
+		if endTod, err := time.Parse("15:04", endUTC); err == nil {
+			endTime := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), endTod.Hour(), endTod.Minute(), 0, 0, time.UTC)
+			if !endTime.After(now.UTC()) {
+				endTime = endTime.Add(24 * time.Hour)
+			}
+			remaining = endTime.Sub(now.UTC()).Truncate(time.Second).String()
+		}
+	}
+	return windowStr, remaining
+}
+
+func formatDeadlineRemaining(now time.Time, dl *time.Time) string {
+	if dl == nil || dl.IsZero() {
+		return ""
+	}
+	if now.IsZero() {
+		return dl.UTC().Format(time.RFC3339)
+	}
+	rem := dl.UTC().Sub(now.UTC())
+	if rem <= 0 {
+		return "EXPIRED (" + dl.UTC().Format(time.RFC3339) + ")"
+	}
+	return fmt.Sprintf("%s (%s)", rem.Truncate(time.Second), dl.UTC().Format(time.RFC3339))
+}
+
+// buildDualPanelData constructs strictly separated immutable control-plane
+// ground truth (Panel 1) and untrusted AI advisory assessment (Panel 2).
+// Credentials are never passed to this function, and AI fields never enter Panel 1.
+func buildDualPanelData(rc RenderContext) dualPanelData {
+	ev := rc.Event
+	now := rc.Now
+	if now.IsZero() {
+		now = ev.At
+	}
+	gt := rc.GroundTruth
+	ai := rc.AIAssessment
+
+	// --- Panel 1: Control-Plane Ground Truth (immutable sources ONLY) ---
+	targetUID, resource, workloadKind, exactDigest, dataCompat, partWave := "", "", "", "", "", ""
+	var diffSummary []string
+	var hooks []HookSnapshot
+	var winStart, winEnd string
+	var winOpen *bool
+	var requireHuman bool
+	deadline := ev.Deadline
+
+	if ev.Summary != nil {
+		resource = ev.Summary.Resource
+		workloadKind = ev.Summary.WorkloadKind
+		dataCompat = ev.Summary.DataCompatibility
+		exactDigest = cmp.Or(ev.Summary.BundleDigest, ev.Summary.Image)
+		if ev.Summary.HookStage != "" || ev.Summary.HookOutcome != "" {
+			hooks = append(hooks, HookSnapshot{
+				Stage:    ev.Summary.HookStage,
+				Template: ev.Summary.Template,
+				Outcome:  ev.Summary.HookOutcome,
+			})
+		}
+	}
+	if exactDigest == "" {
+		exactDigest = ev.Digest
+	}
+	if gt != nil {
+		targetUID = cmp.Or(gt.TargetUID, targetUID)
+		resource = cmp.Or(gt.Resource, resource)
+		workloadKind = cmp.Or(gt.WorkloadKind, workloadKind)
+		exactDigest = cmp.Or(gt.ExactDigest, exactDigest)
+		diffSummary = gt.DiffSummary
+		dataCompat = cmp.Or(gt.DataCompatibility, dataCompat)
+		partWave = cmp.Or(gt.PartitionOrWave, partWave)
+		if len(gt.HookEvidence) > 0 {
+			hooks = gt.HookEvidence
+		}
+		winStart, winEnd, winOpen = gt.WindowStartUTC, gt.WindowEndUTC, gt.WindowOpen
+		requireHuman = gt.RequireHuman
+		if gt.Deadline != nil {
+			deadline = gt.Deadline
+		}
+	}
+	if partWave == "" && ev.StepID != "" {
+		if ev.Iteration > 0 {
+			partWave = fmt.Sprintf("%s#%d", ev.StepID, ev.Iteration)
+		} else {
+			partWave = ev.StepID
+		}
+	}
+	if partWave == "" && ev.Summary != nil && ev.Summary.TrafficPercent != nil {
+		partWave = fmt.Sprintf("traffic=%d%%", *ev.Summary.TrafficPercent)
+	}
+	forwardOnly := dataCompat == v.DataCompatibilityForwardOnly
+	utcWin, remWin := formatWindowRemaining(now, winStart, winEnd, winOpen)
+	remDL := formatDeadlineRemaining(now, deadline)
+
+	gtObj := map[string]any{
+		"title":     "Control-Plane Ground Truth",
+		"immutable": true,
+		"cluster":   cleanText(rc.Cluster, 64),
+		"target":    rc.Target.String(),
+		"eventType": cleanText(ev.Type, 64),
+		"status":    cleanText(cmp.Or(ev.Status, "-"), 48),
+	}
+	contract.PutIf(gtObj, ev.RunID != "", "runId", any(cleanText(ev.RunID, 80)))
+	contract.PutIf(gtObj, ev.Version != "", "version", any(cleanText(ev.Version, 64)))
+	contract.PutIf(gtObj, targetUID != "", "targetUid", any(cleanText(targetUID, 80)))
+	contract.PutIf(gtObj, workloadKind != "", "workloadKind", any(cleanText(workloadKind, 48)))
+	contract.PutIf(gtObj, resource != "", "resource", any(cleanText(resource, 128)))
+	contract.PutIf(gtObj, exactDigest != "", "exactDigest", any(cleanText(exactDigest, 200)))
+	if len(diffSummary) > 0 {
+		cleanDiff := make([]string, 0, min(len(diffSummary), 12))
+		for _, d := range diffSummary[:min(len(diffSummary), 12)] {
+			cleanDiff = append(cleanDiff, cleanText(d, 160))
+		}
+		gtObj["diffSummary"] = cleanDiff
+	}
+	contract.PutIf(gtObj, dataCompat != "", "dataCompatibility", any(cleanText(dataCompat, 32)))
+	contract.PutIf(gtObj, forwardOnly, "forwardOnlyWarning", any(true))
+	contract.PutIf(gtObj, partWave != "", "partitionOrWave", any(cleanText(partWave, 80)))
+	contract.PutIf(gtObj, requireHuman, "requireHuman", any(true))
+	contract.PutIf(gtObj, utcWin != "", "utcWindow", any(utcWin))
+	contract.PutIf(gtObj, remWin != "", "remainingWindow", any(remWin))
+	if deadline != nil && !deadline.IsZero() {
+		gtObj["deadline"] = deadline.UTC().Format(time.RFC3339)
+		contract.PutIf(gtObj, remDL != "", "remainingDeadline", any(remDL))
+	}
+	if len(hooks) > 0 {
+		cleanHooks := make([]map[string]any, 0, min(len(hooks), 8))
+		for _, h := range hooks[:min(len(hooks), 8)] {
+			hm := map[string]any{
+				"stage":    cleanText(h.Stage, 32),
+				"template": cleanText(h.Template, 64),
+				"outcome":  cleanText(h.Outcome, 32),
+			}
+			contract.PutIf(hm, h.Summary != "", "summary", any(cleanText(h.Summary, 200)))
+			if len(h.Metrics) > 0 {
+				mm := make(map[string]string, len(h.Metrics))
+				for k, val := range h.Metrics {
+					mm[cleanText(k, 48)] = cleanText(val, 96)
+				}
+				hm["metrics"] = mm
+			}
+			cleanHooks = append(cleanHooks, hm)
+		}
+		gtObj["hookEvidence"] = cleanHooks
+	}
+
+	var gtMD []string
+	gtMD = append(gtMD, "**[Panel 1] Control-Plane Ground Truth (Immutable)**")
+	gtMD = append(gtMD, fmt.Sprintf("**Cluster:** %s  |  **Target:** `%s`", escLark(rc.Cluster, 64), escLark(rc.Target.String(), 128)))
+	if workloadKind != "" || resource != "" || targetUID != "" {
+		var parts []string
+		if workloadKind != "" {
+			parts = append(parts, "**Workload:** `"+escLark(workloadKind, 48)+"`")
+		}
+		if resource != "" {
+			parts = append(parts, "**Resource:** `"+escLark(resource, 128)+"`")
+		}
+		if targetUID != "" {
+			parts = append(parts, "**UID:** `"+escLark(targetUID, 80)+"`")
+		}
+		gtMD = append(gtMD, strings.Join(parts, "  |  "))
+	}
+	gtMD = append(gtMD, fmt.Sprintf("**Event:** `%s`  |  **Status:** %s", escLark(ev.Type, 64), escLark(cmp.Or(ev.Status, "-"), 48)))
+	if ev.RunID != "" || ev.Version != "" {
+		var parts []string
+		if ev.RunID != "" {
+			parts = append(parts, "**Run ID:** `"+escLark(ev.RunID, 80)+"`")
+		}
+		if ev.Version != "" {
+			parts = append(parts, "**Version:** `"+escLark(ev.Version, 64)+"`")
+		}
+		gtMD = append(gtMD, strings.Join(parts, "  |  "))
+	}
+	if exactDigest != "" {
+		gtMD = append(gtMD, fmt.Sprintf("**Exact Digest:** `%s`", escLark(exactDigest, 200)))
+	}
+	if len(diffSummary) > 0 {
+		var clean []string
+		for _, d := range diffSummary[:min(len(diffSummary), 8)] {
+			clean = append(clean, "`"+escLark(d, 140)+"`")
+		}
+		gtMD = append(gtMD, "**Managed Diff:** "+strings.Join(clean, "; "))
+	}
+	if dataCompat != "" {
+		if forwardOnly {
+			gtMD = append(gtMD, "**DataCompatibility:** ⚠️ **FORWARD-ONLY** (`forwardOnly` — irreversible data; auto-rollback forbidden, freeze on anomaly)")
+		} else {
+			gtMD = append(gtMD, fmt.Sprintf("**DataCompatibility:** `%s`", escLark(dataCompat, 32)))
+		}
+	}
+	if partWave != "" {
+		gtMD = append(gtMD, fmt.Sprintf("**Partition / Wave:** `%s`", escLark(partWave, 80)))
+	}
+	if requireHuman {
+		gtMD = append(gtMD, "**Human Gate:** `requireHuman=true` (ServiceAccounts blocked)")
+	}
+	if len(hooks) > 0 {
+		var hParts []string
+		for _, h := range hooks[:min(len(hooks), 6)] {
+			seg := fmt.Sprintf("%s=%s", escLark(cmp.Or(h.Stage, "hook"), 32), escLark(cmp.Or(h.Outcome, "-"), 32))
+			if h.Template != "" {
+				seg += "(" + escLark(h.Template, 48) + ")"
+			}
+			if h.Summary != "" {
+				seg += ": " + escLark(h.Summary, 120)
+			}
+			if len(h.Metrics) > 0 {
+				var mp []string
+				for _, k := range slices.Sorted(maps.Keys(h.Metrics)) {
+					mp = append(mp, escLark(k, 32)+"="+escLark(h.Metrics[k], 64))
+				}
+				seg += " [" + strings.Join(mp, ", ") + "]"
+			}
+			hParts = append(hParts, seg)
+		}
+		gtMD = append(gtMD, "**Hook Snapshot Evidence (fail-closed):** "+strings.Join(hParts, "; "))
+	}
+	if utcWin != "" || remDL != "" {
+		var wParts []string
+		if utcWin != "" {
+			seg := "**UTC Window:** " + escLark(utcWin, 48)
+			if remWin != "" {
+				seg += " (" + escLark(remWin, 24) + " left)"
+			}
+			wParts = append(wParts, seg)
+		}
+		if remDL != "" {
+			wParts = append(wParts, "**Deadline:** "+escLark(remDL, 64))
+		}
+		gtMD = append(gtMD, strings.Join(wParts, "  |  "))
+	}
+	if ev.Code != "" {
+		gtMD = append(gtMD, fmt.Sprintf("**Code:** `%s`", escLark(ev.Code, 64)))
+	}
+
+	// --- Panel 2: AI Agent Assessment (advisory ONLY — verify independently) ---
+	aiSubj, aiRec, aiSum, aiAt := "", "", "", ""
+	var aiRefs []string
+	if ev.Summary != nil {
+		aiSubj = ev.Summary.AssessedBy
+		aiRec = ev.Summary.Recommendation
+		aiSum = ev.Summary.AssessmentSummary
+	}
+	if ai != nil {
+		aiSubj = cmp.Or(ai.Subject, aiSubj)
+		aiRec = cmp.Or(ai.Recommendation, aiRec)
+		aiSum = cmp.Or(ai.Summary, aiSum)
+		aiRefs = ai.EvidenceRefs
+		aiAt = ai.At
+	}
+	aiObj := map[string]any{
+		"title":        "AI Agent Assessment — verify independently",
+		"advisoryOnly": true,
+	}
+	contract.PutIf(aiObj, aiSubj != "", "subject", any(cleanText(aiSubj, 128)))
+	contract.PutIf(aiObj, aiRec != "", "recommendation", any(cleanText(aiRec, 32)))
+	contract.PutIf(aiObj, aiSum != "", "summary", any(cleanText(aiSum, 512)))
+	if len(aiRefs) > 0 {
+		cleanRefs := make([]string, 0, min(len(aiRefs), 8))
+		for _, ref := range aiRefs[:min(len(aiRefs), 8)] {
+			cleanRefs = append(cleanRefs, cleanText(ref, 256))
+		}
+		aiObj["evidenceRefs"] = cleanRefs
+	}
+	contract.PutIf(aiObj, aiAt != "", "at", any(cleanText(aiAt, 40)))
+
+	var aiMD []string
+	aiMD = append(aiMD, "**[Panel 2] AI Agent Assessment — verify independently**")
+	if aiSubj == "" && aiRec == "" && aiSum == "" && len(aiRefs) == 0 {
+		aiMD = append(aiMD, "_No AI agent assessment attached yet._")
+	} else {
+		if aiSubj != "" {
+			aiMD = append(aiMD, fmt.Sprintf("**Agent Subject:** `%s`", escLark(aiSubj, 128)))
+		}
+		if aiRec != "" {
+			aiMD = append(aiMD, fmt.Sprintf("**Recommendation:** `%s`", escLark(aiRec, 32)))
+		}
+		if aiSum != "" {
+			aiMD = append(aiMD, fmt.Sprintf("**Summary:** %s", escLark(aiSum, 512)))
+		}
+		if len(aiRefs) > 0 {
+			var refs []string
+			for _, ref := range aiRefs[:min(len(aiRefs), 8)] {
+				refs = append(refs, "`"+escLark(ref, 256)+"`")
+			}
+			aiMD = append(aiMD, "**Evidence Refs:** "+strings.Join(refs, ", "))
+		}
+	}
+
+	return dualPanelData{GroundTruth: gtObj, AIAssessment: aiObj, GTLines: gtMD, AILines: aiMD}
+}
+
 func renderFeishuPayload(rc RenderContext) map[string]any {
 	ev := rc.Event
 	_, banner := eventVerificationBanner(ev)
@@ -1164,6 +1556,42 @@ func renderFeishuPayload(rc RenderContext) map[string]any {
 	}
 	title = cleanText(title, 140)
 	footer := fmt.Sprintf("Event ID: %s | Policy: %s/%s", cleanText(ev.ID, 80), cleanText(rc.Policy, 63), cleanText(rc.Destination, 63))
+
+	if isDualPanelEvent(rc) {
+		dp := buildDualPanelData(rc)
+		if rc.Template == "summary" {
+			lines := []string{title, banner, "--- Control-Plane Ground Truth (Immutable) ---"}
+			lines = append(lines, dp.GTLines[1:]...)
+			lines = append(lines, "--- AI Agent Assessment (verify independently) ---")
+			lines = append(lines, dp.AILines[1:]...)
+			lines = append(lines, footer)
+			return map[string]any{
+				"msg_type": "text",
+				"content":  map[string]any{"text": strings.Join(lines, "\n")},
+			}
+		}
+		panel1 := append([]string{"**" + escLark(banner, 200) + "**"}, dp.GTLines...)
+		headerColor := cardHeaderColor(ev)
+		if ev.Type == "run.assessed" && headerColor == "wathet" && rc.AIAssessment != nil && contract.OneOf(rc.AIAssessment.Recommendation, v.RecommendationPause, v.RecommendationRollback, v.RecommendationInvestigate) {
+			headerColor = "orange"
+		}
+		return map[string]any{
+			"msg_type": "interactive",
+			"card": map[string]any{
+				"config": map[string]any{"wide_screen_mode": true},
+				"header": map[string]any{
+					"template": headerColor,
+					"title":    map[string]any{"tag": "plain_text", "content": title},
+				},
+				"elements": []any{
+					map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": strings.Join(panel1, "\n")}},
+					map[string]any{"tag": "hr"},
+					map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": strings.Join(dp.AILines, "\n")}},
+					map[string]any{"tag": "note", "elements": []any{map[string]any{"tag": "plain_text", "content": footer}}},
+				},
+			},
+		}
+	}
 
 	if rc.Template == "summary" {
 		var lines []string
@@ -1177,6 +1605,9 @@ func renderFeishuPayload(rc RenderContext) map[string]any {
 		}
 		if ev.Summary != nil && ev.Summary.Image != "" {
 			lines = append(lines, "Image: "+cleanText(ev.Summary.Image, 160))
+		}
+		if ev.Summary != nil && ev.Summary.BundleDigest != "" {
+			lines = append(lines, "BundleDigest: "+cleanText(ev.Summary.BundleDigest, 160))
 		}
 		if ev.Code != "" {
 			lines = append(lines, "Code: "+cleanText(ev.Code, 64))
@@ -1213,6 +1644,15 @@ func renderFeishuPayload(rc RenderContext) map[string]any {
 		}
 		if s.Image != "" {
 			md = append(md, fmt.Sprintf("**Image:** `%s`", escLark(s.Image, 160)))
+		}
+		if s.BundleVersion != "" {
+			md = append(md, fmt.Sprintf("**Bundle Version:** `%s`", escLark(s.BundleVersion, 64)))
+		}
+		if s.BundleDigest != "" {
+			md = append(md, fmt.Sprintf("**Bundle Digest:** `%s`", escLark(s.BundleDigest, 160)))
+		}
+		if s.DataCompatibility != "" {
+			md = append(md, fmt.Sprintf("**DataCompatibility:** `%s`", escLark(s.DataCompatibility, 32)))
 		}
 		if s.Template != "" {
 			md = append(md, fmt.Sprintf("**Template:** `%s`", escLark(s.Template, 64)))
@@ -1284,6 +1724,9 @@ func (s *FeishuSink) Deliver(ctx context.Context, creds ResolvedCreds, rc Render
 		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
 	}
 	rc.Event.Hook, rc.Event.Routes = "", nil
+	if rc.Now.IsZero() && s.Now != nil {
+		rc.Now = s.Now()
+	}
 	payload := renderFeishuPayload(rc)
 	if creds.SigningSecret != "" {
 		nowFn := s.Now
@@ -1345,18 +1788,8 @@ func (s *WebhookSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
 	}
 	return nil
 }
-func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult {
-	u, err := url.Parse(creds.URL)
-	if err != nil || s.ValidateURL(u, creds) != nil {
-		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
-	}
-	allowPrivate := creds.CAPEM != ""
-	client, cerr := buildNotificationClient(s.Egress, creds, allowPrivate, u.Hostname(), rc.TimeoutSeconds)
-	if cerr != nil {
-		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
-	}
-	rc.Event.Hook, rc.Event.Routes = "", nil
-	var payload any
+func renderWebhookPayload(rc RenderContext) map[string]any {
+	var payload map[string]any
 	if rc.Template == "summary" {
 		badge, banner := eventVerificationBanner(rc.Event)
 		payload = map[string]any{
@@ -1382,6 +1815,30 @@ func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc Rende
 			"policy":  map[string]string{"name": rc.Policy, "destination": rc.Destination},
 		}
 	}
+	if isDualPanelEvent(rc) {
+		dp := buildDualPanelData(rc)
+		payload["panels"] = map[string]any{
+			"controlPlaneGroundTruth": dp.GroundTruth,
+			"aiAgentAssessment":       dp.AIAssessment,
+		}
+	}
+	return payload
+}
+func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult {
+	u, err := url.Parse(creds.URL)
+	if err != nil || s.ValidateURL(u, creds) != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	allowPrivate := creds.CAPEM != ""
+	client, cerr := buildNotificationClient(s.Egress, creds, allowPrivate, u.Hostname(), rc.TimeoutSeconds)
+	if cerr != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	rc.Event.Hook, rc.Event.Routes = "", nil
+	if rc.Now.IsZero() && s.Now != nil {
+		rc.Now = s.Now()
+	}
+	payload := renderWebhookPayload(rc)
 	data, merr := json.Marshal(payload)
 	if merr != nil {
 		return DeliveryResult{FailureCode: "EncodeFailed", Retryable: false}

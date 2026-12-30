@@ -233,3 +233,59 @@ func TestTargetAbsenceRequiresCompleteList(t *testing.T) {
 		}
 	}
 }
+
+func TestKubeManifestBundleCRUD(t *testing.T) {
+	const bundlePath = "/proxy/apis/" + v.Group + "/" + v.Version + "/namespaces/test/" + Bundles
+	if Kinds[Bundles] != "ManifestBundle" {
+		t.Fatalf("Kinds[Bundles] = %q, want ManifestBundle", Kinds[Bundles])
+	}
+	spec := v.ManifestBundle{
+		Target:      v.Target{Namespace: "shop", App: "infra"},
+		Source:      v.BundleSource{Repository: "registry.example.org/platform/shop-infra", TagPattern: "v[0-9]+"},
+		Scope:       v.BundleScope{Namespaces: []string{"shop"}, AllowedGVKs: []v.GVK{{Group: "", Version: "v1", Kind: "ConfigMap"}}},
+		PrunePolicy: v.PrunePolicyManual,
+		Approval:    v.ApprovalPolicy{Mode: "independent", RequireHuman: true, TTLSeconds: 1800},
+	}
+	var savedSpec json.RawMessage
+	db := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST " + bundlePath:
+			var body struct {
+				APIVersion, Kind string
+				Metadata         metav1.ObjectMeta
+				Spec             json.RawMessage
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.APIVersion != v.Group+"/"+v.Version || body.Kind != "ManifestBundle" || body.Metadata.Name != "shop.infra" {
+				t.Errorf("unexpected ManifestBundle create: %+v", body)
+			}
+			savedSpec = body.Spec
+			fmt.Fprintf(w, `{"apiVersion":"agentcd.io/v1alpha1","kind":"ManifestBundle","metadata":{"name":"shop.infra","uid":"ub1","resourceVersion":"1"},"spec":%s}`, savedSpec)
+		case "GET " + bundlePath + "/shop.infra":
+			fmt.Fprintf(w, `{"apiVersion":"agentcd.io/v1alpha1","kind":"ManifestBundle","metadata":{"name":"shop.infra","uid":"ub1","resourceVersion":"1"},"spec":%s}`, savedSpec)
+		case "GET " + bundlePath:
+			fmt.Fprintf(w, `{"apiVersion":"agentcd.io/v1alpha1","kind":"ManifestBundleList","metadata":{},"items":[{"metadata":{"name":"shop.infra","uid":"ub1","resourceVersion":"1"},"spec":%s}]}`, savedSpec)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(400)
+		}
+	})
+	rec, err := db.Create(t.Context(), Bundles, "shop.infra", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.Get(t.Context(), Bundles, "shop.infra")
+	if err != nil || got.UID != rec.UID {
+		t.Fatalf("Get ManifestBundle failed: %+v %v", got, err)
+	}
+	var decoded v.ManifestBundle
+	if err := got.Decode(&decoded, nil); err != nil || decoded.Target != spec.Target || !decoded.Approval.RequireHuman || decoded.PrunePolicy != v.PrunePolicyManual {
+		t.Fatalf("decoded ManifestBundle mismatch: %+v %v", decoded, err)
+	}
+	rows, err := db.List(t.Context(), Bundles)
+	if err != nil || len(rows) != 1 || rows[0].Name != "shop.infra" {
+		t.Fatalf("List ManifestBundles failed: %+v %v", rows, err)
+	}
+}

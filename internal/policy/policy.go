@@ -17,7 +17,9 @@ import (
 	"agentcd/internal/workflow"
 )
 
-const kDep, kSvc, kRt, kCfg, kIng, kGw, kSec = 0, 1, 2, 3, 4, 5, 6
+const kDep, kSvc, kRt, kCfg, kIng, kGw, kSec, kSts, kDS, kCR, kBnd = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+
+var fixedResourceKinds = [11]string{"Deployment", "Service", "HTTPRoute", "ConfigMap", "Ingress", "Gateway", "Secret", "StatefulSet", "DaemonSet", "CustomResource", "ManifestBundle"}
 
 type (
 	M     = map[string]any
@@ -35,7 +37,8 @@ type (
 	compiledRule struct {
 		v.Rule
 		ns, app, act, img, host strSet
-		res                     [7]strSet
+		res                     [11]strSet
+		dynRes                  map[string]strSet
 	}
 	compiledDoc struct {
 		key     [3]string
@@ -87,8 +90,16 @@ func compileDoc(row store.Record) (*compiledDoc, error) {
 	doc.snap = &snapshot{docs: []*compiledDoc{doc}}
 	for i, r := range spec.Rules {
 		doc.rules[i] = compiledRule{Rule: r, ns: makeSet(r.Namespaces), app: makeSet(r.Apps), act: makeSet(r.Actions), img: makeSet(r.Images), host: makeSet(r.Hosts)}
-		for ri, k := range [7]string{"Deployment", "Service", "HTTPRoute", "ConfigMap", "Ingress", "Gateway", "Secret"} {
+		for ri, k := range fixedResourceKinds {
 			doc.rules[i].res[ri] = makeSet(r.Resources[k])
+		}
+		for k, vals := range r.Resources {
+			if !slices.Contains(fixedResourceKinds[:], k) && len(vals) > 0 {
+				if doc.rules[i].dynRes == nil {
+					doc.rules[i].dynRes = make(map[string]strSet)
+				}
+				doc.rules[i].dynRes[k] = makeSet(vals)
+			}
 		}
 		for _, sub := range r.Subjects {
 			doc.bySub[sub] = append(doc.bySub[sub], i)
@@ -179,11 +190,57 @@ func (r *compiledRule) jobFor(t v.Target, name string) *v.JobTemplate {
 		return nil
 	}
 	j, x := &r.Jobs[i], JobEffect(r.Jobs[i])
+	if j.ReadOnly && (j.Purpose != "check" || j.Direct || j.RequireEvidence || x.Type != "none" || x.Reversibility != "notApplicable" || x.Verification != "jobExit") {
+		return nil
+	}
 	return c.Pick((j.BoundTarget == nil || *j.BoundTarget == t) && workflow.Name(j.Name) && workflow.Name(j.ServiceAccount) && PinnedImage(j.Image) && c.OneOf(j.Purpose, "check", "migration") && strings.HasPrefix(j.Interpreter, "/") && !strings.Contains(j.Interpreter, "\x00") && j.Script != "" && len(j.Script) <= 16<<10 && !strings.Contains(j.Script, "\x00") && (!j.Direct || j.BoundTarget != nil) && r.validSecretRefs(j.SecretRefs) && len(x.Instructions) <= 256 && !strings.ContainsAny(x.Instructions, "\x00\r\n") && (x.Verification == "externalReceipt" || x.Verification == "jobExit" && !j.RequireEvidence && !j.Direct && j.Purpose != "migration" && x.Type == "none") && (x.Type == "none" && !j.Direct && j.Purpose != "migration" && x.Reversibility == "notApplicable" || c.OneOf(x.Type, "cluster", "database", "external") && c.OneOf(x.Reversibility, "compensatable", "irreversible")), j, nil)
+}
+func (r *compiledRule) allowsImage(img string) bool {
+	if r.img.has(img) {
+		return true
+	}
+	repo, _, _ := strings.Cut(img, "@")
+	return PinnedImage(img) && (r.img.has(repo+"@sha256:*") || r.img.has("*@sha256:*"))
+}
+func (r *compiledRule) allowsCR(a *v.Action) bool {
+	if a.Name == "" || a.ResourceKind == "" || strings.EqualFold(a.ResourceKind, "Secret") || strings.Contains(a.ResourceKind, "*") || strings.Contains(a.APIVersion, "*") {
+		return false
+	}
+	if a.APIVersion != "" {
+		group, ver, ok := strings.Cut(a.APIVersion, "/")
+		if !ok {
+			group, ver = "", a.APIVersion
+		}
+		if v.IsForbiddenBundleGVK(v.GVK{Group: group, Version: ver, Kind: a.ResourceKind}) {
+			return false
+		}
+	}
+	if r.res[kCR].has(a.Name) {
+		return true
+	}
+	if s, ok := r.dynRes[a.ResourceKind]; ok && s.has(a.Name) {
+		return true
+	}
+	if a.APIVersion != "" {
+		if s, ok := r.dynRes[a.APIVersion+"/"+a.ResourceKind]; ok && s.has(a.Name) {
+			return true
+		}
+	}
+	return false
 }
 func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 	at := a.Type
-	if !r.act.has(at) || at == "job" && r.jobFor(*t, a.Template) == nil {
+	if at == "job" {
+		j := r.jobFor(*t, a.Template)
+		if j == nil {
+			return false
+		}
+		if r.act.has("job") {
+			return true
+		}
+		return r.act.has("job:readOnly") && j.ReadOnly
+	}
+	if !r.act.has(at) {
 		return false
 	}
 	// Existing wildcard grants must not silently opt into template reconciliation.
@@ -192,19 +249,74 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 			(a.Name == "" || slices.Contains(r.Resources["Deployment"], a.Name)) &&
 			(a.Secret == "" || slices.Contains(r.Resources["Secret"], a.Secret))
 	}
-	dep := at == "observe" || at == "deploy" || at == "ready" || at == "scale" || at == "image" || at == "configure" || at == "restart"
-	if dep && !r.res[kDep].has(a.Name) || !dep && ((at == "service" || at == "endpoints") && !r.res[kSvc].has(a.Name) || (at == "traffic" || at == "routeReady") && !r.res[kRt].has(a.Name) || at == "config" && !r.res[kCfg].has(a.Name) || at == "ingress" && !r.res[kIng].has(a.Name)) {
+	switch at {
+	case "observe", "deploy", "ready", "scale", "image", "configure", "restart":
+		if !r.res[kDep].has(a.Name) {
+			return false
+		}
+	case "service", "endpoints":
+		if !r.res[kSvc].has(a.Name) {
+			return false
+		}
+	case "traffic", "routeReady":
+		if !r.res[kRt].has(a.Name) {
+			return false
+		}
+	case "config":
+		if !r.res[kCfg].has(a.Name) {
+			return false
+		}
+	case "ingress":
+		if !r.res[kIng].has(a.Name) {
+			return false
+		}
+	case "statefulPatch", "statefulPartition", "statefulReady":
+		if !r.res[kSts].has(a.Name) {
+			return false
+		}
+	case "crPatch", "crReady":
+		if !r.allowsCR(a) {
+			return false
+		}
+	case "daemonPatch", "daemonWave":
+		if !r.res[kDS].has(a.Name) {
+			return false
+		}
+	case "bundleApply":
+		if !r.res[kBnd].has(cmp.Or(a.Name, t.App)) {
+			return false
+		}
+	case "bundlePlan", "bundleRegister", "bundleAdopt", "bundleRepair", "bundleRollback":
+		if a.Name != "" {
+			if !r.res[kBnd].has(a.Name) {
+				return false
+			}
+		} else if len(r.res[kBnd]) > 0 {
+			if !r.res[kBnd].has(t.App) {
+				return false
+			}
+		} else if !slices.Contains(r.Actions, at) {
+			return false
+		}
+	}
+	if a.Partition != nil && *a.Partition < 0 {
 		return false
-	} else if a.Traffic == nil && a.Replicas == nil && (len(a.Image)|len(a.Host)|len(a.ConfigMap)|len(a.Secret)|len(a.Service)) == 0 {
+	}
+	if a.BundleDigest != "" {
+		if !workflow.ValidBundleDigestRef(a.BundleDigest) {
+			return false
+		}
+		if strings.Contains(a.BundleDigest, "@") && len(r.Images) > 0 && !r.allowsImage(a.BundleDigest) {
+			return false
+		}
+	}
+	if a.Traffic == nil && a.Replicas == nil && (len(a.Image)|len(a.Host)|len(a.ConfigMap)|len(a.Secret)|len(a.Service)) == 0 {
 		return true
 	} else if tr, l := a.Traffic, r.TrafficLimits; tr != nil && (l != nil && (l.MaxPercent < 0 || l.MaxPercent > 100 || l.StableService == "" || l.CandidateService == "" || l.StableService == l.CandidateService || l.Gate != nil && (l.Gate.AfterPercent < 0 || l.Gate.AfterPercent > l.MaxPercent) || tr.Percent == nil && (tr.StableService != tr.CandidateService || tr.StableService != l.StableService && tr.StableService != l.CandidateService) || tr.Percent != nil && (*tr.Percent < 0 || *tr.Percent > l.MaxPercent || tr.StableService != l.StableService || tr.CandidateService != l.CandidateService || tr.Header != nil && (l.Header == nil || *tr.Header != *l.Header))) || !r.res[kGw].has(tr.Gateway) || !r.res[kSvc].has(tr.StableService) || !r.res[kSvc].has(tr.CandidateService)) {
 		return false
 	}
-	if a.Image != "" && !r.img.has(a.Image) {
-		repo, _, _ := strings.Cut(a.Image, "@")
-		if !PinnedImage(a.Image) || !r.img.has(repo+"@sha256:*") && !r.img.has("*@sha256:*") {
-			return false
-		}
+	if a.Image != "" && !r.allowsImage(a.Image) {
+		return false
 	}
 	return (a.Replicas == nil || *a.Replicas >= 0 && r.MaxReplicas > 0 && *a.Replicas <= r.MaxReplicas) && (a.Host == "" || r.host.has(a.Host)) && (a.ConfigMap == "" || r.res[kCfg].has(a.ConfigMap)) && (a.Secret == "" || r.res[kSec].has(a.Secret)) && (a.Service == "" || r.res[kSvc].has(a.Service))
 }
@@ -290,10 +402,16 @@ func Describe(p Access, actor string, t v.Target) ([]M, error) {
 	out := []M{}
 	s.eachRule(actor, &t, func(_ *compiledDoc, cr *compiledRule) bool {
 		jobs := []M{}
-		c.Each(c.Pick(cr.act.has("job"), cr.Jobs, nil), func(j v.JobTemplate) {
-			c.DoIf(cr.jobFor(t, j.Name) != nil, func() {
+		allowAllJobs := cr.act.has("job")
+		allowROJobs := cr.act.has("job:readOnly")
+		c.Each(c.Pick(allowAllJobs || allowROJobs, cr.Jobs, nil), func(j v.JobTemplate) {
+			c.DoIf(cr.jobFor(t, j.Name) != nil && (allowAllJobs || j.ReadOnly), func() {
 				e := JobEffect(j)
-				jobs = append(jobs, M{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e})
+				entry := M{"name": j.Name, "purpose": j.Purpose, "requireEvidence": e.Verification == "externalReceipt", "effect": e}
+				if j.ReadOnly {
+					entry["readOnly"] = true
+				}
+				jobs = append(jobs, entry)
 			})
 		})
 		out = append(out, M{"jobTemplates": jobs, "actions": cr.Actions, "resources": cr.Resources, "images": cr.Images, "hosts": cr.Hosts, "maxReplicas": cr.MaxReplicas, "trafficLimits": cr.TrafficLimits})
@@ -333,6 +451,114 @@ func HookTemplateEligible(j *v.JobTemplate) bool {
 	}
 	x := JobEffect(*j)
 	return j.Purpose == "check" && !j.Direct && !j.RequireEvidence && x.Type == "none" && x.Reversibility == "notApplicable" && x.Verification == "jobExit"
+}
+func JobIsReadOnly(j *v.JobTemplate) bool {
+	return j != nil && j.ReadOnly && HookTemplateEligible(j)
+}
+
+// IsHumanActor checks whether actor is a verified human principal.
+// Hard security invariant: empty, system:anonymous, system:serviceaccount:*
+// (including whitespace/case variants), and callers in system:serviceaccounts*
+// groups are ALWAYS non-human regardless of context or HumanPolicy configuration.
+func IsHumanActor(ctx context.Context, hp *v.HumanPolicy, actor string, groups []string) bool {
+	if v.IsNonHumanSubject(actor) {
+		return false
+	}
+	for _, g := range groups {
+		lg := strings.ToLower(strings.TrimSpace(g))
+		if lg == "system:serviceaccounts" || strings.HasPrefix(lg, "system:serviceaccounts:") {
+			return false
+		}
+	}
+	if v.ContextIsHuman(ctx, actor) {
+		return true
+	}
+	return hp != nil && hp.IsHuman(actor, groups)
+}
+
+// RequireHumanAuthority enforces approval.requireHuman against the authenticated
+// Principal attached to ctx. Non-human callers and ServiceAccounts always receive
+// 403 HUMAN_APPROVAL_REQUIRED.
+func RequireHumanAuthority(ctx context.Context, pol v.ApprovalPolicy, actor string) error {
+	if !pol.RequireHuman {
+		return nil
+	}
+	if v.IsNonHumanSubject(actor) || !v.ContextIsHuman(ctx, actor) {
+		return v.Err(403, v.CodeHumanApprovalRequired, "human approval is required; %q is not a verified human principal", actor)
+	}
+	return nil
+}
+
+// RequireHumanSubject enforces approval.requireHuman given an explicit isHuman
+// classification while unconditionally rejecting ServiceAccount/anonymous subjects.
+func RequireHumanSubject(pol v.ApprovalPolicy, actor string, isHuman bool) error {
+	if !pol.RequireHuman {
+		return nil
+	}
+	if !isHuman || v.IsNonHumanSubject(actor) {
+		return v.Err(403, v.CodeHumanApprovalRequired, "human approval is required; %q is not a verified human principal", actor)
+	}
+	return nil
+}
+
+// RequireHumanForPrune enforces that ManifestBundle prune=true always requires
+// a verified human principal, even if pol.RequireHuman was not set.
+func RequireHumanForPrune(ctx context.Context, pol v.ApprovalPolicy, prune bool, actor string) error {
+	if prune {
+		pol.RequireHuman = true
+	}
+	return RequireHumanAuthority(ctx, pol, actor)
+}
+
+// CheckJobAccess verifies both ReleasePolicy authorization for template and the
+// readOnly/human-authority boundary when approval.requireHuman is enabled.
+// Read-only diagnostic JobTemplates remain callable by AI Agents; mutating jobs
+// require human authority when RequireHuman is true.
+func CheckJobAccess(ctx context.Context, p Access, pol v.ApprovalPolicy, actor string, t v.Target, template string) (Grant, error) {
+	g, err := p.Check(ctx, actor, t, v.Action{Type: "job", Template: template})
+	if err != nil {
+		return Grant{}, err
+	}
+	if JobIsReadOnly(g.Job) {
+		return g, nil
+	}
+	if err := RequireHumanAuthority(ctx, pol, actor); err != nil {
+		return Grant{}, err
+	}
+	return g, nil
+}
+
+// CheckBundleGVKs enforces ManifestBundle allowedGVKs security invariants:
+// explicit allowlist (forbidding "*") and hard-forbidding plaintext v1/Secret.
+func CheckBundleGVKs(b v.ManifestBundle, gvks []v.GVK) error {
+	if err := workflow.ValidateAllowedGVKs(b.Scope.AllowedGVKs); err != nil {
+		return v.Err(403, v.CodeUnsupportedResource, "%s", err.Error())
+	}
+	for _, gvk := range gvks {
+		if v.IsForbiddenBundleGVK(gvk) {
+			return v.Err(403, v.CodeUnsupportedResource, "ManifestBundle forbids %s", gvk)
+		}
+		if !workflow.BundleAllowsGVK(b, gvk) {
+			return v.Err(403, v.CodeUnsupportedResource, "GVK %s is not permitted by ManifestBundle allowedGVKs", gvk)
+		}
+	}
+	return nil
+}
+
+// CheckBundleAccess enforces ReleasePolicy authorization for a bundle action
+// and validates all target GVKs against ManifestBundle allowedGVKs invariants.
+func CheckBundleAccess(ctx context.Context, p Access, actor string, b v.ManifestBundle, actionType string, gvks []v.GVK) (Grant, error) {
+	if !c.OneOf(actionType, "bundleApply", "bundlePlan", "bundleRegister", "bundleAdopt", "bundleRepair", "bundleRollback") {
+		return Grant{}, v.Err(403, "FORBIDDEN", "unsupported bundle action %q", actionType)
+	}
+	g, err := p.Check(ctx, actor, b.Target, v.Action{Type: actionType, Name: b.Target.App})
+	if err != nil {
+		return Grant{}, err
+	}
+	if err := CheckBundleGVKs(b, gvks); err != nil {
+		return Grant{}, err
+	}
+	return g, nil
 }
 func TemplateRisks(_ context.Context, p Access, who string, t v.Target) (risks []v.TemplateRisk, err error) {
 	s, _ := p.(*snapshot)
@@ -399,8 +625,65 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 		})
 	case "Ingress":
 		need(c.As[string](f["host"]) != "" && c.As[string](f["service"]) != "", v.Action{Type: "ingress", Name: res.Name, Host: c.As[string](f["host"]), Service: c.As[string](f["service"])})
+	case "StatefulSet":
+		has := func(ks ...string) bool {
+			return slices.ContainsFunc(ks, func(k string) bool {
+				_, ok := f[k]
+				return ok
+			})
+		}
+		if has("image", "replicas", "envFrom", "container") || ch.Created {
+			act := v.Action{Type: "statefulPatch", Name: res.Name, Image: c.As[string](f["image"])}
+			need(!has("image") || act.Image != "", v.Action{})
+			if rep, ok := f["replicas"]; ok {
+				n, valid := exactInt(rep)
+				need(valid && n >= 0, v.Action{})
+				act.Replicas = &n
+			}
+			need(true, act)
+			need(f["envFrom"] == nil || c.As[[]any](f["envFrom"]) != nil, v.Action{})
+			c.Each(c.As[[]any](f["envFrom"]), func(e any) {
+				need(true, v.Action{Type: "statefulPatch", Name: res.Name, Secret: mStr(c.As[M](e)["secretRef"], "name"), ConfigMap: mStr(c.As[M](e)["configMapRef"], "name")})
+			})
+		}
+		if part, ok := f["partition"]; ok {
+			n, valid := exactInt(part)
+			need(valid && n >= 0, v.Action{Type: "statefulPartition", Name: res.Name, Partition: &n})
+		} else if !has("image", "replicas", "envFrom", "container") && !ch.Created {
+			need(false, v.Action{})
+		}
+	case "DaemonSet":
+		has := func(ks ...string) bool {
+			return slices.ContainsFunc(ks, func(k string) bool {
+				_, ok := f[k]
+				return ok
+			})
+		}
+		if has("image", "envFrom", "container") || ch.Created {
+			act := v.Action{Type: "daemonPatch", Name: res.Name, Image: c.As[string](f["image"])}
+			need(!has("image") || act.Image != "", v.Action{})
+			need(true, act)
+			need(f["envFrom"] == nil || c.As[[]any](f["envFrom"]) != nil, v.Action{})
+			c.Each(c.As[[]any](f["envFrom"]), func(e any) {
+				need(true, v.Action{Type: "daemonPatch", Name: res.Name, Secret: mStr(c.As[M](e)["secretRef"], "name"), ConfigMap: mStr(c.As[M](e)["configMapRef"], "name")})
+			})
+		}
+		if _, ok := f["wave"]; ok {
+			need(true, v.Action{Type: "daemonWave", Name: res.Name})
+		} else if !has("image", "envFrom", "container") && !ch.Created {
+			need(false, v.Action{})
+		}
+	case "ManifestBundle":
+		dig := c.As[string](f["bundleDigest"])
+		need(dig != "" && workflow.ValidBundleDigestRef(dig), v.Action{Type: "bundleApply", Name: res.Name, BundleDigest: dig})
 	default:
-		need(false, v.Action{})
+		apiVer := c.As[string](f["apiVersion"])
+		if apiVer != "" && workflow.ValidCRAPIVersion(apiVer) && workflow.ValidK8sKind(res.Kind) && !strings.EqualFold(res.Kind, "Secret") {
+			img := c.As[string](f["image"])
+			need(true, v.Action{Type: "crPatch", Name: res.Name, APIVersion: apiVer, ResourceKind: res.Kind, Image: img})
+		} else {
+			need(false, v.Action{})
+		}
 	}
 	return nil
 }

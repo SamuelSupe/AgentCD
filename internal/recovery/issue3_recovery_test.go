@@ -87,7 +87,7 @@ func TestManagementV3BackupRestoreIncludesNotificationResourcesAndAppLabels(t *t
 	tgt := v.Target{Namespace: "production", App: "checkout"}
 	cutoff := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 
-	// Seed NotificationPolicy, DeliveryApplication (with spec.labels), NotificationDelivery, and Targets (including retention-cutoff).
+	// Seed NotificationPolicy, DeliveryApplication (with spec.labels), ManifestBundle, NotificationDelivery, and Targets (including retention-cutoff).
 	if _, err := src.Create(ctx, store.NotificationPolicies, "prod-alerts", v.NotificationPolicy{
 		Targets: v.NotificationTargets{Namespaces: []string{"production"}, MatchLabels: map[string]string{"tier": "critical"}},
 		Destinations: []v.NotificationDestination{
@@ -103,6 +103,20 @@ func TestManagementV3BackupRestoreIncludesNotificationResourcesAndAppLabels(t *t
 		Slots:    []v.Slot{{Deployment: "checkout-blue", Track: "blue"}, {Deployment: "checkout-green", Track: "green"}},
 		Versions: []v.Artifact{{Version: "v1", Image: "ghcr.io/acme/checkout:v1", Replicas: 2}},
 		Risk:     v.RiskPolicy{OnBreach: "rollback", MaxStepPercent: 100, MaxReplicas: 10, MaxScaleDelta: 5, MaxChangedResources: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bundleTarget := v.Target{Namespace: "production", App: "infra"}
+	if _, err := src.Create(ctx, store.Bundles, "production.infra", v.ManifestBundle{
+		Target: bundleTarget,
+		Labels: map[string]string{"tier": "platform"},
+		Source: v.BundleSource{Repository: "registry.example.org/platform/prod-infra", TagPattern: "v[0-9]+\\.[0-9]+\\.[0-9]+"},
+		Scope: v.BundleScope{
+			Namespaces:  []string{"production"},
+			AllowedGVKs: []v.GVK{{Group: "", Version: "v1", Kind: "ConfigMap"}, {Group: "policy", Version: "v1", Kind: "PodDisruptionBudget"}},
+		},
+		PrunePolicy: v.PrunePolicyManual,
+		Approval:    v.ApprovalPolicy{Mode: "independent", RequireHuman: true, TTLSeconds: 1800},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,13 +151,13 @@ func TestManagementV3BackupRestoreIncludesNotificationResourcesAndAppLabels(t *t
 		t.Fatal(err)
 	}
 
-	// Capture -> Save -> Load -> Verify management-v3 format & all 11 collections.
+	// Capture -> Save -> Load -> Verify management-v3 format & all 12 collections (including ManifestBundle).
 	snap, err := capture(ctx, src, "prod-cluster", "uid-1", "agentcd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Format != "agentcd.io/management-v3" || len(snap.Records) != 11 {
-		t.Fatalf("unexpected snapshot format=%q len=%d", snap.Format, len(snap.Records))
+	if snap.Format != "agentcd.io/management-v3" || len(snap.Records) != len(store.Kinds) {
+		t.Fatalf("unexpected snapshot format=%q len=%d want=%d", snap.Format, len(snap.Records), len(store.Kinds))
 	}
 	path := filepath.Join(t.TempDir(), "snap-v3.json")
 	if err := snap.save(path); err != nil {
@@ -179,6 +193,21 @@ func TestManagementV3BackupRestoreIncludesNotificationResourcesAndAppLabels(t *t
 	}
 	if restoredApp.Labels["tier"] != "critical" || restoredApp.Labels["team"] != "payments" {
 		t.Fatalf("cold backup/restore lost DeliveryApplication.spec.labels: %+v", restoredApp.Labels)
+	}
+	restoredBundleRow, err := dst.Get(ctx, store.Bundles, "production.infra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restoredBundle v.ManifestBundle
+	if err := restoredBundleRow.Decode(&restoredBundle, nil); err != nil {
+		t.Fatal(err)
+	}
+	if restoredBundle.Target != bundleTarget || restoredBundle.PrunePolicy != v.PrunePolicyManual || !restoredBundle.Approval.RequireHuman || len(restoredBundle.Scope.AllowedGVKs) != 2 {
+		t.Fatalf("cold backup/restore lost ManifestBundle fields: %+v", restoredBundle)
+	}
+	bundleIdx := slices.Index(dst.createOrder, store.Bundles)
+	if bundleIdx < 0 || bundleIdx >= tgtIdx {
+		t.Fatalf("ManifestBundle restore ordering violated: Bundles=%d Targets=%d (order=%v)", bundleIdx, tgtIdx, dst.createOrder)
 	}
 	restoredND, err := dst.Get(ctx, store.NotificationDeliveries, ndName)
 	if err != nil {
@@ -266,5 +295,69 @@ func TestManagementV2BackwardCompatibleLoadAndRestore(t *testing.T) {
 	loaded.Records[store.Targets][0].Status = json.RawMessage(`{"cutoff":"2026-12-26T00:00:00Z"}`)
 	if err := loaded.verify(); err == nil {
 		t.Fatal("tampered v2 snapshot passed verify")
+	}
+}
+
+func TestManagementV3Legacy11KindsBackwardCompatibleAndManifestBundleConflict(t *testing.T) {
+	ctx := t.Context()
+	cutoff := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	legacyV3 := Snapshot{
+		Format:     format,
+		Cluster:    "legacy-v3-cluster",
+		ClusterUID: "uid-v3",
+		Namespace:  "agentcd",
+		At:         cutoff,
+		Records: map[string][]record{
+			store.Policies:               {},
+			store.NotificationPolicies:   {},
+			store.Applications:           {},
+			store.Archives:               {},
+			store.Revisions:              {},
+			store.Bindings:               {},
+			store.Requests:               {},
+			store.Runs:                   {},
+			store.Notices:                {},
+			store.NotificationDeliveries: {},
+			store.Targets: {{
+				Name:   "retention-cutoff",
+				Spec:   json.RawMessage(`{"app":"retention","namespace":"agentcd"}`),
+				Status: json.RawMessage(`{"cutoff":"2026-12-28T00:00:00Z"}`),
+			}},
+		},
+	}
+	dig, err := legacyV3.digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyV3.SHA256 = dig
+
+	path := filepath.Join(t.TempDir(), "legacy-v3.json")
+	if err := legacyV3.save(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("failed to load legacy 11-kind management-v3 snapshot: %v", err)
+	}
+
+	dst := newMemRecoveryStore()
+	plan, err := loaded.compare(ctx, dst, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := loaded.restore(ctx, dst, plan); err != nil {
+		t.Fatalf("legacy 11-kind v3 restore failed: %v", err)
+	}
+
+	// Restoring a legacy 11-kind v3 snapshot onto a cluster with a pre-existing ManifestBundle refuses conflict!
+	if _, err := dst.Create(ctx, store.Bundles, "shop.infra", v.ManifestBundle{
+		Target: v.Target{Namespace: "shop", App: "infra"},
+		Source: v.BundleSource{Repository: "registry.example.org/shop/infra", TagPattern: "v.*"},
+		Scope:  v.BundleScope{Namespaces: []string{"shop"}, AllowedGVKs: []v.GVK{{Group: "", Version: "v1", Kind: "ConfigMap"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loaded.compare(ctx, dst, false); err == nil {
+		t.Fatal("legacy v3 compare silently ignored conflicting live ManifestBundle")
 	}
 }

@@ -35,29 +35,85 @@ import (
 const peerCacheTTL = 250 * time.Millisecond
 
 type (
-	Authenticate func(context.Context, string) (string, error)
-	Leadership   interface {
+	Authenticate          func(context.Context, string) (string, error)
+	AuthenticatePrincipal func(context.Context, string) (v.Principal, error)
+	// BundleEngine is the optional ManifestBundle read and preview interface implemented by *controller.Engine.
+	// Mutating bundle commands flow through Engine.Submit.
+	BundleEngine interface {
+		Bundles(ctx context.Context, actor, after string, limit int) (map[string]any, error)
+		BundleInspect(ctx context.Context, actor string, target v.Target, view string) (map[string]any, error)
+		BundlePlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error)
+		BundleAdoptPlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error)
+		BundleRepairPlan(ctx context.Context, actor string, target v.Target) (v.BundlePreview, error)
+	}
+	Leadership interface {
 		Active() bool
 		Peer(context.Context) string
 	}
 	Server struct {
-		Engine  *controller.Engine
-		Auth    Authenticate
-		Cluster string
+		Engine        *controller.Engine
+		Bundle        BundleEngine
+		Auth          Authenticate
+		AuthPrincipal AuthenticatePrincipal
+		Human         v.HumanPolicy
+		Cluster       string
 	}
 )
 
-func TokenReview(client authtyped.AuthenticationV1Interface, audience string) Authenticate {
-	return func(ctx context.Context, token string) (string, error) {
+func TokenReviewPrincipal(client authtyped.AuthenticationV1Interface, audience string, human v.HumanPolicy) AuthenticatePrincipal {
+	return func(ctx context.Context, token string) (v.Principal, error) {
 		review, err := client.TokenReviews().Create(ctx, &authentication.TokenReview{Spec: authentication.TokenReviewSpec{Token: token, Audiences: []string{audience}}}, metav1.CreateOptions{})
 		if err != nil {
-			return "", v.Err(503, "AUTH_UNAVAILABLE", "identity service unavailable")
+			return v.Principal{}, v.Err(503, "AUTH_UNAVAILABLE", "identity service unavailable")
 		}
-		if s := review.Status; !s.Authenticated || s.User.Username == "" || s.User.Username == "system:anonymous" || !slices.Contains(s.Audiences, audience) {
-			return "", v.Err(401, "UNAUTHENTICATED", "invalid or expired credential")
+		if s := review.Status; !s.Authenticated || strings.TrimSpace(s.User.Username) == "" || strings.EqualFold(strings.TrimSpace(s.User.Username), "system:anonymous") || !slices.Contains(s.Audiences, audience) {
+			return v.Principal{}, v.Err(401, "UNAUTHENTICATED", "invalid or expired credential")
 		}
-		return review.Status.User.Username, nil
+		return human.Classify(review.Status.User.Username, review.Status.User.Groups), nil
 	}
+}
+func TokenReview(client authtyped.AuthenticationV1Interface, audience string) Authenticate {
+	auth := TokenReviewPrincipal(client, audience, v.HumanPolicy{})
+	return func(ctx context.Context, token string) (string, error) {
+		p, err := auth(ctx, token)
+		return p.Subject, err
+	}
+}
+func (s *Server) authenticate(ctx context.Context, token string) (v.Principal, error) {
+	if s.AuthPrincipal != nil {
+		p, err := s.AuthPrincipal(ctx, token)
+		if err != nil {
+			return v.Principal{}, err
+		}
+		if v.IsServiceAccountSubject(p.Subject) || slices.ContainsFunc(p.Groups, func(g string) bool {
+			lo := strings.ToLower(strings.TrimSpace(g))
+			return lo == "system:serviceaccounts" || strings.HasPrefix(lo, "system:serviceaccounts:")
+		}) {
+			p.IsHuman, p.PrincipalClass = false, v.PrincipalClassServiceAccount
+		} else if v.IsNonHumanSubject(p.Subject) {
+			p.IsHuman, p.PrincipalClass = false, v.PrincipalClassAgent
+		} else if p.PrincipalClass == "" {
+			p = s.Human.Classify(p.Subject, p.Groups)
+		}
+		return p, nil
+	}
+	if s.Auth == nil {
+		return v.Principal{}, v.Err(503, "AUTH_UNAVAILABLE", "identity service unavailable")
+	}
+	who, err := s.Auth(ctx, token)
+	if err != nil {
+		return v.Principal{}, err
+	}
+	return s.Human.Classify(who, nil), nil
+}
+func (s *Server) bundleEngine() (BundleEngine, error) {
+	if s.Bundle != nil {
+		return s.Bundle, nil
+	}
+	if be, ok := any(s.Engine).(BundleEngine); ok {
+		return be, nil
+	}
+	return nil, v.Err(501, "NOT_IMPLEMENTED", "manifest bundle support is not enabled")
 }
 func PeerTransport(leaf *x509.Certificate, name string) (*http.Transport, error) {
 	if leaf == nil || leaf.VerifyHostname(name) != nil {
@@ -190,7 +246,9 @@ func (s *Server) dispatch(op contract.Operation, allowed []string, w http.Respon
 	contract.Ensure(s.Engine.Ready.Load(), v.Err(503, "RECOVERING", "service is recovering"))
 	tok, ok := bearerToken(r)
 	contract.Ensure(ok, v.Err(401, "UNAUTHENTICATED", "provide an AgentCD audience bearer token"))
-	who := contract.Must(s.Auth(r.Context(), tok))
+	principal := contract.Must(s.authenticate(r.Context(), tok))
+	r = r.WithContext(v.WithPrincipal(r.Context(), principal))
+	who := principal.Subject
 	r.Body = http.MaxBytesReader(w, r.Body, v.MaxCommand)
 	if op.Kind != "" {
 		return s.command(op, r, who)
@@ -224,6 +282,12 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 			return s.Engine.RebaselinePlan(r.Context(), who, *args.Target, args.ReleaseVersion, args.EvidenceRefs)
 		case "reconcileTemplate":
 			return s.Engine.TemplateReconciliationPlan(r.Context(), who, *args.Target, args.ReleaseVersion, args.EvidenceRefs)
+		case "bundleAdopt":
+			be := contract.Must(s.bundleEngine())
+			return be.BundleAdoptPlan(r.Context(), who, *args.Target, args.BundleVersion)
+		case "bundleRepair":
+			be := contract.Must(s.bundleEngine())
+			return be.BundleRepairPlan(r.Context(), who, *args.Target)
 		default:
 			return s.Engine.Inspect(r.Context(), who, *args.Target)
 		}
@@ -293,12 +357,27 @@ func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, 
 	case "run_watch":
 		return e.Watch(ctx, who, runID, q.Get("cursor"), wait, q.Get("until"))
 	case "identity_get":
-		info := contract.Identity{Subject: who, Cluster: s.Cluster, RequestIDTag: e.RequestIDTag()}
+		p, ok := v.PrincipalFromContext(ctx)
+		if !ok || p.Subject == "" {
+			p = s.Human.Classify(who, nil)
+		}
+		info := contract.Identity{Subject: who, Cluster: s.Cluster, RequestIDTag: e.RequestIDTag(), IsHuman: p.IsHuman, PrincipalClass: p.PrincipalClass}
 		if q.Has("view") {
 			contract.Ensure(view == "permissions", v.Err(400, "INVALID_ARGUMENT", "unknown identity view"))
 			info.Extensions = contract.EligibleTools(contract.Must(policy.DiscoveryGrants(ctx, e.Policy, who)))
 		}
 		return info, nil
+	case "bundle_list":
+		be := contract.Must(s.bundleEngine())
+		return be.Bundles(ctx, who, after, limit)
+	case "bundle_inspect":
+		be := contract.Must(s.bundleEngine())
+		return be.BundleInspect(ctx, who, t, view)
+	case "bundle_plan":
+		ver := q.Get("bundleVersion")
+		contract.Ensure(ver != "", v.Err(400, "INVALID_ARGUMENT", "missing bundleVersion"))
+		be := contract.Must(s.bundleEngine())
+		return be.BundlePlan(ctx, who, t, ver)
 	case "agent_inbox":
 		sub, isEv := q.Get("subscription"), view == "events" || view == ""
 		switch {
