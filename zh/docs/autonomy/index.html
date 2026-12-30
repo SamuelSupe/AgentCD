@@ -684,7 +684,7 @@ agentctl notification control shop/shipping <span class="hljs-attr">-f</span> no
 agentctl release plan shop/shipping <span class="hljs-attr">--release-version</span> v3
 </code></pre>
   </div><p>检查 <code>checks</code> 里的 <code>candidate</code>、<code>stable</code> 和 <code>rollback</code>。省略版本可单独核查线上状态。按摘要读取并校验清单与镜像索引中的镜像子清单，对配置和各层做 HEAD 可用性检查。最多处理一层索引、128 个描述符，每个镜像检查至多 1024 个不同的 blob。检查版本化 ConfigMap 的 UID、归属、不可变性与内容。候选配置显示 <code>CreateFromPlan</code> 表示可按计划创建。服务端提交检查有效期为 30 秒。现场核验和审批复核结束时仍需有效。收到 <code>ARTIFACT_CHECK_STALE</code> 时重新预览并核实可用性。应用或目录变化后也应重新预览。</p>
-<p><code>ready</code> 汇总本次所需制品和快照。<code>rollbackReady</code> 单独回答当前稳定版有没有可执行的历史回退路径。首发或没有前序版本时，前者可以为真，后者为假。系统从实际转正任务追溯前序及其原始快照。发生回退后应重新查询，不能根据目录排序推断回退目标。<code>TARGET_BUSY</code> 或 <code>RECOVERY_REQUIRED</code> 时先核对运行中任务。仓库检查无法保证将来的网络、节点凭据、调度和拉取结果，需另做冷节点恢复演练。</p>
+<p><code>ready</code> 汇总本次所需制品和快照。<code>rollbackReady</code> 单独回答当前稳定版有没有可执行的历史回退路径。配置了 <a href="../../../zh/docs/maintenance/#保留策略"><code>spec.idleSlot</code></a> 时，另查 <code>rollbackMode</code>（<code>warm</code> 表示旧槽全量热备、<code>cold</code> 表示旧槽已缩容，回退时需先扩容并等待就绪）、<code>warmUntil</code> 与 <code>idleSlot</code> 状态。首发或没有前序版本时，前者可以为真，后者为假。系统从实际转正任务追溯前序及其原始快照。发生回退后应重新查询，不能根据目录排序推断回退目标。<code>TARGET_BUSY</code> 或 <code>RECOVERY_REQUIRED</code> 时先核对运行中任务。仓库检查无法保证将来的网络、节点凭据、调度和拉取结果，需另做冷节点恢复演练。</p>
 <h2 id="变更审批与业务门禁" data-alternate="change-approval-and-business-gates">变更审批与业务门禁<a class="anchor" aria-label="本节链接" href="#变更审批与业务门禁">#</a></h2>
 <p>在 <code>DeliveryApplication.spec</code> 设置以下策略。窗口按每天 UTC 计算，含开始、不含结束。支持跨午夜。两端必须同时填写、互不相等，<code>dual</code> 必须指定窗口。其他模式不设置窗口时全天允许。提案通过现场核验后开始计时，有效期默认 900 秒，可设为 30 至 86400 秒。核实投票权限期间提案过期会返回 <code>APPROVAL_STALE</code>。确认执行前若 UTC 窗口已经关闭，会返回 <code>WINDOW_CLOSED</code> 并保留未消费的提案。</p>
 <div class="code-block">
@@ -1149,7 +1149,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 <h2 id="紧急恢复" data-alternate="emergency-recovery">紧急恢复<a class="anchor" aria-label="本节链接" href="#紧急恢复">#</a></h2>
 <p>优先读 <code>app_inspect(view=diagnosis)</code>、<code>run_context</code> 和 <code>rollback_readiness</code>。核实当前控制方、已完成的写入、未知副作用、来源快照及线上后端。按<a href="../../../zh/docs/applications/">回退流程</a>选择当前任务的回退或以历史任务为来源发起恢复。</p>
 <p>回退独立检查原有的 <code>rollback</code>、必要时的 <code>rollbackCreated</code>、资源权限、当前控制权、归属和恢复前提。窗口关闭、未获正向批准或仓库检查失败均不会单独禁止尝试恢复。需要时先按授权接管，无法证明后端已就绪时保留当前服务，核实故障并恢复条件后再重试。最后检查执行结果、稳定代次、真实 Pod 镜像及业务证据。审计任务可追溯操作者、理由、时间和相关请求。</p>
-<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
+<p>完整的隔离集群场景见<a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py">专项用例</a>和<a href="../../../zh/docs/verification/">验收记录</a>。</p>
 </article>
         <nav class="pager" aria-label="相邻文档"><a href="../../../zh/docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1191,12 +1191,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

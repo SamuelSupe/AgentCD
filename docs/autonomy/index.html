@@ -679,7 +679,7 @@ Wrap</button>
 agentctl release plan shop/shipping <span class="hljs-attr">--release-version</span> v3
 </code></pre>
   </div><p>Inspect <code>checks</code> for <code>candidate</code>, <code>stable</code> and <code>rollback</code>. Omit the version to check current state alone. The controller verifies manifests by digest including child manifests, and checks config and layer availability with HEAD. Limits include one index level, 128 descriptors and 1,024 distinct blobs per image. Versioned ConfigMaps must match UID, ownership, immutability and content. <code>CreateFromPlan</code> marks a creatable candidate config. Submission checks must still be valid after live and approval verification, within 30 seconds. Refresh after <code>ARTIFACT_CHECK_STALE</code> or catalog changes.</p>
-<p><code>ready</code> summarizes the required artifacts and snapshots. <code>rollbackReady</code> answers whether the stable version has a usable historical rollback. A first release can satisfy only the former. Trace the actual promotion and predecessor, never catalog order. Recheck after restoration. Resolve <code>TARGET_BUSY</code> or <code>RECOVERY_REQUIRED</code> first. Exercise a cold worker since future connectivity, credentials, scheduling and pulls remain external conditions.</p>
+<p><code>ready</code> summarizes the required artifacts and snapshots. <code>rollbackReady</code> answers whether the stable version has a usable historical rollback. When <a href="../../docs/maintenance/#retention-policy"><code>spec.idleSlot</code></a> is configured, also check <code>rollbackMode</code> (<code>warm</code> for full-replica standby, <code>cold</code> when the idle slot has scaled down and rollback must scale it up and wait for readiness before cutting traffic), <code>warmUntil</code> and <code>idleSlot</code>. A first release can satisfy only the former. Trace the actual promotion and predecessor, never catalog order. Recheck after restoration. Resolve <code>TARGET_BUSY</code> or <code>RECOVERY_REQUIRED</code> first. Exercise a cold worker since future connectivity, credentials, scheduling and pulls remain external conditions.</p>
 <h2 id="change-approval-and-business-gates" data-alternate="变更审批与业务门禁">Change approval and business gates<a class="anchor" aria-label="Section link" href="#change-approval-and-business-gates">#</a></h2>
 <p>Configure <code>DeliveryApplication.spec</code>. Daily UTC windows include the start and exclude the end, including across midnight. Specify both different endpoints. <code>dual</code> requires a window. Other modes default to all day. Proposal validity begins after live verification, default 900 seconds, range 30–86,400. Refresh expired proposals.</p>
 <div class="code-block">
@@ -1142,7 +1142,7 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
 </table></div><p>Leases must remain valid through reauthorization. After <code>ASSIGNMENT_CHANGED</code> or <code>CONTROL_CHANGED</code>, refresh ownership, epoch and deadline. Expiry never approves a release. Old writes become stale after an epoch change. Overriding an active claim requires <code>replace</code>. Resolve unknown effects under the correct authority before ordinary claims.</p>
 <h2 id="emergency-recovery" data-alternate="紧急恢复">Emergency recovery<a class="anchor" aria-label="Section link" href="#emergency-recovery">#</a></h2>
 <p>Rollback checks <code>rollback</code>, <code>rollbackCreated</code> when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.</p>
-<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.5/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
+<p>See the <a href="https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py">isolated tests</a> and <a href="../../docs/verification/">verification</a>.</p>
 </article>
         <nav class="pager" aria-label="Adjacent pages"><a href="../../docs/workflows/">
     <small><svg aria-hidden="true"
@@ -1184,12 +1184,12 @@ agentctl run coordinate <span class="hljs-string">&quot;<span class="hljs-variab
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

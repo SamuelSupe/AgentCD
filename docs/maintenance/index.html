@@ -233,8 +233,12 @@
     <span class="hljs-attr">mode:</span> <span class="hljs-string">notify</span>
     <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">60</span>
     <span class="hljs-attr">graceSeconds:</span> <span class="hljs-number">120</span>
+  <span class="hljs-attr">idleSlot:</span>
+    <span class="hljs-attr">scaleDownDelaySeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">replicas:</span> <span class="hljs-number">0</span>
 </code></pre>
-  </div><div class="table-scroll" tabindex="0"><table><thead>
+  </div><p>The optional <code>spec.idleSlot</code> policy scales down the superseded Deployment slot after promotion or restoration (disabled by default, keeping full replicas for instant warm rollback). <code>scaleDownDelaySeconds</code> accepts 5–604,800 seconds and <code>replicas</code> defaults to 0 (0..<code>risk.maxReplicas</code>). Once the active stable slot passes health and routing verification and the target is idle, the leader persists <code>ScalingDown</code> intent and scales down the idle Deployment without changing <code>appDigest</code>; suspended, archived or recovering applications are skipped. Afterwards <code>app_inspect</code> and <code>rollback_readiness</code> report <code>rollbackMode: cold</code>, and a historical rollback first verifies ownership, image and template integrity, scales the previous slot back up to its recorded replica count and waits for readiness before switching production traffic.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>Field</th>
 <th>Behavior</th>
@@ -574,7 +578,11 @@ Wrap</button>
 </tr>
 <tr>
 <td><code>application.rollback_changed</code></td>
-<td>Recheck snapshots, images and ConfigMaps. A first release may lack a predecessor.</td>
+<td>Recheck snapshots, images, ConfigMaps and <code>rollbackMode</code> (<code>warm</code>/<code>cold</code>). A first release may lack a predecessor.</td>
+</tr>
+<tr>
+<td><code>application.idle_slot_scaled</code></td>
+<td>The superseded slot scaled down after its warm window (<code>ScaledDown</code>) or was blocked (<code>Blocked</code>). On <code>Blocked</code>, inspect <code>IDLE_SLOT_SCALE_DOWN_BLOCKED</code> in <code>app_inspect(view=diagnosis)</code>.</td>
 </tr>
 <tr>
 <td><code>run.assignment_changed</code></td>
@@ -927,12 +935,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

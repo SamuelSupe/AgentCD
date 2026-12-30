@@ -328,7 +328,7 @@ Wrap</button>
 <p>Bind each target and repository in <a href="../../files/examples/onboarding/sources.json">sources.json</a>. Match the application repository exactly. A file allows 1–1,024 unique target/repository pairs. One source may poll per target. Additional repositories can use <code>verifyOnly: true</code> for <a href="../../docs/autonomy/#verify-rollback-readiness">rollback readiness</a>.</p>
 <p>Polling intervals range from 5 to 86,400 seconds. Scans for one target never overlap. The leader runs at most four simultaneous target scans and four total registry requests. A 45-second budget reserves five seconds for registration. Each request is limited to eight seconds.</p>
 <p>AgentCD hashes raw manifest bytes with SHA-256. It accepts OCI images and indexes and Docker v2 manifests and lists. A matching strong ETag enables subsequent <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2">conditional requests</a>. Only a matching 304 reuses a verified digest. A 200 always verifies the body again. Validators live in leader memory. See the <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md">OCI Distribution specification</a>.</p>
-<p>Use HTTPS with either <code>username</code> and <code>password</code> or a <code>bearerToken</code>. For a private CA, set <code>caFile</code> to <code>/registry/ca.crt</code> and include the CA in the same Secret. Only administrators choose URLs. Plain HTTP is restricted to credential-free isolated tests. The client neither follows redirects nor negotiates login tokens. Use CI registration for dynamic credentials.</p>
+<p>Use HTTPS with either <code>username</code> and <code>password</code> or a <code>bearerToken</code>. For a private CA, set <code>caFile</code> to <code>/registry/ca.crt</code> and include the CA in the same Secret; set <code>useSystemRoots: true</code> if that source also needs public roots (for example when redirecting to public object storage). Only administrators choose URLs. Plain HTTP is restricted to credential-free isolated tests and disallows <code>caFile</code> and <code>useSystemRoots</code>. When a registry responds <code>401</code> with <code>WWW-Authenticate: Bearer</code> (and no static <code>bearerToken</code> is set), the client exchanges a pull-only Bearer token against a same-origin <code>realm</code> or administrator-declared <code>authHosts</code> (exact host or <code>.suffix</code>) and caches it in memory. To follow object-storage/CDN redirects (<code>301</code>/<code>302</code>/<code>303</code>/<code>307</code>/<code>308</code>) for manifests or blobs, declare <code>redirectHosts</code> on the source (at most three hops, no HTTPS downgrade, and <code>Authorization</code>/<code>Cookie</code> headers are always stripped). Both cross-host token exchanges and redirects run SSRF IP validation before dialing, blocking loopback, link-local, metadata and control-plane addresses. Use CI registration when external login flows are required.</p>
 <div class="code-block">
     <div class="code-label">bash
       <button class="wrap" aria-pressed="false"><svg aria-hidden="true"
@@ -1394,12 +1394,12 @@ agentctl release <span class="hljs-built_in">history</span> shop/shipping
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

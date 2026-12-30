@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD 验收记录 · AgentCD 文档</title>
-  <meta name="description" content="针对 Issue #7，在临时 Kind 集群中验证 exec 启动探针。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。 make e2e-exec-startup IMAGE=agentcd:ex">
+  <meta name="description" content="1.1.6 新增 OCI 镜像仓库标准 WWW-Authenticate: Bearer 令牌交换与管理员显式声明的受控重定向（authHosts、redirectHosts、useSystemRoots，内置 SSRF 出站 IP 校验与">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../../docs/verification/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,6 +183,9 @@ EN</a>
 </svg>
  版本</div>
         <article><h1>AgentCD 验收记录</h1>
+<h2 id="116-仓库令牌与重定向闲置槽缩容与安全加固" data-alternate="116-registry-auth-idle-slot-scale-down-and-hardening">1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固<a class="anchor" aria-label="本节链接" href="#116-仓库令牌与重定向闲置槽缩容与安全加固">#</a></h2>
+<p>1.1.6 新增 OCI 镜像仓库标准 <code>WWW-Authenticate: Bearer</code> 令牌交换与管理员显式声明的受控重定向（<code>authHosts</code>、<code>redirectHosts</code>、<code>useSystemRoots</code>，内置 SSRF 出站 IP 校验与跳转认证头剥离），新增转正后闲置槽位延迟缩容（<code>spec.idleSlot</code>）及 <code>warm</code>/<code>cold</code> 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。</p>
+<p>在 OrbStack（Linux ARM64，Go 1.27.5）中完成了格式检查、模块校验、<code>go vet ./...</code>、<code>go vet -tags=integration ./...</code>、全部 17 个 Go 包的 <code>go test -count=1 ./...</code> 与 <code>-race</code> 竞态检测，以及 <code>make site-check</code> 和 <code>make package-all</code>（校验 15 个默认工具、42 个全量工具、41 个 HTTP 操作及 Linux AMD64/ARM64 发行包 SHA-256 摘要）。专项单元与安全测试覆盖 Bearer 挑战解析、令牌缓存/并发去重/提前失效刷新、越权 <code>scope</code> 与 HTTPS 降级拦截、重定向认证头剥离与清单 SHA-256 校验、SSRF/混合 DNS 拦截、闲置槽 <code>ScalingDown</code> 意图持久化崩溃恢复、<code>appDigest</code> 不变性、冷回退前置 <code>scaleStable</code>/<code>readyStable</code> 顺序以及扩容前镜像/模板漂移阻断。</p>
 <h2 id="115-经审核的-exec-启动探针" data-alternate="115-reviewed-exec-startup-probes">1.1.5 经审核的 exec 启动探针<a class="anchor" aria-label="本节链接" href="#115-经审核的-exec-启动探针">#</a></h2>
 <p>针对 <a href="https://github.com/SamuelSupe/AgentCD/issues/7">Issue #7</a>，在临时 Kind 集群中验证 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 启动探针</a>。如需验证原地升级，先单独解压 1.1.4 Linux 发行包，并在本地加载旧控制器镜像。</p>
 <div class="code-block">
@@ -652,16 +655,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  上一篇</small>
     <strong>高可用与恢复</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#115-经审核的-exec-启动探针">1.1.5 经审核的 exec 启动探针</a><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
+      <nav id="toc" aria-label="本页目录"><h2>本页目录</h2><a class="h2" href="#116-仓库令牌与重定向闲置槽缩容与安全加固">1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固</a><a class="h2" href="#115-经审核的-exec-启动探针">1.1.5 经审核的 exec 启动探针</a><a class="h2" href="#114-模板确认验收">1.1.4 模板确认验收</a><a class="h2" href="#113-共享制品版本验收">1.1.3 共享制品版本验收</a><a class="h2" href="#复现-113-验收">复现 1.1.3 验收</a><a class="h2" href="#112-基线确认与回退">1.1.2 基线确认与回退</a><a class="h2" href="#112-升级验证">1.1.2 升级验证</a><a class="h2" href="#111-历史验收记录">1.1.1 历史验收记录</a><a class="h3" href="#验收范围">验收范围</a><a class="h3" href="#kind-稳定性回归">Kind 稳定性回归</a><a class="h3" href="#复现步骤">复现步骤</a><a class="h3" href="#如何解读结果">如何解读结果</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

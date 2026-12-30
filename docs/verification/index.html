@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AgentCD verification · AgentCD Docs</title>
-  <meta name="description" content="For issue #7, run the exec probe suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Lin">
+  <meta name="description" content="Version 1.1.6 adds standard OCI Registry WWW-Authenticate: Bearer token exchange and administrator-declared controlled r">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/verification/">
   <link rel="alternate" hreflang="en" href="../../docs/verification/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,6 +183,9 @@
 </svg>
  Release</div>
         <article><h1>AgentCD verification</h1>
+<h2 id="116-registry-auth-idle-slot-scale-down-and-hardening" data-alternate="116-仓库令牌与重定向闲置槽缩容与安全加固">1.1.6 registry auth, idle-slot scale-down and hardening<a class="anchor" aria-label="Section link" href="#116-registry-auth-idle-slot-scale-down-and-hardening">#</a></h2>
+<p>Version 1.1.6 adds standard OCI Registry <code>WWW-Authenticate: Bearer</code> token exchange and administrator-declared controlled redirects (<code>authHosts</code>, <code>redirectHosts</code>, <code>useSystemRoots</code>) with SSRF egress validation and credential stripping, post-promotion idle-slot delayed scale-down (<code>spec.idleSlot</code>) with explicit <code>warm</code>/<code>cold</code> rollback readiness and cold-rollback scale-up, and controller/notification/transport/policy security hardening.</p>
+<p>In OrbStack (Linux ARM64, Go 1.27.5), we verified formatting, module integrity, <code>go vet ./...</code>, <code>go vet -tags=integration ./...</code>, all 17 Go packages under <code>go test -count=1 ./...</code> and <code>go test -count=1 -race ./...</code>, plus <code>make site-check</code> and <code>make package-all</code> (verifying 15 default tools, 42 total tools, 41 HTTP operations and SHA-256 checksums across Linux AMD64 and ARM64 bundles). Dedicated unit and security tests cover Bearer challenge parsing, token caching/coalescing/refresh, scope-escalation and downgrade rejection, redirect credential stripping and SHA-256 manifest verification, SSRF/DNS-rebinding IP blocking, idle-slot scale-down crash safety (<code>ScalingDown</code> intent persistence), <code>appDigest</code> invariance, cold-rollback <code>scaleStable</code>/<code>readyStable</code> ordering and template drift blocking before scale-up.</p>
 <h2 id="115-reviewed-exec-startup-probes" data-alternate="115-经审核的-exec-启动探针">1.1.5 reviewed exec startup probes<a class="anchor" aria-label="Section link" href="#115-reviewed-exec-startup-probes">#</a></h2>
 <p>For <a href="https://github.com/SamuelSupe/AgentCD/issues/7">issue #7</a>, run the <a href="../../docs/onboarding/#review-an-exec-startup-probe">exec probe</a> suite in a disposable Kind cluster. For the optional upgrade test, unpack the 1.1.4 Linux release separately and load its controller image locally.</p>
 <div class="code-block">
@@ -652,16 +655,16 @@ python3 <span class="hljs-built_in">test</span>/e2e/read_benchmark.py <span clas
  Previous</small>
     <strong>High availability and recovery</strong></a><span></span></nav>
       </main>
-      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#115-reviewed-exec-startup-probes">1.1.5 reviewed exec startup probes</a><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
+      <nav id="toc" aria-label="On this page"><h2>On this page</h2><a class="h2" href="#116-registry-auth-idle-slot-scale-down-and-hardening">1.1.6 registry auth, idle-slot scale-down and hardening</a><a class="h2" href="#115-reviewed-exec-startup-probes">1.1.5 reviewed exec startup probes</a><a class="h2" href="#114-template-reconciliation">1.1.4 template reconciliation</a><a class="h2" href="#113-shared-artifact-pins">1.1.3 shared artifact pins</a><a class="h2" href="#reproduce-the-113-checks">Reproduce the 1.1.3 checks</a><a class="h2" href="#112-rebaselining-and-rollback">1.1.2 rebaselining and rollback</a><a class="h2" href="#112-upgrade-checks">1.1.2 upgrade checks</a><a class="h2" href="#historical-verification-for-111">Historical verification for 1.1.1</a><a class="h3" href="#coverage">Coverage</a><a class="h3" href="#stability-results-in-kind">Stability results in Kind</a><a class="h3" href="#reproduce-the-checks">Reproduce the checks</a><a class="h3" href="#interpreting-the-results">Interpreting the results</a></nav>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>安装与运维 · AgentCD 文档</title>
-  <meta name="description" content="1.1.5 支持全新安装和从 1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。">
+  <meta name="description" content="1.1.6 支持全新安装和从 1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。">
   <link rel="alternate" hreflang="zh-CN" href="../../../zh/docs/operations/">
   <link rel="alternate" hreflang="en" href="../../../docs/operations/">
   <link rel="icon" href="../../../assets/agentcd.svg" type="image/svg+xml">
@@ -183,17 +183,17 @@ EN</a>
 </svg>
  入门</div>
         <article><h1>安装与运维</h1>
-<p>1.1.5 支持全新安装和从 1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。</p>
+<p>1.1.6 支持全新安装和从 1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 原地升级。不支持从预发布版本原地迁移。</p>
 <h2 id="使用哪份交付物" data-alternate="choose-a-distribution">使用哪份交付物<a class="anchor" aria-label="本节链接" href="#使用哪份交付物">#</a></h2>
 <ul>
 <li>在 Linux 源码目录中运行以下命令。macOS 可通过 OrbStack 进入 Ubuntu。<code>make demo</code> 创建一个全新的本地 Kind 集群，完成订单服务首发并留下可用环境。<code>make e2e</code> 另建两个集群，执行验收后自动清理。两者都不借用当前 kubectl 上下文。</li>
-<li><a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Linux 离线安装包</a>内有 <code>bin/agentcd</code>、<code>bin/agentctl</code>、服务镜像、第三方许可声明 <code>THIRD_PARTY_NOTICES.txt</code>、清单、示例、文档、<code>skills/agentcd-cli</code>、<code>skills/agentcd-mcp</code>、<code>openapi.json</code>、<code>tools.json</code> 和 <code>tools-all.json</code>。它适合在已有 Linux Kubernetes 环境中安装 AgentCD。选择节点和客户端对应的架构。异构集群需要分别提供架构匹配的镜像，或在自有仓库组织多架构镜像。</li>
+<li><a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Linux 离线安装包</a>内有 <code>bin/agentcd</code>、<code>bin/agentctl</code>、服务镜像、第三方许可声明 <code>THIRD_PARTY_NOTICES.txt</code>、清单、示例、文档、<code>skills/agentcd-cli</code>、<code>skills/agentcd-mcp</code>、<code>openapi.json</code>、<code>tools.json</code> 和 <code>tools-all.json</code>。它适合在已有 Linux Kubernetes 环境中安装 AgentCD。选择节点和客户端对应的架构。异构集群需要分别提供架构匹配的镜像，或在自有仓库组织多架构镜像。</li>
 <li>独立英文 Skills 包含 <code>agentcd-cli</code> 和 <code>agentcd-mcp</code>。每个目录都有 <code>SKILL.md</code> 和 <code>agents/openai.yaml</code>。按需将整个目录放进 Agent 客户端的技能目录。使用时仍需 <code>agentctl</code> 或已连接的 AgentCD MCP。</li>
 <li>源码包另含编译脚本、测试、Demo 环境和文档站源文件。离线服务包不提供 Kind 节点、Ingress 控制器、业务镜像或其余测试镜像。要从头运行完整演示，使用源码目录和 <a href="../../../zh/">README</a> 中的依赖。</li>
 <li><code>make demo-agent</code> 提供空的 <code>shop/catalog</code> 和 <code>shop/shipping</code>。管理员可参考<a href="../../../zh/docs/applications/">应用声明</a>登记目标。演示入口、可变镜像标签和模拟业务值仅供本地验收。</li>
 </ul>
 <h2 id="校验和加载" data-alternate="verify-and-load">校验和加载<a class="anchor" aria-label="本节链接" href="#校验和加载">#</a></h2>
-<p>构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。<code>make package-all</code> 在 <code>dist/</code> 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 <code>sha256sum -c agentcd-1.1.5-SHA256SUMS</code>。只获取单个包时使用对应的 <code>.sha256</code> 文件。</p>
+<p>构建完整交付物需要 Node.js 20 及以上版本、npm 和 Python 3.9 及以上版本，用于生成并校验中英文站点。<code>make package-all</code> 在 <code>dist/</code> 中单独输出静态站点压缩包、带版本号的两套工具定义和 OpenAPI 文件。如果拿到了全部发行文件，可在同一目录运行 <code>sha256sum -c agentcd-1.1.6-SHA256SUMS</code>。只获取单个包时使用对应的 <code>.sha256</code> 文件。</p>
 <p>以下为 Linux ARM64 离线包的示例。AMD64 主机把文件名中的 <code>arm64</code> 改为 <code>amd64</code>。外层校验文件应通过可信渠道取得，摘要校验用于发现损坏。进入解压目录后执行内层校验，<code>images/image.txt</code> 是镜像包内的准确标签。</p>
 <div class="code-block">
     <div class="code-label">bash
@@ -246,7 +246,7 @@ EN</a>
 </svg>
 <span aria-live="polite">复制</span></button>
     </div>
-    <pre tabindex="0"><code>bundle=agentcd-1.1.5-linux-arm64
+    <pre tabindex="0"><code>bundle=agentcd-1.1.6-linux-arm64
 <span class="hljs-built_in">sha256sum</span> <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz.sha256&quot;</span>
 tar <span class="hljs-attr">-xzf</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>.tar.gz&quot;</span>
 <span class="hljs-built_in">cd</span> <span class="hljs-string">&quot;<span class="hljs-variable">$bundle</span>&quot;</span>
@@ -256,7 +256,7 @@ agentctl version
 gzip <span class="hljs-attr">-dc</span> images/agentcd.tar.gz | docker load
 <span class="hljs-built_in">export</span> AGENTCD_IMAGE=<span class="hljs-string">&quot;<span class="hljs-subst">$(cat images/image.txt)</span>&quot;</span>
 </code></pre>
-  </div><p>加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code>，其中 <code>KIND_CLUSTER</code> 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。<code>make image</code> 构建的默认本地标签是 <code>agentcd:1.1.5</code>，部署策略为 <code>IfNotPresent</code>。</p>
+  </div><p>加载到构建机的 Docker 后还要让目标节点能取得镜像。对已有本地 Kind，可以用 <code>kind load docker-image &quot;$AGENTCD_IMAGE&quot; --name &quot;$KIND_CLUSTER&quot;</code>，其中 <code>KIND_CLUSTER</code> 是不含上下文前缀的名称。对自管仓库，管理员负责导入镜像、指定集群可拉取的完整引用及拉取凭据。<code>make image</code> 构建的默认本地标签是 <code>agentcd:1.1.6</code>，部署策略为 <code>IfNotPresent</code>。</p>
 <h2 id="安装到已有集群" data-alternate="install-into-an-existing-cluster">安装到已有集群<a class="anchor" aria-label="本节链接" href="#安装到已有集群">#</a></h2>
 <p>使用有权限创建 CRD、RBAC、命名空间、工作负载和 TLS Secret 的安装身份。先确认当前上下文属于目标集群。安装身份还需能读取管理命名空间的 Lease、Pod 和 EndpointSlice。每个集群选择稳定、互不相同的 <code>AGENTCD_CLUSTER_ID</code>。服务默认使用 <code>agentcd</code> 命名空间和 <code>agentcd.agentcd.svc:443</code> 的 ClusterIP 服务。证书 SAN 必须同时包含 <code>agentcd.agentcd.svc</code> 和调用方实际访问的 DNS 名称或 IP。以下路径是占位示例。</p>
 <div class="code-block">
@@ -476,13 +476,14 @@ agentctl run list <span class="hljs-attr">--namespace</span> shop <span class="h
 <h2 id="主备切换和维护" data-alternate="failover-and-maintenance">主备切换和维护<a class="anchor" aria-label="本节链接" href="#主备切换和维护">#</a></h2>
 <p>默认 Deployment 使用两个副本，按 <code>RollingUpdate</code> 策略滚动更新。</p>
 <ul>
-<li><strong>从 1.1.4、1.1.3、1.1.2 或 1.1.1 升级</strong>时，先加载 1.1.5 镜像并更新 <code>AGENTCD_IMAGE</code>。保留原集群 ID、管理命名空间和已启用的选项，使用新版发行包重新运行 <code>bash deploy/install.sh</code>。脚本先更新 CRD，再滚动升级控制器。等两个副本都升级完成后，更新 <code>agentctl</code> 并重启 MCP 会话。RBAC 和 <code>management-v3</code> 备份格式保持不变。</li>
+<li><strong>从 1.1.5、1.1.4、1.1.3、1.1.2 或 1.1.1 升级</strong>时，先加载 1.1.6 镜像并更新 <code>AGENTCD_IMAGE</code>。保留原集群 ID、管理命名空间和已启用的选项，使用新版发行包重新运行 <code>bash deploy/install.sh</code>。脚本先更新 CRD，再滚动升级控制器。等两个副本都升级完成后，更新 <code>agentctl</code> 并重启 MCP 会话。RBAC 和 <code>management-v3</code> 备份格式保持不变。</li>
+<li><strong>启用闲置槽位延迟缩容</strong>前，先应用 1.1.6 的 CRD 并滚动升级两个控制器副本，再在 <code>DeliveryApplication</code> 中声明 <code>spec.idleSlot</code>。确保发布主体在两个 Deployment 槽位上均拥有 <code>scale</code> 与 <code>ready</code> 权限，以支持冷回退时先将旧槽扩容就绪再切流。</li>
 <li><strong>按需开放重新确认基线的权限</strong>。在目标的 <code>ReleasePolicy</code> 中单独授予 <code>rebaseline</code>。已有授权和接管记录继续有效，无需重新接管。参阅<a href="../../../zh/docs/onboarding/#重新确认已接管应用的基线">重新确认基线</a>。</li>
 <li><strong><a href="../../../zh/docs/onboarding/#与初始化容器共享制品版本">与初始化容器共享制品版本</a></strong>。1.1.2 的 CRD 不包含 <code>initContainer</code> 字段。升级到 1.1.3 或更高版本后，在 <code>DeliveryApplication.spec.rebaseline</code> 中同时指定 <code>versionEnv</code> 和 <code>initContainer</code>。重新读取应用声明，确认 Kubernetes 保留了初始化容器名，再预览基线变更。</li>
 <li><strong>使用<a href="../../../zh/docs/onboarding/#确认已接管应用的模板变更">确认模板变更</a></strong> 时，先应用配套 CRD，再升级两个控制器副本和 CLI，重启 MCP 会话。1.1.3 不含 <code>spec.templateReconciliation</code>。回读应用声明确认字段已保留，并检查 <code>agentctl schema app_reconcile_template</code>。需要为原 Deployment 显式授予 <code>reconcileTemplate</code> 权限，已有授权不会自动开启此操作。控制器默认无权读取工作负载 Secret。需要遥测挂载时，只在工作负载命名空间授予<a href="../../../zh/docs/onboarding/#授予操作权限">对指定 Secret 的 <code>get</code> 权限</a>。</li>
 <li><strong>使用 <a href="../../../zh/docs/onboarding/#审核-exec-启动探针">exec 探针</a></strong> 时，先升级到 1.1.5。1.1.4 的 CRD 和程序不支持探针摘要。为新版控制器镜像使用新标签，预览前回读应用声明，确认 Kubernetes 保留了 <code>spec.templateReconciliation.execStartupProbe.digest</code>。无需为控制器授予 <code>pods/exec</code> 权限。</li>
 <li><strong>从 1.1.0 升级</strong>时沿用以上步骤。若沿用了 checkout 钩子示例，需在对应规则的 <code>resources.Secret</code> 中列出 <code>checkout-hook-creds</code>。</li>
-<li><strong>从 1.0.0 升级</strong>时先应用 1.1.5 的 CRD 和 RBAC，再滚动更新控制器。安装脚本按此顺序执行。恢复时仍可读取 <code>management-v2</code> 快照。</li>
+<li><strong>从 1.0.0 升级</strong>时先应用 1.1.6 的 CRD 和 RBAC，再滚动更新控制器。安装脚本按此顺序执行。恢复时仍可读取 <code>management-v2</code> 快照。</li>
 <li><code>/healthz</code> 是进程存活检查。<code>/readyz</code> 还核对备用副本能否到达主副本。<code>/leaderz</code> 仅在当前主副本完成恢复后返回成功。检查 <code>kubectl -n agentcd get deployment,pod,lease</code> 和 <code>agentctl identity get</code>。滚动替换期间若未收到回执，先以原 ID 查询。外部 Agent 的接管租约和发布保护期限继续计时。</li>
 <li><code>agentcd backup</code>、<code>verify-backup</code> 和 <code>restore</code> 用于同一集群的管理数据冷备份。不能恢复业务资源、密钥、RBAC 和外部副作用。全量备份由集群维护方负责。详见<a href="../../../zh/docs/resilience/#管理数据冷备份">备份、恢复及核对步骤</a>。</li>
 <li>请求记录在启动和每小时检查，清理前先持久化截止线。保留活动和结果未决的任务所需请求。历史工作流、计划版本、已送达的事故通知和可回收绑定按<a href="../../../zh/docs/maintenance/#保留策略">保留策略</a>清理。版本化 ConfigMap 默认保留。监控 <code>retention status</code>、Kubernetes 存储和 <a href="../../../zh/docs/observability/">OTLP 指标</a>。业务需要长时间保留日志时使用集群本身的日志方案。</li>
@@ -656,12 +657,12 @@ agentctl webhook status shop/catalog <span class="hljs-attr">--lane</span> incid
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

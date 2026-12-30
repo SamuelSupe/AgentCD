@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent API reference · AgentCD Docs</title>
-  <meta name="description" content="In AgentCD 1.1.5, agentctl schema lists 15 default MCP tools. agentctl schema --all adds 27 role extensions for 42 tools and 84 input and output">
+  <meta name="description" content="In AgentCD 1.1.6, agentctl schema lists 15 default MCP tools. agentctl schema --all adds 27 role extensions for 42 tools and 84 input and output">
   <link rel="alternate" hreflang="zh-CN" href="../../zh/docs/api/">
   <link rel="alternate" hreflang="en" href="../../docs/api/">
   <link rel="icon" href="../../assets/agentcd.svg" type="image/svg+xml">
@@ -222,7 +222,7 @@ Operation lookup</a>
   <path d="M7 17 17 7" />
 </svg>
 </a>
-  </nav><p>In AgentCD 1.1.5, <code>agentctl schema</code> lists 15 default MCP tools. <code>agentctl schema --all</code> adds 27 role extensions for 42 tools and 84 input and output schemas. Use <code>agentctl schema app_reconcile_template</code> to inspect one pair. <code>agentctl openapi</code> covers 41 HTTP operations. <code>request_local</code> reads a private client directory.</p>
+  </nav><p>In AgentCD 1.1.6, <code>agentctl schema</code> lists 15 default MCP tools. <code>agentctl schema --all</code> adds 27 role extensions for 42 tools and 84 input and output schemas. Use <code>agentctl schema app_reconcile_template</code> to inspect one pair. <code>agentctl openapi</code> covers 41 HTTP operations. <code>request_local</code> reads a private client directory.</p>
 <p>The <code>onboarding</code> role has included <code>app_rebaseline</code> since 1.1.2. Version 1.1.3 added <a href="../../docs/onboarding/#share-a-pin-with-an-init-container">shared pin checks</a> with the same request fields. <a href="../../docs/operations/#failover-and-maintenance">Upgrade the CRDs, controller and CLI</a> before granting the separate <code>rebaseline</code> permission.</p>
 <h2 id="operation-lookup" data-alternate="接口速查">Operation lookup<a class="anchor" aria-label="Section link" href="#operation-lookup">#</a></h2>
 <p>The table lists unconditional requirements. Check the schema for alternatives, conditional fields, enums and limits. Pass the application as <code>namespace/app</code> on the CLI. With HTTP, substitute path variables, put the remaining GET fields in the query string and POST fields in the JSON body.</p>
@@ -1149,12 +1149,12 @@ Wrap</button>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.5</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.1.6</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

@@ -233,8 +233,12 @@ EN</a>
     <span class="hljs-attr">mode:</span> <span class="hljs-string">notify</span>
     <span class="hljs-attr">intervalSeconds:</span> <span class="hljs-number">60</span>
     <span class="hljs-attr">graceSeconds:</span> <span class="hljs-number">120</span>
+  <span class="hljs-attr">idleSlot:</span>
+    <span class="hljs-attr">scaleDownDelaySeconds:</span> <span class="hljs-number">1800</span>
+    <span class="hljs-attr">replicas:</span> <span class="hljs-number">0</span>
 </code></pre>
-  </div><div class="table-scroll" tabindex="0"><table><thead>
+  </div><p>可选的 <code>spec.idleSlot</code> 控制转正或回退后闲置槽位的延迟缩容（默认未启用，保留旧槽全量副本用于热回退）。<code>scaleDownDelaySeconds</code> 范围为 5 至 604800 秒，<code>replicas</code> 默认为 0（范围 0 至 <code>risk.maxReplicas</code>）。控制器在当前稳定槽通过健康与路由核验且目标空闲后，持久化 <code>ScalingDown</code> 意图并将闲置 Deployment 缩容至目标副本数；该操作不改变 <code>appDigest</code>，且在 <code>suspended</code>/<code>archived</code> 或存在恢复锁时不会执行。缩容后，<code>app_inspect</code> 与 <code>rollback_readiness</code> 的 <code>rollbackMode</code> 变为 <code>cold</code>；触发历史回退时，控制器会先核验闲置槽位归属、镜像与模板，再按授权将其扩容至原副本数并等待就绪，随后切回正式流量。</p>
+<div class="table-scroll" tabindex="0"><table><thead>
 <tr>
 <th>字段</th>
 <th>行为</th>
@@ -578,7 +582,11 @@ agentctl agent inbox shop/catalog <span class="hljs-attr">--subscription</span> 
 </tr>
 <tr>
 <td><code>application.rollback_changed</code></td>
-<td>复核 <code>rollback_readiness</code> 返回的来源快照、镜像和 ConfigMap。首发可能没有前序版本</td>
+<td>复核 <code>rollback_readiness</code> 返回的来源快照、镜像、ConfigMap 以及 <code>rollbackMode</code>（<code>warm</code>/<code>cold</code>）。首发可能没有前序版本</td>
+</tr>
+<tr>
+<td><code>application.idle_slot_scaled</code></td>
+<td>闲置槽位在热回退窗口结束后完成延迟缩容（<code>ScaledDown</code>）或被阻断（<code>Blocked</code>）。<code>Blocked</code> 时检查 <code>app_inspect(view=diagnosis)</code> 中的 <code>IDLE_SLOT_SCALE_DOWN_BLOCKED</code></td>
 </tr>
 <tr>
 <td><code>run.assignment_changed</code></td>
@@ -931,12 +939,12 @@ agentctl app inspect shop/catalog <span class="hljs-attr">--view</span> live
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.5</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.1.6</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.5">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
