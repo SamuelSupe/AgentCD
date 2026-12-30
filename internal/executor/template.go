@@ -28,12 +28,15 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	c.Ensure(cfg != nil && workflow.ValidateTemplatePolicy(app) == nil, templateConflict("declare the expected template additions using a valid policy"))
 	accepted := c.Deref(p.previous.Template)
 	next := accepted
+	if accepted.Policy.Telemetry != nil {
+		next.Policy.Telemetry = accepted.Policy.Telemetry.Clone()
+	}
 	spec := mapAt(prior, "spec", "template", "spec")
 	main := container(prior, app.Container, true)
 	prefix := "spec.template.spec.containers[" + app.Container + "]."
 	changes := len(p.Differences)
 	if probe := cfg.StartupProbe; probe != nil {
-		c.Ensure(accepted.Policy.ExecStartupProbe == nil, templateConflict("the verified startup probe cannot be changed"))
+		c.Ensure(accepted.Policy.ExecStartupProbe == nil && accepted.ReviewedDigest == "", templateConflict("the verified startup probe cannot be changed"))
 		if old := accepted.Policy.StartupProbe; old != nil {
 			c.Ensure(*old == *probe, templateConflict("the verified startup probe cannot be changed"))
 		} else {
@@ -45,7 +48,7 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 		}
 	}
 	if probe := cfg.ExecStartupProbe; probe != nil {
-		c.Ensure(accepted.Policy.StartupProbe == nil, templateConflict("the verified startup probe cannot be changed"))
+		c.Ensure(accepted.Policy.StartupProbe == nil && accepted.ReviewedDigest == "", templateConflict("the verified startup probe cannot be changed"))
 		if old := accepted.Policy.ExecStartupProbe; old != nil {
 			c.Ensure(*old == *probe, templateConflict("the verified startup probe cannot be changed"))
 		} else {
@@ -53,24 +56,56 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 			c.Ensure(err == nil && digest == probe.Digest, templateConflict("the exec startup probe does not match the reviewed digest"))
 			next.Policy.ExecStartupProbe = new(*probe)
 			next.ProbeDigest = strings.TrimPrefix(digest, "sha256:")
+			next.HasExecStartupProbe = true
 			delete(main, "startupProbe")
 			p.add(prefix+"startupProbe", "absent", "exec "+digest)
 		}
 	}
 	if mount := cfg.Telemetry; mount != nil {
 		if old := accepted.Policy.Telemetry; old != nil {
-			c.Ensure(*old == *mount, templateConflict("the verified telemetry mount cannot be changed"))
+			c.Ensure(old.Equal(*mount), templateConflict("the verified telemetry mount cannot be changed"))
 		} else {
-			next.Policy.Telemetry = new(*mount)
+			next.Policy.Telemetry = mount.Clone()
 			next.VolumeDigest = removeAddition(spec, "volumes", mount.VolumeName)
 			next.MountDigest = removeAddition(main, "volumeMounts", mount.VolumeName)
-			p.add("spec.template.spec.volumes["+mount.VolumeName+"]", "absent", "immutable Secret "+mount.SecretName)
+			desc := "immutable Secret " + mount.SecretName
+			if mount.DefaultMode != nil {
+				desc += fmt.Sprintf(" defaultMode=%04o", *mount.DefaultMode)
+			}
+			if mount.ItemsDigest != "" {
+				desc += " itemsDigest=" + mount.ItemsDigest
+			}
+			p.add("spec.template.spec.volumes["+mount.VolumeName+"]", "absent", desc)
 			p.add(prefix+"volumeMounts["+mount.VolumeName+"]", "absent", "readOnly "+mount.MountPath)
+		}
+	}
+	if cfg.ReviewedDigest != "" {
+		c.Ensure(p.previous.Adopted != nil && c.IsHex64(p.previous.Adopted.CoreDigest),
+			templateConflict("the adopted baseline has no recorded coreDigest; verify a healthy baseline before reconciling with reviewedDigest"))
+		priorCore, perr := deploymentCoreDigest(prior, app.Container, p.previous.VersionEnv)
+		c.Ensure(perr == nil && priorCore == p.previous.Adopted.CoreDigest,
+			templateConflict("the Deployment changed core, topology, security or unsupported fields outside the reviewed projection"))
+		_, liveReviewed, hasExecStartup, lerr := workflow.SplitDeploymentTemplate(mapAt(live, "spec"), app.Container, p.Proposed.VersionEnv)
+		c.Ensure(lerr == nil && liveReviewed == cfg.ReviewedDigest,
+			templateConflict("the live Deployment does not match the reviewed template digest"))
+		next.Policy.StartupProbe = nil
+		next.Policy.ExecStartupProbe = nil
+		next.ProbeDigest = ""
+		next.Policy.ReviewedDigest = cfg.ReviewedDigest
+		next.ReviewedDigest = cfg.ReviewedDigest
+		next.HasExecStartupProbe = hasExecStartup
+		if accepted.ReviewedDigest != cfg.ReviewedDigest {
+			p.add("spec.template.reviewedDigest", cmp.Or(accepted.ReviewedDigest, "baseline"), cfg.ReviewedDigest)
 		}
 	}
 	c.Ensure(len(p.Differences) > changes, templateConflict("at least one new template field is required"))
 	p.Proposed.Template = &next
-	p.TemplateChange = &v.TemplateChange{PreviousDigest: v.Digest(mapAt(prior, "spec", "template")), ProposedDigest: v.Digest(mapAt(live, "spec", "template"))}
+	if cfg.ReviewedDigest != "" {
+		r := res("Deployment", p.Proposed.Slot.Deployment)
+		p.TemplateChange = &v.TemplateChange{PreviousDigest: p.original(r, p.deploymentUID).Digest, ProposedDigest: baseline(r, live).Digest}
+	} else {
+		p.TemplateChange = &v.TemplateChange{PreviousDigest: v.Digest(mapAt(prior, "spec", "template")), ProposedDigest: v.Digest(mapAt(live, "spec", "template"))}
+	}
 }
 
 func removeAddition(parent M, key, name string) string {
@@ -127,12 +162,36 @@ func matchesTelemetry(spec M, mainName string, binding *v.TemplateBinding) bool 
 	if len(volume) != 2 || secret["secretName"] != m.SecretName || v.Digest(volume) != binding.VolumeDigest {
 		return false
 	}
+	expectedMode := 0644
+	if m.DefaultMode != nil {
+		if !workflow.ValidTelemetryMode(*m.DefaultMode) {
+			return false
+		}
+		expectedMode = *m.DefaultMode
+	}
 	allowed := M{"secretName": m.SecretName}
-	if _, exists := secret["defaultMode"]; exists {
-		allowed["defaultMode"] = 0644
+	if rawMode, exists := secret["defaultMode"]; exists {
+		mode, ok := c.ExactInt(rawMode)
+		if !ok || mode != expectedMode {
+			return false
+		}
+		allowed["defaultMode"] = expectedMode
+	} else if expectedMode != 0644 {
+		return false
 	}
 	if _, exists := secret["optional"]; exists {
 		allowed["optional"] = false
+	}
+	if m.ItemsDigest != "" {
+		rawItems, exists := secret["items"]
+		if !exists {
+			return false
+		}
+		digest, err := workflow.TelemetryItemsDigest(rawItems)
+		if err != nil || digest != m.ItemsDigest {
+			return false
+		}
+		allowed["items"] = rawItems
 	}
 	if !v.JSONEqual(secret, allowed) {
 		return false
@@ -197,10 +256,41 @@ func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
 	return binding.Policy.StartupProbe != nil || binding.Policy.ExecStartupProbe != nil
 }
 
+func secretHasProjectedKeys(dep *obj, volumeName string, secret *obj) bool {
+	if dep == nil || secret == nil {
+		return false
+	}
+	var items []any
+	for _, raw := range at[[]any](mapAt(dep, "spec", "template", "spec"), "volumes") {
+		item := c.As[M](raw)
+		if item["name"] == volumeName {
+			items = at[[]any](at[M](item, "secret"), "items")
+			break
+		}
+	}
+	if len(items) == 0 {
+		return false
+	}
+	data := at[M](secret.Object, "data")
+	if data == nil {
+		return false
+	}
+	for _, raw := range items {
+		key, ok := c.As[M](raw)["key"].(string)
+		if !ok || key == "" {
+			return false
+		}
+		if val, exists := data[key]; !exists || val == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Keep Secret reads out of the generic managed-resource path. The read is
 // always by declared name. Neither object data nor API error bodies are used
 // in a fingerprint, approval, status or log.
-func (k *Kubernetes) verifyTelemetry(ctx context.Context, t v.Target, b *v.TemplateBinding, pods []obj, proof *rebaselineCheck) bool {
+func (k *Kubernetes) verifyTelemetry(ctx context.Context, t v.Target, b *v.TemplateBinding, dep *obj, pods []obj, proof *rebaselineCheck) bool {
 	m := b.Policy.Telemetry
 	if m == nil {
 		return true
@@ -212,6 +302,9 @@ func (k *Kubernetes) verifyTelemetry(ctx context.Context, t v.Target, b *v.Templ
 	secret, err := client.Get(ctx, m.SecretName, metav1.GetOptions{})
 	if err != nil || secret == nil || del(secret) || uid(secret) == "" || secret.GetName() != m.SecretName ||
 		secret.GetNamespace() != t.Namespace || secret.Object["immutable"] != true || secret.GetResourceVersion() == "" {
+		return false
+	}
+	if m.ItemsDigest != "" && !secretHasProjectedKeys(dep, m.VolumeName, secret) {
 		return false
 	}
 	if proof != nil {
@@ -238,23 +331,54 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 	if b == nil {
 		return
 	}
-	valid := dep != nil && matchesTemplate(mapAt(dep, "spec", "template", "spec"), mainName, b)
-	for i := range pods {
-		pod := &pods[i]
-		valid = valid && matchesTemplate(mapAt(pod, "spec"), mainName, b)
-		if b.Policy.StartupProbe != nil || b.Policy.ExecStartupProbe != nil {
-			status := podContainer(pod, mainName, "status", "containerStatuses")
-			valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
-			if b.Policy.ExecStartupProbe != nil {
-				valid = valid && status["started"] == true
+	valid := dep != nil
+	if valid && b.ReviewedDigest != "" {
+		_, depReviewed, depExec, err := workflow.SplitDeploymentTemplate(mapAt(dep, "spec"), mainName, ref.VersionEnv)
+		depPodReviewed, depPodExec, perr := workflow.ReviewedPodDigest(mapAt(dep, "spec", "template", "spec"), mainName, ref.VersionEnv)
+		valid = err == nil && perr == nil &&
+			depReviewed == b.ReviewedDigest &&
+			depReviewed == b.Policy.ReviewedDigest &&
+			depExec == b.HasExecStartupProbe &&
+			depPodExec == b.HasExecStartupProbe
+		if valid && b.Policy.Telemetry != nil {
+			valid = matchesTelemetry(mapAt(dep, "spec", "template", "spec"), mainName, b)
+		}
+		depMain := podContainer(&obj{Object: mapAt(dep, "spec", "template", "spec")}, mainName, "containers")
+		hasStartupProbe := b.HasExecStartupProbe || depMain != nil && depMain["startupProbe"] != nil
+		for i := range pods {
+			pod := &pods[i]
+			podReviewed, podExec, podErr := workflow.ReviewedPodDigest(mapAt(pod, "spec"), mainName, ref.VersionEnv)
+			valid = valid && podErr == nil && podReviewed == depPodReviewed && podExec == b.HasExecStartupProbe
+			if valid && b.Policy.Telemetry != nil {
+				valid = matchesTelemetry(mapAt(pod, "spec"), mainName, b)
+			}
+			if hasStartupProbe {
+				status := podContainer(pod, mainName, "status", "containerStatuses")
+				valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
+				if b.HasExecStartupProbe {
+					valid = valid && status["started"] == true
+				}
+			}
+		}
+	} else if valid {
+		valid = matchesTemplate(mapAt(dep, "spec", "template", "spec"), mainName, b)
+		for i := range pods {
+			pod := &pods[i]
+			valid = valid && matchesTemplate(mapAt(pod, "spec"), mainName, b)
+			if b.Policy.StartupProbe != nil || b.Policy.ExecStartupProbe != nil {
+				status := podContainer(pod, mainName, "status", "containerStatuses")
+				valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
+				if b.Policy.ExecStartupProbe != nil {
+					valid = valid && status["started"] == true
+				}
 			}
 		}
 	}
-	if valid && k.verifyTelemetry(ctx, t, b, pods, proof) {
+	if valid && k.verifyTelemetry(ctx, t, b, dep, pods, proof) {
 		return
 	}
 	if proof != nil {
-		c.Check(templateConflict("verify the declared startup probe, read-only mount and immutable Secret identity on every backend"))
+		c.Check(templateConflict("verify the declared startup probe, reviewed template digest, read-only mount and immutable Secret identity on every backend"))
 	}
 	r := res("Deployment", ref.Slot.Deployment)
 	if report != nil {
@@ -279,13 +403,300 @@ func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep 
 	}
 	ref := t.Release.Candidate
 	if undo := t.Undo; undo != nil {
-		// An in-place undo restores the old image without restoring probe
-		// fields. Do not start that image with an externally changed command.
-		// Deleting a newly created slot already requires its full fingerprint.
-		if !undo.Created && undo.Resource.Kind == "Deployment" && ref.Template.Policy.ExecStartupProbe != nil {
+		// An in-place undo restores the old image without restoring probe or
+		// reviewed template fields. Do not start that image with externally
+		// changed fields. Deleting a newly created slot already checks its full fingerprint.
+		if !undo.Created && undo.Resource.Kind == "Deployment" &&
+			(ref.Template.Policy.ExecStartupProbe != nil || ref.Template.ReviewedDigest != "" || ref.Template.HasExecStartupProbe) {
 			k.verifyTemplate(ctx, t.Target, ref, undo.Container, dep, nil, nil, nil)
 		}
 	} else if t.Action.Type == "deploy" {
 		k.verifyTemplate(ctx, t.Target, ref, t.Action.Container, dep, nil, nil, nil)
 	}
+}
+
+// deploymentCoreDigest combines the fail-closed Deployment spec core digest
+// with objectDigest-filtered Deployment metadata (labels, annotations minus
+// opAnnotation and deployment.kubernetes.io/revision, ownerReferences, and
+// finalizers) so metadata mutations can never bypass CoreDigest verification.
+func deploymentCoreDigest(dep *obj, mainContainer, versionEnv string) (string, error) {
+	if dep == nil {
+		return "", templateConflict("missing Deployment")
+	}
+	specCore, _, _, err := workflow.SplitDeploymentTemplate(mapAt(dep, "spec"), mainContainer, versionEnv)
+	if err != nil {
+		return "", err
+	}
+	ann := dep.GetAnnotations()
+	delete(ann, opAnnotation)
+	delete(ann, "deployment.kubernetes.io/revision")
+	if len(ann) == 0 {
+		ann = nil
+	}
+	lbls := dep.GetLabels()
+	if len(lbls) == 0 {
+		lbls = nil
+	}
+	owners := dep.GetOwnerReferences()
+	if len(owners) == 0 {
+		owners = nil
+	}
+	fins := dep.GetFinalizers()
+	if len(fins) == 0 {
+		fins = nil
+	}
+	return v.Digest(M{
+		"specCore":        specCore,
+		"labels":          lbls,
+		"annotations":     ann,
+		"ownerReferences": owners,
+		"finalizers":      fins,
+	}), nil
+}
+
+// AdoptedCoreDigest inspects the live adopted Deployment read-only for legacy
+// CoreDigest backfill (only when matchesBaseline is true) and drift diagnosis
+// triage (reconcilable vs unsupported baseline drift).
+func (k *Kubernetes) AdoptedCoreDigest(ctx context.Context, app v.Application, ref v.VersionRef) (coreDigest string, matchesBaseline, reconcilable bool, err error) {
+	if ref.Adopted == nil {
+		return "", false, false, nil
+	}
+	r := res("Deployment", ref.Slot.Deployment)
+	dep, gerr := k.get(ctx, app.Target, r)
+	if gerr != nil || dep == nil || del(dep) {
+		return "", false, false, gerr
+	}
+	if err := c.Try(func() { k.owned(ctx, app.Target, r, dep) }); err != nil {
+		return "", false, false, err
+	}
+	matchesBaseline = slices.Contains(ref.Adopted.Resources, baseline(r, dep))
+	coreDigest, err = deploymentCoreDigest(dep, app.Container, ref.VersionEnv)
+	if err != nil {
+		return "", matchesBaseline, false, err
+	}
+	if ref.Adopted.CoreDigest == "" {
+		return coreDigest, matchesBaseline, false, nil
+	}
+	if coreDigest == ref.Adopted.CoreDigest {
+		return coreDigest, matchesBaseline, true, nil
+	}
+	if ref.VersionEnv != "" && ref.VersionPin != "" && app.Rebaseline != nil && app.Rebaseline.PreservesBinding(ref) {
+		for _, art := range app.Versions {
+			if art.Version == ref.Version || art.Image != ref.Image || art.Replicas != ref.Replicas || art.ConfigMap != ref.ConfigMap {
+				continue
+			}
+			newPin := app.Rebaseline.Pin(art.Version)
+			if newPin == "" || newPin == ref.VersionPin {
+				continue
+			}
+			prior := dep.DeepCopy()
+			cand := ref
+			cand.VersionPin = newPin
+			reverted := c.Try(func() {
+				spec := mapAt(prior, "spec", "template", "spec")
+				if ref.InitContainer != "" {
+					mainPin, initPin, _ := sharedPins(spec, app.Container, cand)
+					mainPin["value"], initPin["value"] = ref.VersionPin, ref.VersionPin
+				} else {
+					pin := literalPin(container(prior, app.Container, true), ref.VersionEnv, newPin)
+					pin["value"] = ref.VersionPin
+				}
+			}) == nil
+			if !reverted {
+				continue
+			}
+			if priorCore, perr := deploymentCoreDigest(prior, app.Container, ref.VersionEnv); perr == nil && priorCore == ref.Adopted.CoreDigest {
+				return coreDigest, matchesBaseline, true, nil
+			}
+		}
+	}
+	return coreDigest, matchesBaseline, false, nil
+}
+
+// AdoptedDrift classifies drift on an adopted stable baseline read-only for
+// release_plan triage (Layer 2) and single-approval convergence (Layer 3).
+type AdoptedDrift struct {
+	NonTopo        bool
+	VersionChanged bool
+	PreviousDigest string
+	LiveReviewed   string
+	HasExecStartup bool
+	LiveDigest     string
+	UpdatedStable  v.VersionRef
+}
+
+// InspectAdoptedDrift verifies read-only whether an adopted baseline drifted
+// exclusively on the 5 bounded non-topological Deployment fields while every
+// immutable core/topology/security/metadata field, Service, ConfigMap, Route,
+// telemetry Secret, version pin, and serving Pod remains healthy and verified.
+func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application, ref v.VersionRef) (out AdoptedDrift, err error) {
+	if ref.Adopted == nil || !c.IsHex64(ref.Adopted.CoreDigest) {
+		return out, nil
+	}
+	revisions := map[string]string{}
+	var dep *obj
+	var oldDep v.Baseline
+	var depRes v.Resource
+	svcsByName := map[string]*obj{}
+	var cfgObj, routeObj *obj
+
+	if verr := c.Try(func() {
+		for _, b := range ref.Adopted.Resources {
+			row, bstate, ok := k.bindingOf(ctx, app.Target, b.Resource)
+			c.Ensure(ok && bstate.UID == b.UID && bstate.RetiredUID == "", drift(b.Resource, "adopted binding changed"))
+			revisions["binding/"+row.Name] = v.Digest([]any{row.UID, row.Version, bstate})
+			o := k.getOpt(ctx, app.Target, b.Resource)
+			c.Ensure(unowned(o, app.Target.App) && uid(o) == b.UID, drift(b.Resource, "adopted resource missing or replaced"))
+			revisions[o.GetKind()+"/"+o.GetName()] = v.Digest([]any{uid(o), o.GetGeneration(), o.GetResourceVersion()})
+			switch b.Resource.Kind {
+			case "Deployment":
+				c.Ensure(b.Resource.Name == ref.Slot.Deployment, drift(b.Resource, "unexpected adopted Deployment slot"))
+				dep, oldDep, depRes = o, b, b.Resource
+				if ct := container(o, app.Container, false); ct != nil {
+					if at[string](ct, "image") != ref.Image {
+						out.VersionChanged = true
+					} else if ref.VersionEnv != "" && ref.VersionPin != "" {
+						if c.Try(func() { verifyDeploymentPin(ref, app.Container, o) }) != nil {
+							out.VersionChanged = true
+						}
+					}
+				}
+			default:
+				c.Ensure(baseline(b.Resource, o) == b, drift(b.Resource, "adopted non-Deployment resource changed"))
+				switch b.Resource.Kind {
+				case "Service":
+					sel := mapAt(o, "spec", "selector")
+					selDig := v.Digest(sel)
+					c.Ensure(selDig == ref.Adopted.SelectorDigestFor(b.Resource.Name) &&
+						bstate.Original != nil && bstate.Original.SelectorDigest == selDig,
+						drift(b.Resource, "adopted Service selector changed"))
+					svcsByName[b.Resource.Name] = o
+				case "ConfigMap":
+					cfgObj = o
+				case "HTTPRoute":
+					routeObj = o
+				}
+			}
+		}
+		c.Ensure(dep != nil, drift(res("Deployment", ref.Slot.Deployment), "missing adopted Deployment"))
+		for _, b := range ref.Adopted.Resources {
+			if b.Resource.Kind == "Service" {
+				_, bstate, ok := k.bindingOf(ctx, app.Target, b.Resource)
+				c.Ensure(ok && bstate.Original != nil && bstate.Original.DeploymentUID == uid(dep), drift(b.Resource, "Service no longer bound to adopted Deployment"))
+			}
+		}
+		c.Ensure(depReady(dep) && field(dep, "spec", "paused") != true, drift(depRes, "adopted Deployment is not ready or is paused"))
+		liveDepBase := baseline(depRes, dep)
+		c.Ensure(liveDepBase != oldDep, drift(depRes, "adopted Deployment did not drift"))
+		for key, want := range map[string]string{appLabel: app.Target.App, trackLabel: ref.Slot.Track, instanceLabel: depRes.Name} {
+			label := textAt(dep, "spec", "template", "metadata", "labels", key)
+			c.Ensure(label == "" || label == want, drift(depRes, "Pod labels conflict with declared slot"))
+		}
+		depAct := v.Action{Type: "deploy", Name: depRes.Name, Image: ref.Image, Container: app.Container, Replicas: &ref.Replicas, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}
+		if len(app.Ports) > 0 {
+			depAct.Ports = app.Ports
+		} else {
+			depAct.Port = app.Port
+		}
+		fields := desired(dep, app.Target, depAct, "", false, "")
+		delete(fields, "track")
+		delete(fields, "application")
+		compare(dep, app.Container, fields)
+		var legacyNamed string
+		if len(app.Ports) == 0 {
+			cp := one(container(dep, app.Container, false), "ports", false)
+			c.Ensure(cp != nil && cp["protocol"] == "TCP", drift(depRes, "container port must be TCP"))
+			legacyNamed = at[string](cp, "name")
+		}
+		coreDig, cerr := deploymentCoreDigest(dep, app.Container, ref.VersionEnv)
+		c.Ensure(cerr == nil && coreDig == ref.Adopted.CoreDigest, drift(depRes, "adopted Deployment core changed"))
+		_, liveReviewed, hasExec, serr := workflow.SplitDeploymentTemplate(mapAt(dep, "spec"), app.Container, ref.VersionEnv)
+		c.Ensure(serr == nil && workflow.SHA256Digest(liveReviewed), drift(depRes, "invalid reviewed template projection"))
+
+		nextTemplate := c.Deref(ref.Template)
+		if nextTemplate.Policy.Telemetry != nil {
+			nextTemplate.Policy.Telemetry = nextTemplate.Policy.Telemetry.Clone()
+		}
+		nextTemplate.Policy.StartupProbe = nil
+		nextTemplate.Policy.ExecStartupProbe = nil
+		nextTemplate.ProbeDigest = ""
+		nextTemplate.Policy.ReviewedDigest = liveReviewed
+		nextTemplate.ReviewedDigest = liveReviewed
+		nextTemplate.HasExecStartupProbe = hasExec
+
+		nextAdopted := *ref.Adopted
+		nextAdopted.Resources = slices.Clone(ref.Adopted.Resources)
+		for i := range nextAdopted.Resources {
+			if nextAdopted.Resources[i].Resource == depRes {
+				nextAdopted.Resources[i] = liveDepBase
+			}
+		}
+		updated := ref
+		updated.Adopted = &nextAdopted
+		updated.Template = &nextTemplate
+
+		svcsSpec := app.EffectiveServices()
+		svcs := make([]*obj, 0, len(svcsSpec))
+		for _, svcSpec := range svcsSpec {
+			svc := svcsByName[svcSpec.Name]
+			sr := res("Service", svcSpec.Name)
+			c.Ensure(svc != nil, drift(sr, "missing adopted Service"))
+			sel, wantPorts := mapAt(svc, "spec", "selector"), app.ServicePorts(svcSpec.Name)
+			c.Ensure(len(sel) > 0 && isSupportedService(svc, true) && matchServicePorts(svc, wantPorts, legacyNamed), drift(sr, "Service mismatch"))
+			ready, selected, owners := k.selectedPods(ctx, app.Target, sel, uid(dep))
+			c.Ensure(len(ready) == ref.Replicas && len(selected) == ref.Replicas, drift(sr, "serving backends not fully ready"))
+			for i := range selected {
+				p := &selected[i]
+				revisions["Pod/"+p.GetName()] = v.Digest([]any{uid(p), p.GetResourceVersion()})
+				if rs := owners[owner(p, "ReplicaSet")]; rs != nil {
+					revisions["ReplicaSet/"+rs.GetName()] = v.Digest([]any{uid(rs), rs.GetGeneration(), rs.GetResourceVersion()})
+				}
+			}
+			k.verifyTemplate(ctx, app.Target, updated, app.Container, dep, selected, nil, nil)
+			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
+			k.verifyEndpoints(ctx, app.Target, svc, ref.Replicas, ready, wantPorts, nil)
+			svcs = append(svcs, svc)
+		}
+		if tel := nextTemplate.Policy.Telemetry; tel != nil {
+			secClient := k.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(app.Target.Namespace)
+			sec, gerr := secClient.Get(ctx, tel.SecretName, metav1.GetOptions{})
+			c.Ensure(gerr == nil && sec != nil && !del(sec) && uid(sec) == nextTemplate.SecretUID, drift(depRes, "telemetry Secret unverified"))
+			revisions["Secret/"+sec.GetName()] = v.Digest([]any{uid(sec), sec.GetResourceVersion()})
+		}
+		if ref.ConfigMap != "" {
+			c.Ensure(cfgObj != nil && matchesConfig(cfgObj, ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "adopted ConfigMap mismatch"))
+		}
+		if app.Route != nil {
+			c.Ensure(routeObj != nil, drift(res("HTTPRoute", app.Route.Name), "missing adopted HTTPRoute"))
+			gw, gerr := k.programmedGateway(ctx, app.Target, app.Route.Gateway)
+			c.Check(gerr)
+			revisions["Gateway/"+gw.GetName()] = v.Digest([]any{uid(gw), gw.GetGeneration(), gw.GetResourceVersion()})
+			stableRoute(app, routeObj)
+		}
+		idle := c.Pick(app.Slots[0] == ref.Slot, app.Slots[1], app.Slots[0])
+		cloneAct := v.Action{Type: "deploy", Name: idle.Deployment, Track: idle.Track, Container: app.Container}
+		if len(app.Ports) > 0 {
+			cloneAct.Ports = app.Ports
+		} else {
+			cloneAct.Port = app.Port
+		}
+		cloneSlot(dep, svcs, app.Target, cloneAct)
+
+		prevDigest := ""
+		if ref.Template != nil {
+			prevDigest = cmp.Or(ref.Template.ReviewedDigest, c.Deref(ref.Template.Policy.ExecStartupProbe).Digest)
+		}
+		if prevDigest == "" {
+			prevDigest = "sha256:" + oldDep.Digest
+		}
+		out.NonTopo = true
+		out.PreviousDigest = prevDigest
+		out.LiveReviewed = liveReviewed
+		out.HasExecStartup = hasExec
+		out.UpdatedStable = updated
+		out.LiveDigest = v.Digest([]any{revisions, nextAdopted, liveReviewed})
+	}); verr != nil {
+		return out, nil
+	}
+	return out, nil
 }

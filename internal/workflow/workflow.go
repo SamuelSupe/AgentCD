@@ -39,8 +39,9 @@ var (
 	ascii         [256]uint16
 	tagCache      sync.Map
 	tagCount      atomic.Int32
-	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode")
+	fieldNames    = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode versionEnv versionPin initContainer")
 	actionAllowed = map[string]uint32{}
+	pinFieldsMask = uint32(1<<22 | 1<<23 | 1<<24)
 	HookStages    = []string{"preDeploy", "postDeploy", "prePromote", "postPromote", "postRollback"}
 )
 
@@ -188,13 +189,24 @@ func validPath(s string) bool {
 		return r <= ' ' || r >= 0x7f || r == '?' || r == '#' || r == '\\'
 	})
 }
-func Action(a v.Action) error {
+func Action(a v.Action) error { return validateAction(a, false) }
+
+func validEnvName(s string) bool { return matchBytes(s, 128, cAlpha|cUnd, cAlnum|cUnd) }
+
+func ValidPin(pin string) bool {
+	return len(pin) > 0 && len(pin) <= 256 && strings.IndexFunc(pin, func(r rune) bool { return r < '!' || r > '~' || r == '$' }) < 0
+}
+
+func validateAction(a v.Action, allowManagedPin bool) error {
 	allowed, ok := actionAllowed[a.Type]
 	if !ok {
 		return Invalid("unsupported action %q", a.Type)
 	}
+	if allowManagedPin && a.Type == "deploy" {
+		allowed |= pinFieldsMask
+	}
 	var present uint32
-	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != ""} {
+	for i, set := range [...]bool{a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != "", a.VersionEnv != "", a.VersionPin != "", a.InitContainer != ""} {
 		present |= c.Pick(set, uint32(1)<<i, 0)
 	}
 	if bad := present &^ allowed; bad != 0 {
@@ -209,9 +221,13 @@ func Action(a v.Action) error {
 	for k := range c.Pick(a.Type == "config" && !badCfg, a.Data, nil) {
 		badCfg = badCfg || k == "." || k == ".." || !matchBytes(k, 253, cAlnum|cDash|cUnd|cDot, cAlnum|cDash|cUnd|cDot)
 	}
+	badPin := (a.VersionEnv != "") != (a.VersionPin != "") ||
+		a.VersionEnv != "" && (!validEnvName(a.VersionEnv) || !ValidPin(a.VersionPin)) ||
+		a.InitContainer != "" && (a.VersionEnv == "" || !Name(a.InitContainer) || a.InitContainer == a.Container)
 	tr := a.Traffic
 	return cmp.Or(check(
 		rule{badCfg, "invalid config data or key"},
+		rule{badPin, "invalid managed versionEnv, versionPin or initContainer"},
 		rule{allowed&fName != 0 && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
 		rule{allowed&fImage != 0 && !matchBytes(a.Image, 512, cAlnum, cAlnum|cUnd|cDot|cSlash|cColon|cAt|cDash) || allowed&fTrack != 0 && !Name(a.Track), "image or track is required"},
 		rule{multiPortAct && ((a.Port != 0) == (len(a.Ports) > 0) || len(a.Ports) > 0 && a.TargetPort != 0), "specify either port or ports (and omit targetPort with ports)"},
@@ -270,7 +286,7 @@ func Plan(plan v.Plan) error {
 			rule{outRange(s.Retries, 0, v.MaxRetries) || outRange(s.Backoff, 0, 3600) || outRange(s.Timeout, 0, 86400) || !c.OneOf(s.OnFailure, "", "stop", "pause", "rollback", "review") || s.OnFailure == "review" && s.Action.Type != "job" || s.Action.SourceRunID != "" || len(s.RetryOn) > 0 && s.Retries == 0 || s.Action.Type == "rollback" && i != len(plan.Steps)-1 || slices.ContainsFunc(s.RetryOn, func(code string) bool {
 				return !c.OneOf(code, "NOT_FOUND", "TIMEOUT", "EXECUTOR_UNAVAILABLE", "JOB_FAILED")
 			}), "invalid step configuration"},
-		), Action(s.Action)); err != nil {
+		), validateAction(s.Action, true)); err != nil {
 			return Invalid("step %s: %s", s.ID, err)
 		}
 	}
@@ -522,24 +538,50 @@ func validateStrategy(app v.Application) error {
 	}
 	return cmp.Or(check(rule{!ok, "canary requires a Gateway route and 1..7 increasing stages ending at 100"}), c.Pick(ok, func() error { return Action(officialRoute(app)) }, func() error { return nil })(), validateHooks(app))
 }
+func ValidateRebaselinePolicy(app v.Application) error {
+	p := app.Rebaseline
+	if p == nil {
+		return nil
+	}
+	if p.InitContainer != "" && (!Name(p.InitContainer) || p.InitContainer == app.Container) {
+		return v.Err(422, "INVALID_PLAN", "rebaseline initContainer must name a distinct init container")
+	}
+	if !validEnvName(p.VersionEnv) || len(p.Pins) > MaxVersions || p.Pins != nil && len(p.Pins) == 0 {
+		return v.Err(422, "INVALID_PLAN", "invalid rebaseline versionEnv or pins")
+	}
+	seen := make(map[string]bool, len(p.Pins))
+	for version, pin := range p.Pins {
+		if !Version(version) || !ValidPin(pin) || seen[pin] {
+			return v.Err(422, "INVALID_PLAN", "rebaseline pins must map valid versions to unique nonempty public values")
+		}
+		seen[pin] = true
+	}
+	if p.Managed {
+		type pinIdentity struct {
+			image, configMap, pin string
+			replicas              int
+		}
+		identities := make(map[pinIdentity]bool, len(app.Versions))
+		for _, art := range app.Versions {
+			pin := p.Pin(art.Version)
+			if !ValidPin(pin) {
+				return v.Err(422, "INVALID_PLAN", "managed rebaseline pins must map every declared version to a valid public literal")
+			}
+			id := pinIdentity{image: art.Image, configMap: art.ConfigMap, replicas: art.Replicas, pin: pin}
+			if identities[id] {
+				return v.Err(422, "INVALID_PLAN", "managed rebaseline versions must resolve to distinct artifact identities")
+			}
+			identities[id] = true
+		}
+	}
+	return nil
+}
 func Application(app v.Application) error {
 	if err := ValidateTemplatePolicy(app); err != nil {
 		return err
 	}
-	if p := app.Rebaseline; p != nil {
-		if p.InitContainer != "" && (!Name(p.InitContainer) || p.InitContainer == app.Container) {
-			return v.Err(422, "INVALID_PLAN", "rebaseline initContainer must name a distinct init container")
-		}
-		if !matchBytes(p.VersionEnv, 128, cAlpha|cUnd, cAlnum|cUnd) || len(p.Pins) > MaxVersions || p.Pins != nil && len(p.Pins) == 0 {
-			return v.Err(422, "INVALID_PLAN", "invalid rebaseline versionEnv or pins")
-		}
-		seen := make(map[string]bool, len(p.Pins))
-		for version, pin := range p.Pins {
-			if !Version(version) || len(pin) == 0 || len(pin) > 256 || strings.IndexFunc(pin, func(r rune) bool { return r < '!' || r > '~' || r == '$' }) >= 0 || seen[pin] {
-				return v.Err(422, "INVALID_PLAN", "rebaseline pins must map valid versions to unique nonempty public values")
-			}
-			seen[pin] = true
-		}
+	if err := ValidateRebaselinePolicy(app); err != nil {
+		return err
 	}
 	a, p, r := app.Approval, app.ArtifactPolicy, EffectiveRisk(app)
 	badWin := (a.StartUTC != "" || a.EndUTC != "" || a.Mode == "dual") && (a.StartUTC == a.EndUTC || slices.ContainsFunc([]string{a.StartUTC, a.EndUTC}, func(s string) bool {
@@ -560,7 +602,7 @@ func Application(app v.Application) error {
 		if err := cmp.Or(check(
 			rule{!Version(art.Version) || versions[art.Version] || art.Replicas < app.MinReady || p.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)) || (art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{hasCfg && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version"},
-		), Action(deployVersion(app, app.Slots[0], art)), c.Pick(hasCfg, func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()); err != nil {
+		), validateAction(deployVersion(app, app.Slots[0], art), true), c.Pick(hasCfg, func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()); err != nil {
 			return err
 		}
 		versions[art.Version], configs[art.ConfigMap] = true, hasCfg
@@ -573,8 +615,8 @@ func Topology(app v.Application) string {
 	}
 	return v.Digest([]any{app.Target, app.Strategy, app.Slots, app.EffectiveServices(), app.PreviewService, app.Container, app.EffectivePorts(), app.Route, app.Secret, configured(app)})
 }
-func deployVersion(app v.Application, slot v.Slot, art v.Artifact) v.Action {
-	a := v.Action{Type: "deploy", Name: slot.Deployment, Container: app.Container, Track: slot.Track, Image: art.Image, Replicas: &art.Replicas, ConfigMap: art.ConfigMap, Secret: app.Secret}
+func deployAction(app v.Application, slot v.Slot, art v.Artifact, versionEnv, versionPin, initContainer string) v.Action {
+	a := v.Action{Type: "deploy", Name: slot.Deployment, Container: app.Container, Track: slot.Track, Image: art.Image, Replicas: &art.Replicas, ConfigMap: art.ConfigMap, Secret: app.Secret, VersionEnv: versionEnv, VersionPin: versionPin, InitContainer: initContainer}
 	if len(app.Ports) > 0 {
 		a.Ports = app.Ports
 	} else {
@@ -582,11 +624,21 @@ func deployVersion(app v.Application, slot v.Slot, art v.Artifact) v.Action {
 	}
 	return a
 }
+func deployVersion(app v.Application, slot v.Slot, art v.Artifact) v.Action {
+	if p := app.Rebaseline; p != nil && p.Managed {
+		return deployAction(app, slot, art, p.VersionEnv, p.Pin(art.Version), p.InitContainer)
+	}
+	return deployAction(app, slot, art, "", "", "")
+}
 func officialRoute(app v.Application) v.Action {
 	return v.Action{Type: "traffic", Name: app.Route.Name, Host: app.Route.Host, Path: app.Route.Path, Port: app.PublicPort(), MinReady: app.MinReady, Traffic: &v.Traffic{StableService: app.PrimaryService(), CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: new(0)}}
 }
 func StableActions(app v.Application, ref v.VersionRef) []v.Action {
-	actions := []v.Action{deployVersion(app, ref.Slot, v.Artifact{Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap})}
+	var envName, pinVal, initName string
+	if ref.Adopted == nil && ref.VersionEnv != "" {
+		envName, pinVal, initName = ref.VersionEnv, ref.VersionPin, ref.InitContainer
+	}
+	actions := []v.Action{deployAction(app, ref.Slot, v.Artifact{Version: ref.Version, Image: ref.Image, Replicas: ref.Replicas, ConfigMap: ref.ConfigMap}, envName, pinVal, initName)}
 	for _, svc := range app.EffectiveServices() {
 		sa := v.Action{Type: "service", Name: svc.Name, Track: ref.Slot.Track, LocalTrafficMode: svc.LocalTrafficMode}
 		if len(app.Ports) > 0 {

@@ -13,7 +13,8 @@
 | CI 能提供构建产出的精确摘要 | 配置 `artifactSource`，由 CI 身份调用 `artifact register`。可单独使用，无需启用轮询 |
 | 已有线上 Deployment 和 Service，尚无稳定版本记录 | 先发现资源和当前镜像，再执行 `app adopt --mode preview` 和 `app adopt --mode apply` |
 | 已接管应用在外部完成了紧急升级，已独立核实新制品 | [重新确认已接管应用的基线](#重新确认已接管应用的基线) |
-| 已在外部新增启动探针或遥测挂载 | [确认已接管应用的模板变更](#确认已接管应用的模板变更) |
+| 已接管的加载器应用每次发布需更新字面量版本变量（或共享 initContainer 制品版本） | [原生托管已声明的制品版本](#原生托管已声明的制品版本) |
+| 已在外部新增启动探针、遥测挂载或受限非拓扑模板变更 | [确认已接管应用的模板变更](#确认已接管应用的模板变更) |
 | 已有稳定版本、执行中的发布或恢复锁 | 先查当前应用与运行记录，不重复认领 |
 
 ## 管理员配置
@@ -118,7 +119,7 @@ agentctl release history shop/shipping
 
 若已经从同一次预览核实了版本与摘要，也可用 `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"` 提交。文件和命令行参数中的目标必须一致。
 
-6. 确认 `stableVerified=true`。若[与初始化容器共享制品版本](#与初始化容器共享制品版本)，请在外部同步更新两处版本，核验后再确认基线。普通发布须为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 `LoadBalancer` Service 仅原地更新 `spec.selector`，完整保留 `type`、`clusterIP`、`nodePort`、`loadBalancerClass`、`externalTrafficPolicy`、`allocateLoadBalancerNodePorts` 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。
+6. 确认 `stableVerified=true`。若[与初始化容器共享制品版本](#与初始化容器共享制品版本)，可开启[原生托管制品版本发布](#原生托管已声明的制品版本)（`spec.rebaseline.managed: true`），或保持默认（`managed: false`）在外部同步更新两处版本并核验后重新确认基线。普通发布须为下一版本独立执行 `release plan` 和 `release submit`。首次创建另一槽时从已核实的原 Pod 模板复制探针、资源、环境以及 Sidecar 容器，仅更新声明的目标容器镜像、端口和受管配置引用，去掉会匹配原 Deployment 或正式 Service 的选择标签，再写入受管标签。若新标签仍与原选择器重叠，拒绝接管。切流与回退时，对已有 ClusterIP 和 `LoadBalancer` Service 仅原地更新 `spec.selector`，完整保留 `type`、`clusterIP`、`nodePort`、`loadBalancerClass`、`externalTrafficPolicy`、`allocateLoadBalancerNodePorts` 及云厂商注解。多 Service 蓝绿在回退时按逆序补偿已切换的每个 Service，并恢复接管前的原选择器。接管本身没有可逆的前一个发布。
 
 ### 多端口与 LoadBalancer 蓝绿接管
 
@@ -217,12 +218,82 @@ agentctl release history shop/shipping
 
 普通发布会沿用原 Pod 模板。为避免新版本误用旧制品，控制器按以下规则检查。
 
-- **共享版本**。已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 `EXTERNAL_PIN_REQUIRED`。后续须显式保留同一绑定，在外部同步更新两处版本，逐个核验后端，再重新确认基线。
-- **仅主容器**。确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像正常发布，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。
+- **共享版本**。默认（`spec.rebaseline.managed: false`）下，已接管的应用只要声明或确认过共享绑定，即使更换主镜像，普通发布仍会沿用原初始化容器，因此返回 `EXTERNAL_PIN_REQUIRED`。可开启[原生托管制品版本发布](#原生托管已声明的制品版本)，或继续显式保留同一绑定，在外部同步更新两处版本，逐个核验后端后再重新确认基线。
+- **仅主容器**。在 `managed: false` 下，确认过外部版本变量后，普通发布若复用已知的加载镜像、已核实的外部版本或 `pins` 明确列出的版本，会返回 `EXTERNAL_PIN_REQUIRED`。可改用包含目标程序的独立镜像，开启 `spec.rebaseline.managed: true`，或在外部完成变更并重新核验后再次确认基线。后续正常发布成功后，可从那次发布回退到本次确认的基线。
+
+### 原生托管已声明的制品版本
+
+在已接管的 `DeliveryApplication` 上设置 `spec.rebaseline.managed: true`，即可直接通过标准的 `release_plan` -> `release_submit` -> `run_decide` -> `release_rollback` 流程发布已声明的字面量版本变量，无需每个版本都在外部更新再执行 `app_rebaseline`。省略 `managed` 或设为 `false` 时，保持原有的 `EXTERNAL_PIN_REQUIRED` 行为。
+
+#### 单容器托管制品版本
+
+当主容器自身通过公开字面量环境变量选择运行程序或制品包时，仅声明 `versionEnv`（省略 `initContainer`）：
+
+```yaml
+spec:
+  container: app
+  rebaseline:
+    managed: true
+    versionEnv: ARTIFACT
+    pins:
+      v1: build-41
+      v2: build-42
+      v3: build-43
+  versions:
+    - {version: v1, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v2, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v3, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+```
+
+#### 共享初始化容器加载器托管制品版本
+
+当一次性初始化容器负责下载制品、主容器使用同一版本标识校验或执行时，同时声明 `initContainer`：
+
+```yaml
+spec:
+  container: app
+  rebaseline:
+    managed: true
+    initContainer: fetch
+    versionEnv: ARTIFACT
+    pins:
+      v1: build-41
+      v2: build-42
+      v3: build-43
+  versions:
+    - {version: v1, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v2, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v3, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+```
+
+省略 `pins` 时，直接以 `versions` 中的版本名作为字面量值。在 `managed: true` 下配置 `pins` 时，`versions` 中每个已声明版本都须映射到唯一、非空的公开字面量（不含 `$`、空白字符或控制字符）。
+
+```bash
+# 1. 接管线上 v1 基线（记录 versionEnv、versionPin 与可选 initContainer）。
+work=$(mktemp -d)
+agentctl app adopt shop/shipping --mode preview --release-version v1 > "$work/adopt-preview.json"
+jq -e 'select(.allowed) | {target,mode:"apply",releaseVersion:.stable.version,previewDigest,reason:"Adopt v1 build-41"}' \
+  "$work/adopt-preview.json" > "$work/adopt.json" &&
+  agentctl app adopt -f "$work/adopt.json"
+
+# 2. 规划 v2，核对 impacts 与审批提案中完整的变更前后制品版本对。
+agentctl release plan shop/shipping --release-version v2 > "$work/plan-v2.json"
+jq '{allowed,candidate:.release.candidate,deployImpact:(.impacts[] | select(.stepId=="candidate") | {effect,before,after})}' \
+  "$work/plan-v2.json"
+
+# 3. 提交发布，核验候选 Pod，在 review100 推进转正，必要时回退。
+jq -e 'select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}' \
+  "$work/plan-v2.json" > "$work/release-v2.json" &&
+  agentctl release submit -f "$work/release-v2.json"
+```
+
+- **默认拒绝的 Deployment 原地变更。** 无论首次克隆接管槽位还是后续版本原地更新已有槽位（如 `v3`），AgentCD 仅修改主容器（及共享模式下 `initContainers[initContainer]`）中已声明的字面量 `env[versionEnv].value`。若变量缺失、重复或使用 `valueFrom`，或 `initContainer` 缺失/设置了 `restartPolicy: Always`，或任何其他容器、初始化容器、临时容器也声明了 `versionEnv`，一律以 `ARTIFACT_MISMATCH` 或 `AMBIGUOUS_VERSION` 拒绝。
+- **切流前与巡检全量 Pod 核验。** 候选 `ready`、`endpoints`、切流检查（`routingPods`）、门禁复核（`VerifyGate`）、转正确认（`CheckStable`）、冷回退扩容（`idleSlot`）及持续巡检（`ObserveStable`）都会在每个提供服务的 Pod 上核验字面量制品版本；共享模式下还要求 `initContainer` 的 `terminated.exitCode == 0`，使用标签镜像时要求运行时 `imageID` 非空且一致。任一 Pod 不匹配或初始化失败都会阻止切流与转正并报告漂移，且绝不泄露非预期现场值。
+- **治理约束与不可变性。** 审批策略（`Proposal` 绑定 `versionEnv`、`initContainer`、`previousVersionPin`、`versionPin` 与 `previewDigest`）、生命周期钩子以及 `execStartupProbe` 审核要求保持完整生效。已确认的绑定不得静默更改 `versionEnv` 或去掉 `initContainer`（`REBASELINE_CONFLICT`），已确认版本不得被重定义为其他制品版本（`ARTIFACT_CHANGED`），独立 `operation_submit` 严格拒绝传入 `versionEnv`、`versionPin` 和 `initContainer`。
 
 ## 确认已接管应用的模板变更
 
-外部滚动更新完成后，可通过 `app_reconcile_template` 确认新增的 HTTP 或 [exec 启动探针](#审核-exec-启动探针)，也可单独或同时确认只读遥测 Secret 挂载。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
+外部滚动更新完成后，可通过 `app_reconcile_template` 确认新增的 HTTP 或 [exec 启动探针](#审核-exec-启动探针)、只读遥测 Secret 挂载，或[通过 `reviewedDigest` 确认受限非拓扑 Deployment 变更](#使用-revieweddigest-审核受限非拓扑变更)（也可与遥测挂载组合使用）。确认只更新 AgentCD 的稳定记录与审计历史，保留 Deployment、Service、Pod 和流量现状。仅变更制品时用[重新确认基线](#重新确认已接管应用的基线)。其他变更按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理。
 
 ### 声明新增项
 
@@ -239,8 +310,8 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- 主容器的 **HTTP 启动探针**用 `startupProbe` 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 **exec 启动探针**，改用 `execStartupProbe`，两个字段互斥。
-- **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷为必需，使用默认权限 `0644`，不设 `items`。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。
+- 主容器的 **HTTP 启动探针**用 `startupProbe` 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 **exec 启动探针**，改用 `execStartupProbe`。若需确认**受限非拓扑变更**（如 `minReadySeconds`、`resources`、探针、非敏感字面量 `env` 或有界磁盘 `emptyDir` 临时卷），改用 `reviewedDigest`（与 `startupProbe`、`execStartupProbe` 互斥）。
+- **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷须为非可选（省略 `optional` 或设为 `false`），默认权限 `0644` 且不设 `items`，也可显式声明[受限只读 `defaultMode` 与/或审核过的 `itemsDigest`](#审核遥测-secret-权限与条目投影)。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。遥测 Secret 挂载绝不进入 `reviewedDigest`，且可与 `reviewedDigest` 组合声明。
 - 探针和挂载中**至少有一项是新增的**。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。
 - 只改模板时，**制品版本**填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按[制品核验步骤](#核对现场和制品)检查并另授 `rebaseline` 权限。[与初始化容器共享制品版本](#与初始化容器共享制品版本)时须保持原绑定，逐个核实后端的两处版本值。
 
@@ -268,6 +339,71 @@ spec:
 预览时将 `proposed.template.policy.execStartupProbe.digest` 与离线结果核对。Deployment 和所有提供服务的 Pod 都须匹配，且每个主容器都须处于运行、就绪状态并报告 `started: true`。AgentCD 不执行探针命令，也无需 `pods/exec` 权限。请勿将命令或参数填入策略、请求、理由和证据引用。摘要匹配后仍须提供下文要求的独立证据。
 
 确认后，即使只有一个提供服务的 Pod 探针不匹配，巡检也会报告漂移。此时即使镜像相同，巡检也不会推断现场版本。复用已有 Deployment 回退到旧镜像前，AgentCD 还会复核探针是否仍与审核过的摘要一致。
+
+### 审核遥测 Secret 权限与条目投影
+
+当遥测 Secret 卷使用更严格的文件权限或通过 `items` 投影指定键时，可在 `spec.templateReconciliation.telemetry` 下声明 `defaultMode` 与/或 `itemsDigest`：
+
+- **`defaultMode`**（可选整数）：仅允许属主可读、无执行位且无组/其他写位的受限只读权限——八进制 `0400`（256）、`0404`（260）、`0440`（288）、`0444`（292）、`0600`（384）、`0604`（388）、`0640`（416）或 `0644`（420）。省略时沿用原有 `0644` 要求；声明非 `0644` 权限时，Deployment 与每个提供服务的 Pod 均须显式设置完全一致的 `defaultMode`。
+- **`itemsDigest`**（可选 `sha256:` 摘要）：绑定经审核的 `secret.items` 数组，同时确保 Secret 键名、挂载相对路径与文件内容绝不进入 `DeliveryApplication`、提案、预览、审计记录或日志。省略 `itemsDigest` 时，现场卷不得包含 `items`。
+
+从可信清单中取出完整的 `items` 数组（支持 JSON 数组 `[...]` 或仅含 `items` 键的对象 `{"items":[...]}`），保存为 `reviewed-items.json`，并离线计算摘要：
+
+```json
+[{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]
+```
+
+运行 `agentctl telemetry-items-digest -f reviewed-items.json`（或 `-f -` 从标准输入读取）。输入上限 2 MiB，自动拒绝重复 JSON 键、浮点数、未知字段、`optional: true`、绝对路径或含 `..` 的路径穿越、重复或重叠的相对路径以及非受限单条目 `mode`。摘要按声明顺序对规范化数组生成紧凑、键有序的 JSON 并计算 SHA-256。将结果合并到 `DeliveryApplication`：
+
+```yaml
+spec:
+  templateReconciliation:
+    telemetry:
+      volumeName: telemetry
+      secretName: shipping-telemetry
+      mountPath: /etc/telemetry
+      defaultMode: 288
+      itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
+```
+
+核验期间，AgentCD 要求 Deployment 与所有提供服务的 Pod 同时满足 `defaultMode` 与 `itemsDigest`，并检查每个被投影的键都存在于所读取的不可变 Secret 的 `data` 映射中，同时不记录任何键名或内容。
+
+**为何仍严格拒绝 `optional: true`：**当 Secret 卷声明 `optional: true` 时，即使 Pod 启动时该 Secret 或某个投影键并不存在，kubelet 仍会允许容器启动；事后检查当前不可变 Secret 无法证明运行中的每个 Pod 在启动时确实挂载了审核过的文件。若外部变更使用了 `optional: true`，请先在外部更新 Deployment 移除 `optional: true`（或改为 `optional: false`），确认不可变 Secret 包含全部投影键并等待滚动更新替换全部提供服务的 Pod，然后再执行 `app reconcile-template` 的预览、审批与确认（若还涉及其他模板改动，请按[模板恢复流程](maintenance.md#恢复已接管应用的模板)处理）。
+
+### 使用 reviewedDigest 审核受限非拓扑变更
+
+当外部滚动更新或运维 Job 调整了受限的非拓扑 Deployment 字段（如 `minReadySeconds`、`resources`、探针、非敏感字面量环境变量或有界磁盘 `emptyDir` 临时卷）时，可使用 `spec.templateReconciliation.reviewedDigest` 原地确认变更，无需重新接管。
+
+AgentCD 按默认拒绝原则将 Deployment `spec` 拆分为两份密码学摘要：
+
+- **不可变核心摘要（`coreDigest`）：** 对下述五类受限字段之外的全部字段求哈希——包括 `selector`、`replicas`、`paused`、Pod 标签/注解、所有 Sidecar/initContainer/ephemeralContainer、主容器 `image`、`ports`、`command`、`args`、`envFrom`、`valueFrom` 环境变量、声明的 `versionEnv`、`securityContext`、`lifecycle`、`serviceAccountName`、宿主机命名空间以及全部 Secret/ConfigMap/PVC/hostPath/projected 卷。任何核心或未知字段变动都会改变 `coreDigest` 并被拒绝。
+- **已审核非拓扑投影（`reviewedDigest`）：** 仅提取以下五类受限字段：
+  1. `spec.minReadySeconds`（`0..600`，默认 `0`）以及可选的 `spec.template.spec.terminationGracePeriodSeconds`（`1..3600`，区分省略与显式设置）。
+  2. 主容器 `resources`（仅允许 `requests` 与 `limits`，且为合法的非负 Kubernetes 数量字符串）。
+  3. 主容器 `startupProbe`、`readinessProbe` 与 `livenessProbe`（`exec`、`httpGet`、`tcpSocket` 或 `grpc`；`startupProbe` 要求 `successThreshold: 1`，若 `startupProbe` 使用 `exec`，将记录 `hasExecStartupProbe: true`，后续托管发布仍强制要求 `independent` 或 `dual` 审批）。
+  4. 主容器非敏感字面量 `env`（`valueFrom == nil` 且 `name != versionEnv`），按变量名规范化排序。重复变量名及凭据/密钥特征一律拒绝，字面量值绝不进入报错、预览、提案或日志。
+  5. 有界磁盘 `emptyDir` 临时卷（`medium` 为空且显式声明 `sizeLimit` 满足 `> 0` 且 `<= 1Gi`），仅允许主容器在规范的非根 `mountPath` 挂载，禁止 `subPath`/`subPathExpr`，且不得与主容器上的任何其他挂载（含遥测挂载）路径重叠。无界 `emptyDir` 一律拒绝。
+
+从可信 Deployment（或 `DeploymentSpec`）JSON 文件（上限 2 MiB）离线计算摘要：
+
+```bash
+agentctl template-digest -f reviewed-deployment.json --container app [--version-env ARTIFACT]
+```
+
+将输出的 `sha256:` 摘要写入 `DeliveryApplication`（与 `startupProbe`、`execStartupProbe` 互斥，可与 `telemetry` 组合）：
+
+```yaml
+spec:
+  approval: {mode: independent}
+  templateReconciliation:
+    reviewedDigest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+确认期间，AgentCD 在内存副本上反向还原已声明的制品版本变量及新增遥测挂载，同时强制校验 `coreDigest(prior) == adopted.coreDigest` 与 `reviewedDigest(live) == policy.reviewedDigest`，并核验每个提供服务的 Pod 与 Deployment 的 Pod 级审核投影一致（`hasExecStartupProbe` 为真时额外要求 `started: true`）。`reviewedDigest` 支持从旧版 `reviewedDigest` 原地更新，也支持从已确认的旧版 `startupProbe`/`execStartupProbe` 升级切换（替换旧探针字段并保留 `telemetry` 与 `hasExecStartupProbe` 审批约束）。存量 v1.1.6 接管应用在健康零漂移巡检时自动静默回填 `coreDigest`，无需重新接管；若回填前已发生漂移，则保持默认拒绝。
+
+**发布规划漂移分诊与单次审批收敛：** 当已接管基线仅存在健康的非拓扑漂移（`coreDigest` 未变且全部后端就绪）时，`release plan` 返回结构化只读预览（`allowed: false`）并附带 `RECONCILABLE_TEMPLATE_DRIFT` 发现项，而核心/版本漂移仍保持强阻断（`RESOURCE_DRIFT`）。`app inspect --view diagnosis` 与 `agent inbox` 在已接管或不可自动修复漂移场景下不再推荐 `app_repair`，而是直接提示对应的 `onboarding` 动作（`app_reconcile_template` 或 `app_rebaseline`）。若已预先在 `spec.templateReconciliation.reviewedDigest` 声明与现场 Deployment 及所有提供服务的 Pod 完全匹配的摘要，且 `spec.approval.mode` 为 `independent` 或 `dual`，`release plan` 会输出 `BASELINE_TEMPLATE_CONVERGENCE`（含 `baselineTemplateTransition`），审批通过后的 `release submit` 将在同一次提交中原子收敛稳定基线并启动候选发布。
+
+**独立 Job 风险提示与漂移分诊：** 当目标存在已接管基线且已授权的独立 Job 模板声明了 `direct: true` 或 `effect.type: cluster` 时，`app inspect --view permissions` 与 `operation submit` 回执会附带只读告警 `BASELINE_IMPACT_UNKNOWN`，提示控制面无法静态预测脚本改动、Job `Completed` 不会推进稳定基线，且任何模板改动都将触发需独立审批的漂移。若后续出现漂移，`app inspect --view diagnosis` 会只读计算 `coreDigest` 并分诊为 `RECONCILABLE_TEMPLATE_DRIFT`（可凭独立审批与如已核验 Job 回执摘要的 `sha256:` `evidenceRefs` 执行 `app reconcile-template`）或 `UNSUPPORTED_BASELINE_DRIFT`（涉及不可变核心/拓扑/安全或不支持字段，须在外部恢复模板）。
 
 ### 授予操作权限
 

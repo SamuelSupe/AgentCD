@@ -2,7 +2,10 @@ package v1alpha1
 
 // RebaselinePolicy identifies a public literal in the main container. When
 // InitContainer is set, the named loader must share the very same pin.
+// Setting Managed opts into native managed releases that update the declared
+// literal pin(s) in place during candidate deployment and rollback.
 type RebaselinePolicy struct {
+	Managed       bool              `json:"managed,omitempty"`
 	VersionEnv    string            `json:"versionEnv"`
 	InitContainer string            `json:"initContainer,omitempty"`
 	Pins          map[string]string `json:"pins,omitempty"`

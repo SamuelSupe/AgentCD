@@ -67,6 +67,9 @@ type Action struct {
 	Class            string            `json:"class,omitempty"`
 	Seconds          int               `json:"seconds,omitempty"`
 	Template         string            `json:"template,omitempty"`
+	VersionEnv       string            `json:"versionEnv,omitempty"`
+	VersionPin       string            `json:"versionPin,omitempty"`
+	InitContainer    string            `json:"initContainer,omitempty"`
 }
 type Step struct {
 	TemplateDigest string   `json:"templateDigest,omitempty"`
@@ -381,6 +384,7 @@ type Adoption struct {
 	Resources             []Baseline        `json:"resources"`
 	ServiceSelectorDigest string            `json:"serviceSelectorDigest,omitempty"`
 	ServiceSelectors      map[string]string `json:"serviceSelectors,omitempty"`
+	CoreDigest            string            `json:"coreDigest,omitempty"`
 }
 type AdoptionCandidate struct {
 	Slot             Slot     `json:"slot"`
@@ -427,27 +431,28 @@ type ApplicationState struct {
 	LastRelease    string      `json:"lastReleaseId,omitempty"`
 }
 type ReleaseRecord struct {
-	TemplateReconciliation *RebaselinePlan       `json:"templateReconciliation,omitempty"`
-	Rebaseline             *RebaselinePlan       `json:"rebaseline,omitempty"`
-	FinalOutcome           *DeliveryOutcome      `json:"finalOutcome,omitempty"`
-	RollbackLimits         []RollbackLimit       `json:"rollbackLimits,omitempty"`
-	ApprovalPolicy         ApprovalPolicy        `json:"approvalPolicy,omitzero"`
-	Approval               *Approval             `json:"approval,omitempty"`
-	ArtifactPolicy         ArtifactPolicy        `json:"artifactPolicy,omitzero"`
-	Hooks                  *ReleaseHooksSnapshot `json:"hooks,omitempty"`
-	Parent                 string                `json:"previousReleaseId,omitempty"`
-	PromotedAt             *time.Time            `json:"promotedAt,omitempty"`
-	RestoredAt             *time.Time            `json:"restoredAt,omitempty"`
-	ApplicationDigest      string                `json:"applicationDigest"`
-	TopologyDigest         string                `json:"topologyDigest"`
-	Generation             int64                 `json:"baseGeneration"`
-	Strategy               string                `json:"strategy"`
-	Stable                 *VersionRef           `json:"stable,omitempty"`
-	Candidate              VersionRef            `json:"candidate"`
-	Risk                   RiskPolicy            `json:"risk"`
-	Result                 string                `json:"result,omitempty"`
-	Incident               *Incident             `json:"incident,omitempty"`
-	Protection             *Protection           `json:"protection,omitempty"`
+	TemplateReconciliation     *RebaselinePlan       `json:"templateReconciliation,omitempty"`
+	BaselineTemplateTransition *TemplateChange       `json:"baselineTemplateTransition,omitempty"`
+	Rebaseline                 *RebaselinePlan       `json:"rebaseline,omitempty"`
+	FinalOutcome               *DeliveryOutcome      `json:"finalOutcome,omitempty"`
+	RollbackLimits             []RollbackLimit       `json:"rollbackLimits,omitempty"`
+	ApprovalPolicy             ApprovalPolicy        `json:"approvalPolicy,omitzero"`
+	Approval                   *Approval             `json:"approval,omitempty"`
+	ArtifactPolicy             ArtifactPolicy        `json:"artifactPolicy,omitzero"`
+	Hooks                      *ReleaseHooksSnapshot `json:"hooks,omitempty"`
+	Parent                     string                `json:"previousReleaseId,omitempty"`
+	PromotedAt                 *time.Time            `json:"promotedAt,omitempty"`
+	RestoredAt                 *time.Time            `json:"restoredAt,omitempty"`
+	ApplicationDigest          string                `json:"applicationDigest"`
+	TopologyDigest             string                `json:"topologyDigest"`
+	Generation                 int64                 `json:"baseGeneration"`
+	Strategy                   string                `json:"strategy"`
+	Stable                     *VersionRef           `json:"stable,omitempty"`
+	Candidate                  VersionRef            `json:"candidate"`
+	Risk                       RiskPolicy            `json:"risk"`
+	Result                     string                `json:"result,omitempty"`
+	Incident                   *Incident             `json:"incident,omitempty"`
+	Protection                 *Protection           `json:"protection,omitempty"`
 }
 type Protection struct {
 	Phase     string    `json:"phase"`
@@ -483,24 +488,29 @@ type ChangeSummary struct {
 	Fields   []string `json:"fields,omitempty"`
 }
 type Proposal struct {
-	TemplateReconciliation *RebaselinePlan `json:"templateReconciliation,omitempty"`
-	Rebaseline             *RebaselinePlan `json:"rebaseline,omitempty"`
-	ExecStartupProbeDigest string          `json:"execStartupProbeDigest,omitempty"`
-	ID                     string          `json:"id"`
-	Target                 Target          `json:"target"`
-	Scope                  string          `json:"scope"`
-	Subject                string          `json:"subject"`
-	PolicyVersion          string          `json:"policyVersion"`
-	ReleaseVersion         string          `json:"releaseVersion,omitempty"`
-	PreviewDigest          string          `json:"previewDigest"`
-	EvidenceRefs           []string        `json:"evidenceRefs"`
-	Reason                 string          `json:"reason"`
-	Image                  string          `json:"image,omitempty"`
-	ConfigDigest           string          `json:"configDigest,omitempty"`
-	Changes                []ChangeSummary `json:"changes"`
-	Policy                 ApprovalPolicy  `json:"policy"`
-	CreatedAt              time.Time       `json:"createdAt"`
-	Deadline               time.Time       `json:"deadline"`
+	TemplateReconciliation     *RebaselinePlan `json:"templateReconciliation,omitempty"`
+	BaselineTemplateTransition *TemplateChange `json:"baselineTemplateTransition,omitempty"`
+	Rebaseline                 *RebaselinePlan `json:"rebaseline,omitempty"`
+	ExecStartupProbeDigest     string          `json:"execStartupProbeDigest,omitempty"`
+	VersionEnv                 string          `json:"versionEnv,omitempty"`
+	InitContainer              string          `json:"initContainer,omitempty"`
+	PreviousVersionPin         string          `json:"previousVersionPin,omitempty"`
+	VersionPin                 string          `json:"versionPin,omitempty"`
+	ID                         string          `json:"id"`
+	Target                     Target          `json:"target"`
+	Scope                      string          `json:"scope"`
+	Subject                    string          `json:"subject"`
+	PolicyVersion              string          `json:"policyVersion"`
+	ReleaseVersion             string          `json:"releaseVersion,omitempty"`
+	PreviewDigest              string          `json:"previewDigest"`
+	EvidenceRefs               []string        `json:"evidenceRefs"`
+	Reason                     string          `json:"reason"`
+	Image                      string          `json:"image,omitempty"`
+	ConfigDigest               string          `json:"configDigest,omitempty"`
+	Changes                    []ChangeSummary `json:"changes"`
+	Policy                     ApprovalPolicy  `json:"policy"`
+	CreatedAt                  time.Time       `json:"createdAt"`
+	Deadline                   time.Time       `json:"deadline"`
 }
 type Approval struct {
 	Proposal
@@ -782,28 +792,35 @@ type RunRef struct {
 	Target  Target `json:"target"`
 	Subject string `json:"subject"`
 }
+type BaselineWarning struct {
+	Code          string `json:"code"`
+	Message       string `json:"message"`
+	StableVersion string `json:"stableVersion,omitempty"`
+	StableRunID   string `json:"stableRunId,omitempty"`
+}
 type Response struct {
-	ExternalTaskID string           `json:"externalTaskId,omitempty"`
-	Archived       bool             `json:"archived,omitempty"`
-	Mode           string           `json:"controlMode,omitempty"`
-	LeaseUntil     *time.Time       `json:"leaseUntil,omitempty"`
-	Cursor         string           `json:"cursor,omitempty"`
-	Finished       *bool            `json:"finished,omitempty"`
-	Outcome        *DeliveryOutcome `json:"outcome,omitempty"`
-	RollbackLimits []RollbackLimit  `json:"rollbackLimits,omitempty"`
-	RequestID      string           `json:"requestId,omitempty"`
-	Expires        *time.Time       `json:"expiresAt,omitempty"`
-	Replayed       bool             `json:"replayed"`
-	CommandState   string           `json:"commandState,omitempty"`
-	OperationID    string           `json:"operationId,omitempty"`
-	RunID          string           `json:"runId"`
-	RunState       string           `json:"runState,omitempty"`
-	Revision       int              `json:"appliedRevision,omitempty"`
-	Epoch          int64            `json:"controlEpoch,omitempty"`
-	Active         []string         `json:"activeSteps,omitempty"`
-	Blockers       []string         `json:"blockingOperations,omitempty"`
-	Next           []string         `json:"nextActions,omitempty"`
-	Run            *Run             `json:"run,omitempty"`
+	ExternalTaskID string            `json:"externalTaskId,omitempty"`
+	Archived       bool              `json:"archived,omitempty"`
+	Mode           string            `json:"controlMode,omitempty"`
+	LeaseUntil     *time.Time        `json:"leaseUntil,omitempty"`
+	Cursor         string            `json:"cursor,omitempty"`
+	Finished       *bool             `json:"finished,omitempty"`
+	Outcome        *DeliveryOutcome  `json:"outcome,omitempty"`
+	RollbackLimits []RollbackLimit   `json:"rollbackLimits,omitempty"`
+	Warnings       []BaselineWarning `json:"warnings,omitempty"`
+	RequestID      string            `json:"requestId,omitempty"`
+	Expires        *time.Time        `json:"expiresAt,omitempty"`
+	Replayed       bool              `json:"replayed"`
+	CommandState   string            `json:"commandState,omitempty"`
+	OperationID    string            `json:"operationId,omitempty"`
+	RunID          string            `json:"runId"`
+	RunState       string            `json:"runState,omitempty"`
+	Revision       int               `json:"appliedRevision,omitempty"`
+	Epoch          int64             `json:"controlEpoch,omitempty"`
+	Active         []string          `json:"activeSteps,omitempty"`
+	Blockers       []string          `json:"blockingOperations,omitempty"`
+	Next           []string          `json:"nextActions,omitempty"`
+	Run            *Run              `json:"run,omitempty"`
 }
 type DeadLetter struct {
 	Event    DeliveryEvent `json:"event"`

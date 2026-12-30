@@ -186,6 +186,9 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 	if !r.act.has(at) || at == "job" && r.jobFor(*t, a.Template) == nil {
 		return false
 	}
+	if (a.VersionEnv != "" || a.VersionPin != "" || a.InitContainer != "") && at != "deploy" {
+		return false
+	}
 	// Existing wildcard grants must not silently opt into template reconciliation.
 	if at == "reconcileTemplate" {
 		return slices.Contains(r.Actions, at) &&
@@ -373,9 +376,17 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 			})
 		}
 		need(!ch.Created || len(f) == 0 && !real || c.As[string](f["image"]) != "" && f["replicas"] != nil && (f["track"] != nil || f["application"] != nil || f["containerPort"] != nil || f["containerPorts"] != nil), v.Action{Type: "observe", Name: res.Name})
-		c.Each([][2]string{{"deploy", "track application containerPort containerPorts"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
+		c.Each([][2]string{{"deploy", "track application containerPort containerPorts versionPin initVersionPin"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
 			need(true, c.Pick(ch.Created && g[0] == "deploy" || has(strings.Fields(g[1])...), v.Action{Type: g[0], Name: res.Name}, v.Action{}))
 		})
+		if vp, ok := f["versionPin"]; ok {
+			m := c.As[M](vp)
+			need(mStr(m, "env") != "" && mStr(m, "value") != "", v.Action{})
+		}
+		if ivp, ok := f["initVersionPin"]; ok {
+			m := c.As[M](ivp)
+			need(mStr(m, "container") != "" && mStr(m, "env") != "" && mStr(m, "value") != "", v.Action{})
+		}
 		need(!has("image") || c.As[string](f["image"]) != "", c.Pick(has("image"), v.Action{Type: "image", Name: res.Name, Image: c.As[string](f["image"])}, v.Action{}))
 		if rep, ok := f["replicas"]; ok {
 			n, valid := exactInt(c.Pick[any](rep == nil, 1, rep))

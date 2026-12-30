@@ -461,7 +461,10 @@ spec:
                 x-kubernetes-validations:
                 - rule: "!has(self.startupProbe) || !has(self.execStartupProbe)"
                   message: Declare only one startup probe handler
+                - rule: "!has(self.reviewedDigest) || (!has(self.startupProbe) && !has(self.execStartupProbe))"
+                  message: reviewedDigest cannot be combined with startupProbe or execStartupProbe
                 properties:
+                  reviewedDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
                   execStartupProbe:
                     type: object
                     required: [digest]
@@ -484,10 +487,13 @@ spec:
                       volumeName: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
                       secretName: {type: string, maxLength: 253, pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'}
                       mountPath: {type: string, maxLength: 256, pattern: '^/[A-Za-z0-9_./-]+$'}
+                      defaultMode: {type: integer, minimum: 256, maximum: 420, enum: [256, 260, 288, 292, 384, 388, 416, 420]}
+                      itemsDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
               rebaseline:
                 type: object
                 required: [versionEnv]
                 properties:
+                  managed: {type: boolean}
                   versionEnv: {type: string, maxLength: 128, pattern: '^[A-Za-z_][A-Za-z0-9_]*$'}
                   initContainer: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
                   pins:

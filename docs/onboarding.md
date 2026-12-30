@@ -13,7 +13,8 @@ With `artifactPolicy.mode=enforce` check both digest pinning and registry availa
 | CI knows the exact build digest | Configure `artifactSource` and grant the CI identity `artifact register`. Polling is optional. |
 | Running Deployment and Service without a stable record | Inspect the live image. Use `app adopt --mode preview` then `app adopt --mode apply`. |
 | An external emergency update finished on an adopted app and you verified the new artifact | [Rebaseline an adopted application](#rebaseline-an-adopted-application). |
-| An external rollout added a startup probe or telemetry mount | [Reconcile an adopted template](#reconcile-an-adopted-template). |
+| An adopted loader app updates a literal version env var (or shared initContainer pin) on every release | [Manage declared artifact pins natively](#manage-declared-artifact-pins-natively). |
+| An external rollout added a startup probe, telemetry mount, or bounded non-topological edits | [Reconcile an adopted template](#reconcile-an-adopted-template). |
 | Existing stable record, live release or recovery lock | Inspect and resume current work. |
 
 ## Administrator setup
@@ -116,7 +117,7 @@ agentctl release history shop/shipping
 
 Alternatively use `agentctl app adopt shop/shipping --mode apply --release-version v1 --preview-digest "$DIGEST" --reason "$REASON"`. Targets in flags and files must match.
 
-6. Confirm `stableVerified=true`. For a [shared pin](#share-a-pin-with-an-init-container), update both containers externally and rebaseline the verified change. For a normal release, first review the plan. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and `LoadBalancer` Services are patched in place on `spec.selector` only, preserving `type`, `clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`, `allocateLoadBalancerNodePorts` and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.
+6. Confirm `stableVerified=true`. For a [shared pin](#share-a-pin-with-an-init-container), either opt into [native managed pin releases](#manage-declared-artifact-pins-natively) (`spec.rebaseline.managed: true`) or keep the default (`managed: false`), update both containers externally and rebaseline the verified change. For a normal release, first review the plan. AgentCD copies the verified original Pod template—including probes, resources, environment and sidecar containers—into the new slot, updating only the declared target container's image, ports and managed config references. It removes labels matching the old selectors and rejects remaining overlap. On cutover and rollback, existing ClusterIP and `LoadBalancer` Services are patched in place on `spec.selector` only, preserving `type`, `clusterIP`, `nodePort`, `loadBalancerClass`, `externalTrafficPolicy`, `allocateLoadBalancerNodePorts` and cloud-provider annotations. Multi-Service blue-green plans compensate every switched Service in reverse order on rollback. Adoption itself has no preceding release to restore.
 
 ### Multi-port and LoadBalancer blue-green adoption
 
@@ -215,12 +216,82 @@ Expect `deliveryOutcome=Rebaselined`, `driftStatus=Healthy` and `stableVerified=
 
 Normal releases inherit the original Pod template. The following rules prevent a new version from silently reusing an old artifact.
 
-- **Shared pin.** For an adopted application with a declared or confirmed shared pin, an ordinary release returns `EXTERNAL_PIN_REQUIRED` even with a different main image. It would still inherit the loader. Keep the same explicit binding for subsequent rebaselines, update both pins externally and verify every backend again.
-- **Main container only.** After confirmation, an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image for a normal release or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.
+- **Shared pin.** By default (`spec.rebaseline.managed: false`), an adopted application with a declared or confirmed shared pin returns `EXTERNAL_PIN_REQUIRED` on ordinary releases even with a different main image. It would still inherit the loader. Either enable [native managed pin releases](#manage-declared-artifact-pins-natively), or keep the same explicit binding for subsequent rebaselines, update both pins externally and verify every backend again.
+- **Main container only.** With `managed: false`, after confirmation an ordinary release reusing a known loader image, a confirmed external version or a version explicitly listed in `pins` returns `EXTERNAL_PIN_REQUIRED`. Use a distinct self-contained image, enable `spec.rebaseline.managed: true`, or verify the external update and rebaseline again. A later normal promotion can roll back to the confirmed version.
+
+### Manage declared artifact pins natively
+
+Set `spec.rebaseline.managed: true` on an adopted `DeliveryApplication` to roll out declared literal version pins through the standard `release_plan` -> `release_submit` -> `run_decide` -> `release_rollback` lifecycle without performing an external update and `app_rebaseline` on every version. Leaving `managed` omitted or `false` preserves the existing `EXTERNAL_PIN_REQUIRED` behavior.
+
+#### Single-container managed pin
+
+Use `versionEnv` without `initContainer` when the main container itself selects its runtime binary or bundle from a public literal environment variable:
+
+```yaml
+spec:
+  container: app
+  rebaseline:
+    managed: true
+    versionEnv: ARTIFACT
+    pins:
+      v1: build-41
+      v2: build-42
+      v3: build-43
+  versions:
+    - {version: v1, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v2, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v3, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+```
+
+#### Shared initContainer loader managed pin
+
+Add `initContainer` when a one-shot init container downloads the artifact and the main container verifies or executes the same pin:
+
+```yaml
+spec:
+  container: app
+  rebaseline:
+    managed: true
+    initContainer: fetch
+    versionEnv: ARTIFACT
+    pins:
+      v1: build-41
+      v2: build-42
+      v3: build-43
+  versions:
+    - {version: v1, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v2, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+    - {version: v3, image: "registry.example.org/shop/loader@sha256:...", replicas: 2}
+```
+
+If `pins` is omitted, each version name in `versions` is used directly as its literal pin. When `pins` is provided with `managed: true`, every declared version in `versions` must map to a unique, non-empty public literal (no `$`, whitespace or control characters).
+
+```bash
+# 1. Adopt the live v1 baseline (records versionEnv, versionPin and optional initContainer).
+work=$(mktemp -d)
+agentctl app adopt shop/shipping --mode preview --release-version v1 > "$work/adopt-preview.json"
+jq -e 'select(.allowed) | {target,mode:"apply",releaseVersion:.stable.version,previewDigest,reason:"Adopt v1 build-41"}' \
+  "$work/adopt-preview.json" > "$work/adopt.json" &&
+  agentctl app adopt -f "$work/adopt.json"
+
+# 2. Plan v2 and inspect the exact before->after pin pair in impacts and approval proposals.
+agentctl release plan shop/shipping --release-version v2 > "$work/plan-v2.json"
+jq '{allowed,candidate:.release.candidate,deployImpact:(.impacts[] | select(.stepId=="candidate") | {effect,before,after})}' \
+  "$work/plan-v2.json"
+
+# 3. Submit, verify candidate Pods, promote at review100, and roll back if needed.
+jq -e 'select(.allowed) | {target,releaseVersion:.release.candidate.version,previewDigest}' \
+  "$work/plan-v2.json" > "$work/release-v2.json" &&
+  agentctl release submit -f "$work/release-v2.json"
+```
+
+- **Fail-closed Deployment mutation.** During candidate creation (cloning the adopted slot on the first release) and in-place slot updates (subsequent releases such as `v3`), AgentCD modifies only the declared literal `env[versionEnv].value` on the main container (and on `initContainers[initContainer]` when shared). It fails closed with `ARTIFACT_MISMATCH` or `AMBIGUOUS_VERSION` if the variable is missing, duplicated or uses `valueFrom`, if `initContainer` is missing or sets `restartPolicy: Always`, or if any other container, initContainer or ephemeralContainer declares `versionEnv`.
+- **Pre-cutover and patrol Pod verification.** Candidate `ready`, `endpoints`, traffic cutover (`routingPods`), `VerifyGate`, final promotion (`CheckStable`), cold-rollback scaling (`idleSlot`) and ongoing patrol (`ObserveStable`) verify the literal pin on every serving Pod—and for shared pins also require `initContainer` `terminated.exitCode == 0` plus a consistent runtime `imageID` when the loader image is tagged. Any mismatch or failed init container blocks traffic cutover and promotion and reports drift without exposing unexpected live values.
+- **Governance and immutability.** Normal approval policies (binding `versionEnv`, `initContainer`, `previousVersionPin`, `versionPin` and `previewDigest` in `Proposal`), lifecycle hooks and `execStartupProbe` review requirements stay enforced. Confirmed bindings cannot silently change `versionEnv` or drop `initContainer` (`REBASELINE_CONFLICT`), previously confirmed versions cannot be redefined to a different pin (`ARTIFACT_CHANGED`), and standalone `operation_submit` strictly rejects `versionEnv`, `versionPin` and `initContainer`.
 
 ## Reconcile an adopted template
 
-After an external rollout, use `app_reconcile_template` to accept a new HTTP or [exec startup probe](#review-an-exec-startup-probe), a read-only telemetry Secret mount, or both a probe and a mount. Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
+After an external rollout, use `app_reconcile_template` to accept a new HTTP or [exec startup probe](#review-an-exec-startup-probe), a read-only telemetry Secret mount, or [bounded non-topological Deployment edits via `reviewedDigest`](#review-bounded-non-topological-edits-with-revieweddigest) (optionally alongside a telemetry mount). Confirmation updates AgentCD's stable record and audit history. It leaves the Deployment, Services, Pods and traffic untouched. For an artifact change alone, use [rebaseline](#rebaseline-an-adopted-application). For other changes, follow [template recovery](maintenance.md#recover-an-adopted-template).
 
 ### Declare the additions
 
@@ -237,8 +308,8 @@ spec:
       mountPath: /etc/telemetry
 ```
 
-- For an **HTTP startup probe**, declare `startupProbe` with a public, canonical HTTP GET path and a declared numeric container port on the main container. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported. For an **exec startup probe**, replace that declaration with `execStartupProbe`. The two fields are mutually exclusive.
-- For **telemetry**, use one non-optional Secret volume with default mode `0644`, no `items`, and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret.
+- For an **HTTP startup probe**, declare `startupProbe` with a public, canonical HTTP GET path and a declared numeric container port on the main container. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported. For an **exec startup probe**, replace that declaration with `execStartupProbe`. For **bounded non-topological edits** (such as `minReadySeconds`, `resources`, probes, non-sensitive literal `env`, or bounded disk-backed `emptyDir` scratch volumes), use `reviewedDigest` instead of `startupProbe` or `execStartupProbe`.
+- For **telemetry**, use one non-optional (`optional` omitted or `false`) Secret volume with `defaultMode` defaulting to `0644` (or a declared [restrictive read-only `defaultMode` and/or reviewed `itemsDigest`](#review-telemetry-secret-mode-and-items)), and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret. Telemetry Secret mounts never enter `reviewedDigest` and can be combined with `reviewedDigest`.
 - **At least one field must be new.** Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.
 - Use the **current catalog version** for a template-only change. To also confirm a new literal artifact pin, follow the [artifact checks](#verify-the-live-artifact) and grant `rebaseline` too. For a [shared pin](#share-a-pin-with-an-init-container), preserve the loader binding and verify both values on every backend.
 
@@ -266,6 +337,71 @@ The digest preserves the exact argument array, including whitespace, order and a
 Compare `proposed.template.policy.execStartupProbe.digest` with the offline result. The Deployment and every serving Pod must match. Each main container must be running, ready and have `started: true`. AgentCD never runs the probe or needs `pods/exec`. Keep commands and arguments out of the policy, requests, reasons and evidence references. Supply the independent evidence below even when the digest matches.
 
 After confirmation, a mismatch on even one serving Pod causes drift. Inspection withholds the observed version even if the image still matches. Before restoring an old image in a reused Deployment, AgentCD also checks that the probe still matches the reviewed digest.
+
+### Review telemetry Secret mode and items
+
+When a telemetry Secret volume uses a restrictive file mode or projects selected keys with `items`, declare `defaultMode` and/or `itemsDigest` under `spec.templateReconciliation.telemetry`:
+
+- **`defaultMode`** (optional integer): allows only owner-readable, non-executable modes without group or other write bits—octal `0400` (256), `0404` (260), `0440` (288), `0444` (292), `0600` (384), `0604` (388), `0640` (416) or `0644` (420). Omitting `defaultMode` keeps the legacy Kubernetes `0644` requirement; declaring any mode other than `0644` requires the exact `defaultMode` field to be explicitly set on the Deployment and every serving Pod.
+- **`itemsDigest`** (optional `sha256:` digest): binds a reviewed `secret.items` array without placing Secret key names, item paths or file contents into `DeliveryApplication`, proposals, previews, audit records or logs. When `itemsDigest` is omitted, `secret.items` must be absent.
+
+Review the complete `items` array from a trusted manifest (either as a JSON array `[...]` or as `{"items":[...]}`), save it as `reviewed-items.json`, and compute its digest offline:
+
+```json
+[{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]
+```
+
+Run `agentctl telemetry-items-digest -f reviewed-items.json` (or `-f -` for stdin). Input is limited to 2 MiB and rejects duplicate JSON keys, floating-point numbers, unknown fields, `optional: true`, absolute or `..` traversal paths, duplicate or overlapping item paths, and non-restrictive per-item `mode` values. The digest hashes the normalized array in declared order with compact, sorted-key JSON. Merge the result into `DeliveryApplication`:
+
+```yaml
+spec:
+  templateReconciliation:
+    telemetry:
+      volumeName: telemetry
+      secretName: shipping-telemetry
+      mountPath: /etc/telemetry
+      defaultMode: 288
+      itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
+```
+
+During verification, AgentCD checks that the Deployment and every serving Pod match both `defaultMode` and `itemsDigest`, and verifies that every projected key exists in the fetched immutable Secret's `data` map without recording any key name or value.
+
+**Why `optional: true` remains rejected:** when a Secret volume sets `optional: true`, kubelet allows containers to start even if the Secret or a projected key did not exist when the Pod started. Checking the current immutable Secret afterwards cannot prove that every running Pod actually mounted the reviewed files at startup. If an external rollout used `optional: true`, update the Deployment externally to remove `optional: true` (or set `optional: false`), ensure the immutable Secret contains every projected key, wait for the rollout to replace all serving Pods cleanly, and then run `app reconcile-template` preview, review and apply (or follow [template recovery](maintenance.md#recover-an-adopted-template) if unrelated template fields also changed).
+
+### Review bounded non-topological edits with reviewedDigest
+
+When an external rollout or migration Job modifies bounded non-topological Deployment settings—such as `minReadySeconds`, `resources`, probes, non-sensitive literal environment variables, or a bounded disk-backed `emptyDir` scratch volume—use `spec.templateReconciliation.reviewedDigest` instead of re-adopting the workload.
+
+AgentCD splits the Deployment `spec` fail-closed into two cryptographic digests:
+
+- **Immutable core (`coreDigest`):** hashes every field outside the five bounded fields below—including `selector`, `replicas`, `paused`, Pod labels/annotations, all sidecars/initContainers/ephemeralContainers, main container `image`, `ports`, `command`, `args`, `envFrom`, `valueFrom` env entries, declared `versionEnv`, `securityContext`, `lifecycle`, `serviceAccountName`, host namespaces, and all Secret/ConfigMap/PVC/hostPath/projected volumes. Any edit to a core or unknown field changes `coreDigest` and is rejected.
+- **Reviewed non-topological projection (`reviewedDigest`):** binds only these five bounded fields:
+  1. `spec.minReadySeconds` (`0..600`, defaulted to `0`) and optional `spec.template.spec.terminationGracePeriodSeconds` (`1..3600`, preserving omitted vs explicit).
+  2. Main container `resources` (`requests` and `limits` only, valid non-negative Kubernetes quantities).
+  3. Main container `startupProbe`, `readinessProbe`, and `livenessProbe` (`exec`, `httpGet`, `tcpSocket`, or `grpc`; `startupProbe` requires `successThreshold: 1`, and an `exec` `startupProbe` records `hasExecStartupProbe: true` so every subsequent managed release continues to require `independent` or `dual` approval).
+  4. Main container non-sensitive literal `env` entries (`valueFrom == nil` and `name != versionEnv`), canonicalized by variable name. Duplicate names and credential/secret patterns are rejected, and literal values are never written to errors, previews, proposals or logs.
+  5. Bounded disk-backed `emptyDir` scratch volumes with empty `medium` and explicit `sizeLimit` (`> 0` and `<= 1Gi`), mounted only on the main container at a canonical non-root `mountPath` with no `subPath`/`subPathExpr` and no overlap with any other mount (including telemetry mounts). Unbounded `emptyDir` volumes are rejected.
+
+Compute the digest offline from a trusted Deployment (or `DeploymentSpec`) JSON file up to 2 MiB:
+
+```bash
+agentctl template-digest -f reviewed-deployment.json --container app [--version-env ARTIFACT]
+```
+
+Merge the resulting `sha256:` digest into `DeliveryApplication` (mutually exclusive with `startupProbe` and `execStartupProbe`; combinable with `telemetry`):
+
+```yaml
+spec:
+  approval: {mode: independent}
+  templateReconciliation:
+    reviewedDigest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+During confirmation, AgentCD reverses any declared version pin or newly added telemetry mount on a private copy, requires `coreDigest(prior) == adopted.coreDigest` and `reviewedDigest(live) == policy.reviewedDigest`, and verifies every serving Pod matches the Deployment's Pod-level reviewed projection (plus `started: true` when `hasExecStartupProbe` is set). `reviewedDigest` supports in-place updates from an earlier `reviewedDigest` as well as upgrading from a previously confirmed legacy `startupProbe` or `execStartupProbe` (replacing legacy probe fields while preserving `telemetry` and `hasExecStartupProbe` approval enforcement). Existing v1.1.6 adoptions automatically backfill `coreDigest` during healthy zero-drift patrol without re-adoption; an already-drifted legacy baseline without `coreDigest` fails closed.
+
+**Release-plan drift triage and single-approval convergence:** when an adopted baseline has healthy non-topological drift (`coreDigest` unchanged, all backends ready), `release plan` returns a structured read-only preview (`allowed: false`) with finding `RECONCILABLE_TEMPLATE_DRIFT` instead of a generic conflict, while core/version drift remains hard-blocked (`RESOURCE_DRIFT`). `app inspect --view diagnosis` and `agent inbox` omit `app_repair` on adopted or non-repairable drift and surface the applicable `onboarding` action (`app_reconcile_template` or `app_rebaseline`). If `spec.templateReconciliation.reviewedDigest` is already pre-declared matching the live Deployment and all serving Pods and `spec.approval.mode` is `independent` or `dual`, `release plan` emits `BASELINE_TEMPLATE_CONVERGENCE` (`baselineTemplateTransition`) and an approved `release submit` atomically converges the stable baseline and launches the candidate release in one review.
+
+**Standalone Job warnings and drift triage:** when a target has an adopted baseline and a permitted standalone Job template sets `direct: true` or `effect.type: cluster`, `app inspect --view permissions` and the `operation submit` receipt attach a read-only `BASELINE_IMPACT_UNKNOWN` warning noting that `Completed` does not advance the stable baseline and any template edit will trigger drift requiring independent approval. If drift occurs afterwards, `app inspect --view diagnosis` computes `coreDigest` read-only and reports either `RECONCILABLE_TEMPLATE_DRIFT` (eligible for `app reconcile-template` with independent approval and `sha256:` `evidenceRefs`, such as the verified Job receipt digest) or `UNSUPPORTED_BASELINE_DRIFT` (touches immutable core/topology/security or unsupported fields and must be restored externally).
 
 ### Authorize the operation
 

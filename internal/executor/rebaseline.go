@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	v "agentcd/api/v1alpha1"
 	c "agentcd/internal/contract"
 	"agentcd/internal/policy"
+	"agentcd/internal/workflow"
 )
 
 // Reuse the adoption reads so the digest, readiness checks and proposed
@@ -91,7 +93,9 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 	p.artifact(app, prior, old)
 	if p.reconcile {
 		p.templateAdditions(app, prior, dep)
-		c.Ensure(baseline(r, prior) == old, templateConflict("the reviewed additions do not reproduce the original baseline"))
+		if app.TemplateReconciliation == nil || app.TemplateReconciliation.ReviewedDigest == "" {
+			c.Ensure(baseline(r, prior) == old, templateConflict("the reviewed additions do not reproduce the original baseline"))
+		}
 		return
 	}
 	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
@@ -206,21 +210,156 @@ func sharedPins(spec M, mainName string, ref v.VersionRef) (mainPin, initPin M, 
 	return literalPin(main, ref.VersionEnv, ref.VersionPin), literalPin(loader, ref.VersionEnv, ref.VersionPin), initImage
 }
 
+// inspectManagedPins verifies that a PodSpec declares envName as a single
+// non-empty literal on mainName (and on initName when non-empty, which must be
+// a one-shot initContainer with an image), and that NO other container,
+// initContainer, or ephemeralContainer declares envName.
+func inspectManagedPins(spec M, mainName, initName, envName string) (mainPin, initPin M, mainImage, initImage string) {
+	c.Ensure(envName != "" && (initName == "" || initName != mainName),
+		v.Err(409, "ARTIFACT_MISMATCH", "managed artifact pin requires a valid variable and distinct init container"))
+	var main, loader M
+	for _, group := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		for _, raw := range at[[]any](spec, group) {
+			ct := c.As[M](raw)
+			name := at[string](ct, "name")
+			switch {
+			case group == "containers" && (mainName != "" && name == mainName || mainName == "" && main == nil && len(at[[]any](spec, "containers")) == 1):
+				c.Ensure(main == nil, v.Err(409, "AMBIGUOUS_VERSION", "the main container must be unique"))
+				main = ct
+			case initName != "" && name == initName:
+				c.Ensure(group == "initContainers" && loader == nil, v.Err(409, "AMBIGUOUS_VERSION", "the init container must be unique"))
+				loader = ct
+			default:
+				if mainName != "" && name == mainName {
+					c.Check(v.Err(409, "AMBIGUOUS_VERSION", "the main container must be unique"))
+				}
+				for _, env := range at[[]any](ct, "env") {
+					c.Ensure(c.As[M](env)["name"] != envName, v.Err(409, "AMBIGUOUS_VERSION", "an undeclared container also uses the managed version pin"))
+				}
+			}
+		}
+	}
+	c.Ensure(main != nil, v.Err(422, "INVALID_CONTAINER", "specify an existing main container"))
+	mainImage = at[string](main, "image")
+	mainPin = literalEnvEntry(main, envName)
+	if initName != "" {
+		c.Ensure(loader != nil, v.Err(409, "ARTIFACT_MISMATCH", "the declared init container is missing"))
+		initImage = at[string](loader, "image")
+		c.Ensure(initImage != "" && loader["restartPolicy"] != "Always",
+			v.Err(409, "ARTIFACT_MISMATCH", "a one-shot init container with an image is required"))
+		initPin = literalEnvEntry(loader, envName)
+	}
+	return mainPin, initPin, mainImage, initImage
+}
+
+func literalEnvEntry(ct M, envName string) M {
+	var found M
+	for _, raw := range at[[]any](ct, "env") {
+		entry := c.As[M](raw)
+		if entry["name"] != envName {
+			continue
+		}
+		c.Ensure(found == nil, v.Err(409, "AMBIGUOUS_VERSION", "more than one environment entry matches the version pin"))
+		found = entry
+	}
+	val, ok := found["value"].(string)
+	c.Ensure(found != nil && ok && val != "" && found["valueFrom"] == nil,
+		v.Err(409, "ARTIFACT_MISMATCH", "a literal version pin matching the declared artifact is required"))
+	return found
+}
+
+func singleManagedPin(spec M, mainName string, ref v.VersionRef) M {
+	c.Ensure(ref.VersionEnv != "" && ref.VersionPin != "" && ref.InitContainer == "",
+		v.Err(409, "ARTIFACT_MISMATCH", "the managed artifact requires an explicit variable and pin"))
+	mainPin, _, mainImage, _ := inspectManagedPins(spec, mainName, "", ref.VersionEnv)
+	c.Ensure(mainImage == ref.Image && mainPin["value"] == ref.VersionPin,
+		v.Err(409, "ARTIFACT_MISMATCH", "a literal version pin matching the declared artifact is required"))
+	return mainPin
+}
+
+func verifyDeploymentPin(ref v.VersionRef, mainName string, dep *obj) {
+	if ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
+		return
+	}
+	r := res("Deployment", ref.Slot.Deployment)
+	if err := c.Try(func() {
+		c.Ensure(dep != nil && ref.VersionEnv != "" && ref.VersionPin != "",
+			v.Err(409, "ARTIFACT_MISMATCH", "incomplete version pin binding"))
+		spec := mapAt(dep, "spec", "template", "spec")
+		if ref.InitContainer != "" {
+			sharedPins(spec, mainName, ref)
+		} else {
+			singleManagedPin(spec, mainName, ref)
+		}
+	}); err != nil {
+		c.Check(drift(r, "the Deployment no longer matches the confirmed version pin"))
+	}
+}
+
+func pinPatchSpec(keys v.Patch) (hasMain, hasInit bool, envName, initName string) {
+	var mainEnv, initEnv string
+	if raw, ok := keys["versionPin"]; ok {
+		hasMain = true
+		m := c.As[M](raw)
+		mainEnv = at[string](m, "env")
+		c.Ensure(mainEnv != "", v.Err(422, "INVALID_PLAN", "versionPin requires an explicit env name"))
+	}
+	if raw, ok := keys["initVersionPin"]; ok {
+		hasInit = true
+		m := c.As[M](raw)
+		initName, initEnv = at[string](m, "container"), at[string](m, "env")
+		c.Ensure(initName != "" && initEnv != "", v.Err(422, "INVALID_PLAN", "initVersionPin requires explicit container and env names"))
+	}
+	if hasMain && hasInit {
+		c.Ensure(mainEnv == initEnv, v.Err(422, "INVALID_PLAN", "versionPin and initVersionPin must use the same env name"))
+	}
+	return hasMain, hasInit, cmp.Or(mainEnv, initEnv), initName
+}
+
+func taskContainer(t *Task, dep *obj) string {
+	if t != nil && t.ApplicationContainer != "" {
+		return t.ApplicationContainer
+	}
+	if t != nil && t.Action.Container != "" {
+		return t.Action.Container
+	}
+	if t != nil && t.Expected != nil {
+		if i := workflow.Index(t.Expected.Plan, "candidate"); i >= 0 && t.Expected.Plan.Steps[i].Action.Container != "" {
+			return t.Expected.Plan.Steps[i].Action.Container
+		}
+	}
+	if dep != nil {
+		if ct := container(dep, "", false); ct != nil {
+			return at[string](ct, "name")
+		}
+	}
+	return ""
+}
+
+func hasVersionPin(ref *v.VersionRef) bool {
+	return ref != nil && (ref.VersionEnv != "" || ref.VersionPin != "" || ref.InitContainer != "")
+}
+
 // A tag can resolve differently on different nodes. Compare runtime IDs
 // within each observation without treating them as the artifact pin.
 type initLoader struct {
 	image, imageID string
 }
 
-func (loader *initLoader) checkPodPin(pod *obj, mainName string, ref v.VersionRef) {
+func (loader *initLoader) checkPodPin(pod *obj, mainName string, ref v.VersionRef, strict bool) {
 	if ref.InitContainer == "" {
+		if strict {
+			singleManagedPin(mapAt(pod, "spec"), mainName, ref)
+			return
+		}
 		literalPin(podContainer(pod, mainName, "spec", "containers"), ref.VersionEnv, ref.VersionPin)
 		return
 	}
 	_, _, image := sharedPins(mapAt(pod, "spec"), mainName, ref)
 	status := podContainer(pod, ref.InitContainer, "status", "initContainerStatuses")
 	terminated := at[M](at[M](status, "state"), "terminated")
-	c.Ensure(image == loader.image && terminated["exitCode"] == int64(0),
+	exitCode, ok := c.ExactInt(terminated["exitCode"])
+	c.Ensure(image == loader.image && ok && exitCode == 0,
 		v.Err(409, "ARTIFACT_MISMATCH", "the expected init container must have completed successfully on every backend"))
 	if !policy.PinnedImage(image) {
 		id := at[string](status, "imageID")
@@ -235,6 +374,7 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 	c.Ensure(len(pods) == ref.Replicas && (len(p.Backends) == 0 || slices.Equal(p.Backends[0].PodUIDs, ids)), v.Err(409, "BACKENDS_CONVERGING", "all Services must exclusively select the same ready Pods"))
 	p.pods = make(map[string]*obj, len(pods))
 	pinned := policy.PinnedImage(ref.Image)
+	strict := app.Rebaseline != nil && app.Rebaseline.Managed
 	for i := range pods {
 		pod := &pods[i]
 		p.track(pod)
@@ -243,7 +383,7 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 		main := podContainer(pod, app.Container, "spec", "containers")
 		c.Ensure(main["image"] == ref.Image && unprefixedConfig(main) == ref.ConfigMap, v.Err(409, "ARTIFACT_MISMATCH", "a selected Pod is running another artifact"))
 		if p.Proposed.VersionEnv != "" {
-			p.loader.checkPodPin(pod, app.Container, p.Proposed)
+			p.loader.checkPodPin(pod, app.Container, p.Proposed, strict)
 		}
 		status := podContainer(pod, app.Container, "status", "containerStatuses")
 		imageID := at[string](status, "imageID")
@@ -259,7 +399,7 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 
 // Pod admission can change the effective pin without touching the Deployment.
 // Always check the accepted literal, even after its catalog policy changes.
-func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []obj, report *stableCheck) {
+func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []obj, report *stableCheck, strict bool) {
 	if ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
 		return
 	}
@@ -268,7 +408,7 @@ func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []o
 		loader.image = at[string](podContainer(dep, ref.InitContainer, "spec", "template", "spec", "initContainers"), "image")
 	}
 	for i := range pods {
-		if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { loader.checkPodPin(&pods[i], containerName, ref) }) == nil {
+		if ref.VersionEnv != "" && ref.VersionPin != "" && c.Try(func() { loader.checkPodPin(&pods[i], containerName, ref, strict) }) == nil {
 			continue
 		}
 		r := res("Deployment", ref.Slot.Deployment)
@@ -284,24 +424,34 @@ func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []o
 // full CheckStable cannot run yet. Check the intended backend before preparing
 // the undo and again before each Service or HTTPRoute write.
 func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resource, id string, selector M) map[string]string {
-	if t.Release == nil || t.Release.Stable == nil {
+	if t.Release == nil || t.Release.Stable == nil && t.Release.Candidate.Template == nil && !hasVersionPin(&t.Release.Candidate) {
 		return k.servicePods(ctx, t.Target, service, id, selector)
 	}
 	ref := t.Release.Stable
-	restoring := t.Undo != nil && t.Protect.Contains(service.Name)
-	if ref.Adopted == nil || !restoring && (ref.Template == nil || ref.Adopted.SelectorDigestFor(service.Name) != v.Digest(selector)) {
-		if ref.Template == nil && t.Release.Candidate.Template == nil {
+	restoring := (t.Undo != nil || t.InRestore) && t.Protect.Contains(service.Name)
+	if ref == nil || ref.Adopted == nil || !restoring && (ref.Template == nil && !hasVersionPin(ref) || ref.Adopted.SelectorDigestFor(service.Name) != v.Digest(selector)) {
+		if (ref == nil || ref.Template == nil && !hasVersionPin(ref)) && t.Release.Candidate.Template == nil && !hasVersionPin(&t.Release.Candidate) {
 			return k.servicePods(ctx, t.Target, service, id, selector)
 		}
-		if selector[trackLabel] == t.Release.Candidate.Slot.Track && !restoring {
+		if (ref == nil || selector[trackLabel] == t.Release.Candidate.Slot.Track) && !restoring {
 			ref = &t.Release.Candidate
 		}
+		if ref == nil || ref.Template == nil && !hasVersionPin(ref) {
+			return k.servicePods(ctx, t.Target, service, id, selector)
+		}
 		r := res("Deployment", ref.Slot.Deployment)
-		c.Ensure(ref.Template != nil && selector[appLabel] == t.Target.App && selector[trackLabel] == ref.Slot.Track, drift(service, "unrecognized template destination"))
+		c.Ensure(selector[appLabel] == t.Target.App && selector[trackLabel] == ref.Slot.Track, drift(service, "unrecognized managed destination"))
 		dep := k.getOpt(ctx, t.Target, r)
 		k.owned(ctx, t.Target, r, dep)
+		cont := taskContainer(t, dep)
+		if hasVersionPin(ref) {
+			verifyDeploymentPin(*ref, cont, dep)
+		}
 		ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
-		k.verifyTemplate(ctx, t.Target, *ref, t.ApplicationContainer, dep, pods, nil, nil)
+		k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
+		if hasVersionPin(ref) {
+			verifyRunningPin(*ref, cont, dep, pods, nil, true)
+		}
 		return ready
 	}
 	r := res("Deployment", ref.Slot.Deployment)
@@ -316,8 +466,9 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 		return b.Resource == service && b.UID == id
 	}), drift(service, "the original Service binding or selector changed"))
 	ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
-	k.verifyTemplate(ctx, t.Target, *ref, t.ApplicationContainer, dep, pods, nil, nil)
-	verifyRunningPin(*ref, t.ApplicationContainer, dep, pods, nil)
+	cont := taskContainer(t, dep)
+	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
+	verifyRunningPin(*ref, cont, dep, pods, nil, true)
 	return ready
 }
 

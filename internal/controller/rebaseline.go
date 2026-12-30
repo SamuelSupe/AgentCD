@@ -14,17 +14,43 @@ type rebaselineDriver interface {
 	InspectRebaseline(context.Context, v.Application, v.VersionRef, string) (v.RebaselineObservation, error)
 }
 
+func (a *application) managedPin() bool {
+	return a.spec.Rebaseline != nil && a.spec.Rebaseline.Managed
+}
+
+func (a *application) managedBindingLost() bool {
+	stable := a.state.Stable
+	if !a.managedPin() || stable == nil {
+		return false
+	}
+	cfg := a.spec.Rebaseline
+	return !cfg.PreservesBinding(*stable) || stable.VersionEnv != "" && (stable.VersionPin == "" || stable.InitContainer != cfg.InitContainer)
+}
+
 // Cloning an adopted slot carries its init container into the candidate
 // even if a completely different main image was requested.
 func (a *application) usesSharedPin() bool {
 	stable := a.state.Stable
-	return stable != nil && stable.Adopted != nil &&
-		(stable.InitContainer != "" || a.spec.Rebaseline != nil && a.spec.Rebaseline.InitContainer != "")
+	if stable == nil {
+		return false
+	}
+	if a.managedPin() {
+		return false
+	}
+	return stable.InitContainer != "" || stable.Adopted != nil && a.spec.Rebaseline != nil && a.spec.Rebaseline.InitContainer != ""
 }
 
 func (a *application) requiresExternalPin(art v.Artifact) bool {
+	if a.managedPin() {
+		return false
+	}
 	if a.usesSharedPin() {
 		return true
+	}
+	if stable := a.state.Stable; stable != nil && stable.VersionEnv != "" {
+		if art.Version == stable.Version || v.Hash(art.Image) == v.Hash(stable.Image) || a.spec.Rebaseline != nil && a.spec.Rebaseline.Pins[art.Version] != "" {
+			return true
+		}
 	}
 	if a.snap == nil || len(a.snap.state.ExternalPins) == 0 {
 		return false
@@ -39,6 +65,65 @@ func (a *application) requiresExternalPin(art v.Artifact) bool {
 		}
 	}
 	return false
+}
+
+func versionExternalPin(ref v.VersionRef) v.ExternalPin {
+	return v.ExternalPin{
+		ImageHash: v.Hash(ref.Image),
+		Identity:  v.Digest([]string{ref.ArtifactDigest, ref.VersionEnv, ref.VersionPin}),
+	}
+}
+
+func promotedExternalPins(rel *v.ReleaseRecord) map[string]v.ExternalPin {
+	if rel == nil || rel.Candidate.VersionEnv == "" || rel.Candidate.VersionPin == "" {
+		return nil
+	}
+	pins := map[string]v.ExternalPin{
+		rel.Candidate.Version: versionExternalPin(rel.Candidate),
+	}
+	if rel.Stable != nil && rel.Stable.VersionEnv != "" && rel.Stable.VersionPin != "" {
+		pins[rel.Stable.Version] = versionExternalPin(*rel.Stable)
+	}
+	return pins
+}
+
+// resolveManagedPin validates and resolves the managed artifact pin for a
+// candidate release when spec.rebaseline.managed is true.
+func (a *application) resolveManagedPin(art v.Artifact, artDigest string) string {
+	cfg := a.spec.Rebaseline
+	fail(a.state.Stable == nil, 409, "ADOPTION_CONFLICT", "managed artifact pins require adopting an existing baseline first")
+	stable := *a.state.Stable
+	fail(a.managedBindingLost(), 409, "REBASELINE_CONFLICT", "keep the confirmed version variable and init container binding")
+	stablePin := stable.VersionPin
+	if stable.VersionEnv != "" {
+		fail(cfg.Pin(stable.Version) != stable.VersionPin, 409, "ARTIFACT_MISMATCH", "the previously accepted pin was redefined")
+	} else {
+		stablePin = cfg.Pin(stable.Version)
+		fail(!workflow.ValidPin(stablePin), 409, "ARTIFACT_MISMATCH", "managed artifact pins require a valid pin for the current stable version")
+	}
+	candidatePin := cfg.Pin(art.Version)
+	fail(!workflow.ValidPin(candidatePin), 409, "ARTIFACT_MISMATCH", "managed artifact pin requires a non-empty literal pin for this version")
+	fail(art.Image == stable.Image && art.ConfigMap == stable.ConfigMap && candidatePin == stablePin, 409, "ARTIFACT_MISMATCH", "distinct pins must be declared for different versions sharing the same image and configuration")
+	for _, other := range a.spec.Versions {
+		if other.Version != art.Version && other.Image == art.Image && other.ConfigMap == art.ConfigMap && other.Replicas == art.Replicas && cfg.Pin(other.Version) == candidatePin {
+			fail(true, 409, "AMBIGUOUS_VERSION", "multiple catalog versions resolve to the same artifact and pin")
+		}
+	}
+	if prior := a.state.Previous; prior != nil && prior.Version == art.Version && prior.VersionEnv != "" {
+		fail(prior.VersionEnv != cfg.VersionEnv || prior.VersionPin != candidatePin || prior.InitContainer != cfg.InitContainer, 409, "ARTIFACT_CHANGED", "previous version points to a different artifact pin")
+	}
+	if a.snap != nil && len(a.snap.state.ExternalPins) > 0 {
+		candRef := v.VersionRef{Version: art.Version, Image: art.Image, ArtifactDigest: artDigest, VersionEnv: cfg.VersionEnv, VersionPin: candidatePin}
+		if known, ok := a.snap.state.ExternalPins[art.Version]; ok && known != versionExternalPin(candRef) {
+			fail(true, 409, "ARTIFACT_CHANGED", "a previously confirmed artifact was redefined. Register a new version")
+		}
+		if stable.VersionEnv != "" {
+			if known, ok := a.snap.state.ExternalPins[stable.Version]; ok && known != versionExternalPin(stable) {
+				fail(true, 409, "ARTIFACT_CHANGED", "the current stable artifact was redefined. Register a new version")
+			}
+		}
+	}
+	return candidatePin
 }
 
 func externalPins(app v.Application, p v.RebaselinePlan) map[string]v.ExternalPin {
@@ -118,7 +203,7 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 	source, err := e.historyEntry(ctx, &a, prev.RunID)
 	checkNF(err, 409, "HISTORY_INCOMPLETE", "cannot verify the adopted release")
 	fail(source.EndedAt == nil || source.State != v.Completed || source.Release == nil || !ct.OneOf(source.Release.Result, "Adopted", "Rebaselined", "TemplateReconciled") ||
-		v.Digest(source.Release.Candidate) != v.Digest(prev), 409, "HISTORY_INCOMPLETE", "the adopted baseline does not match its release record")
+		!sameVersionRef(source.Release.Candidate, prev), 409, "HISTORY_INCOMPLETE", "the adopted baseline does not match its release record")
 	if prev.RunID != a.state.LastRelease {
 		head, err := e.historyEntry(ctx, &a, a.state.LastRelease)
 		checkNF(err, 409, "HISTORY_INCOMPLETE", "cannot verify the current release head")

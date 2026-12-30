@@ -284,6 +284,7 @@ type (
 		Required []string `json:"required"`
 	}
 	invocation struct {
+		Available    *bool                  `json:"available,omitempty"`
 		RequiresRole string                 `json:"requiresRole,omitempty"`
 		Inputs       map[string]choiceInput `json:"choiceInputs,omitempty"`
 		Tool         string                 `json:"tool"`
@@ -1133,6 +1134,13 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 			case r.State == v.Completed && r.Restore == nil:
 				req(rel.Incident != nil || !approvedRelease(r) || app.Generation != rel.Generation || r.EndedAt == nil, errors.New("incomplete release reached promotion"))
 				app.RecoveryRun, app.Previous, app.Stable, app.TopologyDigest, rel.PromotedAt, rel.Result = "", app.Stable, &rel.Candidate, rel.TopologyDigest, r.EndedAt, "Promoted"
+				if pins := promotedExternalPins(rel); pins != nil {
+					if state.ExternalPins == nil {
+						state.ExternalPins = pins
+					} else {
+						maps.Copy(state.ExternalPins, pins)
+					}
+				}
 				r.Event(*r.EndedAt, r.Subject, "promoted", "", rel.Candidate.Version)
 			case r.State == v.Completed && r.Restore != nil && r.Restore.State == v.Completed:
 				app.RecoveryRun, rel.Result, rel.RestoredAt = "", "Restored", r.EndedAt
@@ -1271,7 +1279,7 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 	return out, nil
 }
 func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
-	if r == nil || len(r.History) != 0 || r.Approval != nil || r.Repair != nil || r.Restore != nil || len(r.Baselines) != 0 || r.Plan.Protect != nil || r.Control.Handoff != nil || r.Control.Assignment != nil || r.Release != nil && (r.Release.Candidate.Adopted != nil || r.Release.Candidate.Template != nil || r.Release.Stable != nil || r.Release.Approval != nil || r.Release.Incident != nil || r.Release.Protection != nil || r.Release.FinalOutcome != nil || r.Release.Hooks != nil || len(r.Release.RollbackLimits) != 0) {
+	if r == nil || len(r.History) != 0 || r.Approval != nil || r.Repair != nil || r.Restore != nil || len(r.Baselines) != 0 || r.Plan.Protect != nil || r.Control.Handoff != nil || r.Control.Assignment != nil || r.Release != nil && (r.Release.TemplateReconciliation != nil || r.Release.BaselineTemplateTransition != nil || r.Release.Rebaseline != nil || r.Release.Candidate.Adopted != nil || r.Release.Candidate.Template != nil || r.Release.Stable != nil || r.Release.Approval != nil || r.Release.Incident != nil || r.Release.Protection != nil || r.Release.FinalOutcome != nil || r.Release.Hooks != nil || len(r.Release.RollbackLimits) != 0) {
 		return nil
 	}
 	cp := *r
@@ -1282,7 +1290,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 	ps := ct.Pick[[]projPlanStep](r.Plan.Steps == nil, nil, make([]projPlanStep, len(r.Plan.Steps)))
 	for i := range r.Plan.Steps {
 		s, a := &r.Plan.Steps[i], &r.Plan.Steps[i].Action
-		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|len(a.Ports)|len(a.LocalTrafficMode)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil {
+		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|len(a.Ports)|len(a.LocalTrafficMode)|len(a.VersionEnv)|len(a.VersionPin)|len(a.InitContainer)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil {
 			return nil
 		}
 		ps[i] = projPlanStep{s.ID, s.Action.Type, s.Action.Name, s.Needs == nil}
@@ -1330,7 +1338,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 	}
 	if ra, rb := a.Release, b.Release; ra != nil {
 		ac, bc := &ra.Candidate, &rb.Candidate
-		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
+		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.VersionEnv, bc.VersionEnv) || !sameStr(ac.VersionPin, bc.VersionPin) || !sameStr(ac.InitContainer, bc.InitContainer) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.TemplateReconciliation != nil || ra.BaselineTemplateTransition != nil || ra.Rebaseline != nil || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
 			return false
 		}
 	}
@@ -1343,7 +1351,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 				return false
 			}
 		}
-		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|len(ac.Ports)|len(ac.LocalTrafficMode)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas)) != 0 {
+		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|len(ac.Ports)|len(ac.LocalTrafficMode)|len(ac.VersionEnv)|len(ac.VersionPin)|len(ac.InitContainer)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas)) != 0 {
 			return false
 		}
 	}
@@ -1592,6 +1600,9 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 	defer ct.Catch(&err)
 	ct.Check(ctx.Err())
 	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
+	if t.Release == nil && (t.Action.VersionEnv != "" || t.Action.VersionPin != "" || t.Action.InitContainer != "") {
+		fail(true, 422, "INVALID_PLAN", "managed version pins require a managed release")
+	}
 	if t.Undo == nil && !t.InRestore && t.Release == nil && requiresManagedPlan(t.Action) {
 		_, ok := ct.Must2(e.getOpt(ctx, store.Applications, tMeta(t.Target).appName))
 		fail(ok, 409, "MANAGED_APPLICATION", "target now requires a managed release")
@@ -1604,11 +1615,16 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
 		ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 	}
-	if t.InRestore && t.Release != nil && (t.Action.Type == "job" || t.Undo == nil && t.Action.Type == "scale" && t.Release.Stable != nil || t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute") && t.Release.Stable != nil && (t.Release.Stable.VersionEnv != "" || t.Release.Stable.Template != nil)) {
+	if t.Undo == nil && !t.InRestore && t.Release != nil && t.Action.ReadOnly() && (t.Release.Candidate.VersionEnv != "" || t.Release.Candidate.Template != nil) {
+		app, _, aerr := e.appSpec(ctx, t.Target)
+		fail(aerr != nil || workflow.Topology(app) != t.Release.TopologyDigest, 409, "APP_STALE", "application topology changed during release")
+		t.ApplicationContainer = app.Container
+	}
+	if t.InRestore && t.Release != nil && (t.Action.Type == "job" || t.Undo == nil && ct.OneOf(t.Action.Type, "scale", "ready", "endpoints", "drain") && t.Release.Stable != nil && (t.Action.Type == "scale" || t.Release.Stable.VersionEnv != "" || t.Release.Stable.Template != nil) || t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute", "Deployment") && t.Release.Stable != nil && (t.Release.Stable.VersionEnv != "" || t.Release.Stable.Template != nil)) {
 		app, _, aerr := e.appSpec(ctx, t.Target)
 		fail(aerr != nil || workflow.Topology(app) != t.Release.TopologyDigest, 409, "APP_STALE", "application topology changed during rollback")
 		t.ApplicationContainer = app.Container
-		if t.Release.Stable != nil && (t.Undo != nil || t.Action.Type == "scale") {
+		if t.Release.Stable != nil && (t.Undo != nil && ct.OneOf(t.Undo.Resource.Kind, "Service", "HTTPRoute") || t.Action.Type == "scale") {
 			ct.Check(checkTemplateDeployment(ctx, auth, t.Actor, t.Target, *t.Release.Stable))
 		}
 	}
@@ -2017,7 +2033,35 @@ func (e *Engine) requestResult(ctx context.Context, auth policy.Access, reqRow v
 	} else {
 		req(!errors.Is(err, store.NotFound) || s.State != "Pending", err)
 	}
+	e.attachBaselineJobWarning(ctx, auth, reqRow, &out)
 	return out
+}
+func (e *Engine) attachBaselineJobWarning(ctx context.Context, auth policy.Access, reqRow v.Request, out *v.Response) {
+	inp := reqRow.Command.Input
+	if reqRow.Command.Kind != "operation" || inp.RunID != "" || inp.Action == nil || inp.Action.Type != "job" {
+		return
+	}
+	_, st, err := e.target(ctx, reqRow.Target, false)
+	if err != nil || st.Application == nil || st.Application.Stable == nil || st.Application.Stable.Adopted == nil {
+		return
+	}
+	impactful := false
+	if out.Run != nil {
+		for i := range out.Run.Steps {
+			if j := out.Run.Steps[i].Job; j != nil && (j.Direct || j.Effect.Type == "cluster") {
+				impactful = true
+				break
+			}
+		}
+	}
+	if !impactful && auth != nil {
+		if g, gerr := auth.Check(ctx, reqRow.Subject, reqRow.Target, *inp.Action); gerr == nil && g.Job != nil {
+			impactful = g.Job.Direct || policy.JobEffect(*g.Job).Type == "cluster"
+		}
+	}
+	if impactful {
+		out.Warnings = []v.BaselineWarning{baselineImpactWarning(st.Application.Stable)}
+	}
 }
 func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (actionGrant policy.Grant, ver string) {
 	auth, inp, act := ct.Must(e.readAccess(ctx, reqRow.Subject, reqRow.Target)), reqRow.Command.Input, v.Action{Type: reqRow.Command.Kind}
@@ -2210,6 +2254,10 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			ct.SetIf(&state.Application, state.Application == nil, &v.ApplicationState{Mode: "active"})
 			failAny(!p.Allowed || inp.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "the catalog, stable version, policy or target changed. Request a new release_plan", p.Release.Generation != state.Application.Generation, 409, "PREVIEW_STALE", "release generation changed")
 			p.Release.Approval, p.Release.Candidate.RunID, p.Release.Result, r.Baselines, r.Release, state.Application.LastRelease, state.Run = ct.Must(e.consumeApproval(ctx, p.Release.ApprovalPolicy, reqRow, state)), r.ID, "InProgress", p.Baselines, p.Release, r.ID, r
+			if p.Release.BaselineTemplateTransition != nil && p.Release.Stable != nil {
+				converged := *p.Release.Stable
+				state.Application.Stable = &converged
+			}
 			ct.Check(e.setPlan(ctx, r, p.Plan, actor))
 		case "rebaseline", reconcileTemplate:
 			e.applyBaseline(ctx, state, r, reqRow)
@@ -2243,7 +2291,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 						prev, aerr := e.archivedRun(ctx, r.Target, ref.RunID)
 						conf(errors.Is(aerr, store.NotFound), source, "ROLLBACK_EXPIRED", "previous stable run is no longer retained")
 						ct.Check(aerr)
-						conf(prev.Release == nil || v.Digest(prev.Release.Candidate) != v.Digest(*ref), source, "HISTORY_INCOMPLETE", "previous stable identity is inconsistent")
+						conf(prev.Release == nil || !sameVersionRef(prev.Release.Candidate, *ref), source, "HISTORY_INCOMPLETE", "previous stable identity is inconsistent")
 					}
 				}
 				ops := workflow.RestoreOrder(source)
@@ -2623,7 +2671,22 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 		plan := e.buildReleasePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, nil)
 		fail(!plan.Allowed, 409, "PREVIEW_STALE", "release preview is blocked")
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Release.Candidate.Image, plan.Release.Candidate.ConfigDigest
-		p.ExecStartupProbeDigest = ct.Deref(ct.Deref(plan.Release.Candidate.Template).Policy.ExecStartupProbe).Digest
+		p.BaselineTemplateTransition = plan.Release.BaselineTemplateTransition
+		if tmpl := plan.Release.Candidate.Template; tmpl != nil {
+			p.ExecStartupProbeDigest = ct.Deref(tmpl.Policy.ExecStartupProbe).Digest
+			if p.ExecStartupProbeDigest == "" && tmpl.HasExecStartupProbe {
+				p.ExecStartupProbeDigest = tmpl.ReviewedDigest
+			}
+		}
+		if cand := plan.Release.Candidate; cand.VersionEnv != "" {
+			p.VersionEnv, p.InitContainer, p.VersionPin = cand.VersionEnv, cand.InitContainer, cand.VersionPin
+			if plan.Release.Stable != nil {
+				p.PreviousVersionPin = plan.Release.Stable.VersionPin
+				if p.PreviousVersionPin == "" && app.Rebaseline != nil {
+					p.PreviousVersionPin = app.Rebaseline.Pin(plan.Release.Stable.Version)
+				}
+			}
+		}
 		ct.Each(plan.Impacts, func(x v.Impact) {
 			ef := x.Effect
 			if ef == "hook" {
@@ -2631,7 +2694,14 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 					ef = "hook:" + stage
 				}
 			}
-			ct.AddIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: ef, UID: x.UID})
+			var fields []string
+			if x.StepID == "candidate" && p.VersionEnv != "" {
+				fields = append(fields, "env["+p.VersionEnv+"]="+p.PreviousVersionPin+"->"+p.VersionPin)
+				if p.InitContainer != "" {
+					fields = append(fields, "initContainer["+p.InitContainer+"].env["+p.VersionEnv+"]="+p.PreviousVersionPin+"->"+p.VersionPin)
+				}
+			}
+			ct.AddIf(&p.Changes, x.Effect != "read" && x.Resource != "", v.ChangeSummary{Resource: x.Resource, Effect: ef, UID: x.UID, Fields: fields})
 		})
 	case "rebaseline", reconcileTemplate:
 		plan, _ := e.buildBaselinePlan(ctx, p.Subject, p.Target, p.ReleaseVersion, p.EvidenceRefs, p.Scope)
@@ -2647,6 +2717,7 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 	case "adopt":
 		plan, _ := e.buildAdoptionPlan(ctx, p.Subject, p.Target, p.ReleaseVersion)
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Stable.Image, plan.Stable.ConfigDigest
+		p.VersionEnv, p.InitContainer, p.VersionPin = plan.Stable.VersionEnv, plan.Stable.InitContainer, plan.Stable.VersionPin
 		ct.Each(plan.Stable.Adopted.Resources, func(x v.Baseline) { addC(x.Resource.String(), "adopt", x.UID, nil) })
 	case "repair":
 		view, _ := ct.Must2(e.inspect(ctx, p.Subject, app, digest, s))
@@ -2875,24 +2946,117 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	ct.DoIf(reqRow != nil, func() { e.checkProof(a, *reqRow) })
 	d, artDigest := driverAs[applicationDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor does not support application releases"), vArtifactDigest(*art)
 	failAny(a.state.Stable != nil && a.state.Stable.Version == version, 409, "ALREADY_STABLE", "this version is already stable", a.state.Previous != nil && a.state.Previous.Version == version && a.state.Previous.ArtifactDigest != artDigest, 409, "ARTIFACT_CHANGED", "previous version points to a different artifact")
-	ct.DoIf(a.state.Stable != nil && !a.busy(), func() { ct.Check(d.CheckStable(ctx, app, *a.state.Stable)) })
+	effectiveStable := a.state.Stable
+	var baselineTransition *v.TemplateChange
+	var convergenceLiveDigest string
+	if a.state.Stable != nil && !a.busy() {
+		if checkErr := d.CheckStable(ctx, app, *a.state.Stable); checkErr != nil {
+			addrv := ct.As[adoptedDriftDriver](e.Driver)
+			if a.state.Stable.Adopted == nil || a.state.Stable.Adopted.CoreDigest == "" || addrv == nil {
+				ct.Check(checkErr)
+			}
+			driftInfo, derr := addrv.InspectAdoptedDrift(ctx, app, *a.state.Stable)
+			ct.Check(derr)
+			if !driftInfo.NonTopo {
+				prefix := ct.Pick(driftInfo.VersionChanged, "VERSION_DRIFT", "UNSUPPORTED_BASELINE_DRIFT")
+				ct.Check(v.Err(409, "RESOURCE_DRIFT", "%s: %s", prefix, checkErr.Error()))
+			}
+			// NonTopoDrift on an adopted baseline: check Layer-3 pre-declared reviewedDigest convergence.
+			ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "release"}))
+			transition := &v.TemplateChange{PreviousDigest: driftInfo.PreviousDigest, ProposedDigest: driftInfo.LiveReviewed}
+			cfg := app.TemplateReconciliation
+			telemetryConsistent := cfg == nil || cfg.Telemetry == nil ||
+				(a.state.Stable.Template != nil && a.state.Stable.Template.Policy.Telemetry != nil && a.state.Stable.Template.Policy.Telemetry.Equal(*cfg.Telemetry))
+			matchesDeclared := cfg != nil && cfg.ReviewedDigest != "" && telemetryConsistent &&
+				driftInfo.LiveReviewed == cfg.ReviewedDigest && driftInfo.LiveReviewed != driftInfo.PreviousDigest
+			if !matchesDeclared {
+				cand := v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: a.idleSlot(), ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}
+				return v.Preview{
+					Target:        t,
+					Plan:          v.Plan{Steps: []v.Step{}},
+					Release:       &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: cand, Risk: app.Risk, BaselineTemplateTransition: transition},
+					Allowed:       false,
+					RollbackScope: v.RollbackScope,
+					Impacts:       []v.Impact{},
+					Findings: []v.Finding{{
+						Severity: "error",
+						Code:     "RECONCILABLE_TEMPLATE_DRIFT",
+						Message:  fmt.Sprintf("Adopted baseline drifted only on bounded non-topological fields (previous=%s, live reviewedDigest=%s). Reconcile with app_reconcile_template or declare spec.templateReconciliation.reviewedDigest=%s with independent/dual approval before releasing.", driftInfo.PreviousDigest, driftInfo.LiveReviewed, driftInfo.LiveReviewed),
+					}},
+				}
+			}
+			if app.Approval.Required() == 0 {
+				cand := v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: a.idleSlot(), ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}
+				return v.Preview{
+					Target:        t,
+					Plan:          v.Plan{Steps: []v.Step{}},
+					Release:       &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: cand, Risk: app.Risk, BaselineTemplateTransition: transition},
+					Allowed:       false,
+					RollbackScope: v.RollbackScope,
+					Impacts:       []v.Impact{},
+					Findings: []v.Finding{{
+						Severity: "block",
+						Code:     "APPROVAL_REQUIRED",
+						Message:  "Converging a pre-declared spec.templateReconciliation.reviewedDigest during release requires independent or dual approval.",
+					}},
+				}
+			}
+			converged := driftInfo.UpdatedStable
+			effectiveStable = &converged
+			baselineTransition = transition
+			convergenceLiveDigest = driftInfo.LiveDigest
+		}
+	}
 	// A normal release changes the image and managed config, but inherits
 	// literal environment variables. Reusing a loader could run the wrong binary.
 	fail(a.requiresExternalPin(*art), 409, "EXTERNAL_PIN_REQUIRED", "the release would inherit an external artifact pin. Verify the external change and use app_rebaseline")
+	var candidatePin string
+	if a.managedPin() {
+		candidatePin = a.resolveManagedPin(*art, artDigest)
+	}
 	fail(a.needsExecReleaseReview(), 409, "APPROVAL_REQUIRED", execReleaseReview)
 	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
-	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, a.state.Stable == nil, reuse))
-	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, a.state.Stable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: a.state.Stable, Candidate: v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}, Risk: app.Risk}
+	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, effectiveStable == nil, reuse))
+	candidate := v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}
+	if a.managedPin() {
+		candidate.VersionEnv, candidate.VersionPin, candidate.InitContainer = app.Rebaseline.VersionEnv, candidatePin, app.Rebaseline.InitContainer
+	}
+	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, effectiveStable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: effectiveStable, Candidate: candidate, Risk: app.Risk, BaselineTemplateTransition: baselineTransition}
 	if rel.Stable != nil && rel.Stable.Template != nil {
 		rel.Candidate.Template = rel.Stable.Template
 		ct.Check(checkTemplateDeployment(ctx, a.auth, who, t, rel.Candidate))
 	}
 	p := ct.Must(e.preview(ctx, who, t, plan, rel, &a))
+	if baselineTransition != nil {
+		p.Add("", "info", "BASELINE_TEMPLATE_CONVERGENCE", fmt.Sprintf("Approved release will atomically converge the adopted baseline template (%s -> %s).", baselineTransition.PreviousDigest, baselineTransition.ProposedDigest))
+	}
+	if a.managedPin() && a.state.Stable != nil && a.state.Stable.VersionPin == "" {
+		if slices.ContainsFunc(p.Findings, func(f v.Finding) bool {
+			return f.Severity == "block" && f.StepID == "candidate" && f.Code == "ARTIFACT_MISMATCH"
+		}) {
+			fail(true, 409, "ARTIFACT_MISMATCH", "adopted baseline literal pin does not match the declared pin for the stable version")
+		}
+		if p.Allowed {
+			idx := workflow.Index(p.Plan, "candidate")
+			stablePin := app.Rebaseline.Pin(a.state.Stable.Version)
+			wantMain := M{"env": app.Rebaseline.VersionEnv, "value": stablePin}
+			ok := idx >= 0 && idx < len(p.Impacts) && v.JSONEqual(p.Impacts[idx].Before["versionPin"], wantMain)
+			if ok && app.Rebaseline.InitContainer != "" {
+				wantInit := M{"container": app.Rebaseline.InitContainer, "env": app.Rebaseline.VersionEnv, "value": stablePin}
+				ok = v.JSONEqual(p.Impacts[idx].Before["initVersionPin"], wantInit)
+			}
+			fail(!ok, 409, "ARTIFACT_MISMATCH", "adopted baseline literal pin does not match the declared pin for the stable version")
+		}
+	}
 	ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "release"}))
 	p.RollbackScope, p.TemplateRisks = v.RollbackScope, ct.Must(policy.TemplateRisks(ctx, a.auth, who, t))
 	addFindings(&p, len(a.limits) > 0, "", "warning", "EXTERNAL_EFFECTS", "Rollback restores managed Kubernetes resources only. Check prior external receipts and compatibility with the target version.", slices.ContainsFunc(p.TemplateRisks, func(r v.TemplateRisk) bool { return r.Effect.Reversibility == "irreversible" }), "", "warning", "IRREVERSIBLE_TEMPLATE", "Optional irreversible templates are not scheduled by this plan. Executing one separately or during takeover requires an external receipt. Rollback cannot undo it.")
 	checkImpact(&p, app)
-	ct.SetIf(&p.PreviewDigest, p.Allowed, v.Digest(p))
+	if convergenceLiveDigest != "" {
+		ct.SetIf(&p.PreviewDigest, p.Allowed, v.Digest([]any{p, convergenceLiveDigest}))
+	} else {
+		ct.SetIf(&p.PreviewDigest, p.Allowed, v.Digest(p))
+	}
 	return p
 }
 func checkImpact(p *v.Preview, app v.Application) {
@@ -3261,12 +3425,33 @@ func (e *Engine) Patrol(ctx context.Context, t v.Target) (err error) {
 	reqAny(p.Mode == "ignore" || errors.Is(terr, store.NotFound), nil, terr != nil, terr, inspectable(&s) != "", nil)
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	view, _, readErr := e.inspect(readCtx, repairActor, app, digest, &s)
+	backfillCore := ""
+	if readErr == nil && view.Status == "Healthy" && view.Health == "Healthy" && len(view.Differences) == 0 &&
+		s.Application != nil && s.Application.Stable != nil && s.Application.Stable.Adopted != nil && s.Application.Stable.Adopted.CoreDigest == "" {
+		if acd := ct.As[adoptedCoreDriver](e.Driver); acd != nil {
+			if cd, matchesBase, _, cerr := acd.AdoptedCoreDigest(readCtx, app, *s.Application.Stable); cerr == nil && matchesBase && ct.IsHex64(cd) {
+				backfillCore = cd
+			}
+		}
+	}
 	cancel()
 	e.Telemetry.Patrol(ctx, p.Mode, view.Status)
 	reqAny(ctx.Err() != nil, ctx.Err(), readErr != nil && view.Status != "Unknown", readErr)
 	auto := p.Mode == "auto" && s.Inspection != nil && sameObservation(*s.Inspection, view) && s.Inspection.PreviewDigest == view.PreviewDigest && view.Allowed && view.PreviewDigest != "" && s.FailedRepair != view.PreviewDigest && !view.CheckedAt.Before(view.Since.Add(seconds(p.GraceSeconds)))
 	e.lockedCAS(ctx, t, digest, func(latest store.Record, st *v.TargetState) bool {
-		ok := sameRecord(row, latest) && e.recordInspection(ctx, st, view)
+		if !sameRecord(row, latest) {
+			return false
+		}
+		backfilled := false
+		if backfillCore != "" && st.Application != nil && st.Application.Stable != nil &&
+			st.Application.Stable.Adopted != nil && st.Application.Stable.Adopted.CoreDigest == "" &&
+			st.Application.Generation == s.Application.Generation && st.Application.Stable.RunID == s.Application.Stable.RunID {
+			ad := *st.Application.Stable.Adopted
+			ad.CoreDigest = backfillCore
+			st.Application.Stable.Adopted = &ad
+			backfilled = true
+		}
+		ok := e.recordInspection(ctx, st, view) || backfilled
 		ct.SetIf(&st.FailedRepair, ok && view.Status == "Healthy", "")
 		return ok
 	})
@@ -3329,9 +3514,12 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	// runtime proof, even if only an admitted Pod's probe changed.
 	unverified := slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
 		if d.Field == "runningTemplate" {
-			return ref.Template != nil && ref.Template.Policy.ExecStartupProbe != nil
+			return ref.Template != nil && (ref.Template.Policy.ExecStartupProbe != nil || ref.Template.HasExecStartupProbe || ref.Template.ReviewedDigest != "")
 		}
-		return ref.Adopted != nil && (d.Field == "runningVersionPin" || d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint")
+		if d.Field == "runningVersionPin" || ref.VersionEnv != "" && d.Resource.Kind == "Deployment" && ct.OneOf(d.Field, "versionPin", "initVersionPin", "definition") {
+			return true
+		}
+		return ref.Adopted != nil && d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint"
 	})
 	match := func(img, cfg string) string {
 		if unverified {
@@ -3475,14 +3663,14 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 		report.RollbackReason, report.Ready = "NO_STABLE_VERSION", version != "" && report.Ready
 	} else {
 		checkArt("stable", *a.state.Stable, nil)
-		if source, serr := e.runAt(ctx, t, a.state.Stable.RunID); serr != nil || source.Release == nil || v.Digest(source.Release.Candidate) != v.Digest(*a.state.Stable) {
+		if source, serr := e.runAt(ctx, t, a.state.Stable.RunID); serr != nil || source.Release == nil || !sameVersionRef(source.Release.Candidate, *a.state.Stable) {
 			report.RollbackReason, report.Ready = "SOURCE_UNAVAILABLE", false
 		} else if source.Release.Stable == nil {
 			report.RollbackReason = "NO_PREVIOUS_VERSION"
 		} else {
 			ref := *source.Release.Stable
 			past, perr := e.archivedRun(ctx, t, ref.RunID)
-			artifacts, badPast, badSnap := checkArt("rollback", ref, nil), perr != nil || past.Release == nil || v.Digest(past.Release.Candidate) != v.Digest(ref), !source.Finished() || source.Restore != nil || source.Release.PromotedAt == nil || !workflow.HasRestorableWrite(source) || len(source.Blockers()) > 0
+			artifacts, badPast, badSnap := checkArt("rollback", ref, nil), perr != nil || past.Release == nil || !sameVersionRef(past.Release.Candidate, ref), !source.Finished() || source.Restore != nil || source.Release.PromotedAt == nil || !workflow.HasRestorableWrite(source) || len(source.Blockers()) > 0
 			report.RollbackReason, report.Ready = firstCode(badPast, "ROLLBACK_EXPIRED", badSnap, "NO_EXECUTABLE_SNAPSHOT", !artifacts, "ROLLBACK_ARTIFACT_UNAVAILABLE"), report.Ready && !badPast && !badSnap
 			report.RollbackReady = report.RollbackReason == ""
 			idle, mode, wu := e.idleSlotView(ctx, a, source)
@@ -6180,17 +6368,40 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		ct.Each(allPermActions, func(k string) { ct.AddIf(&allowed, canAct(ctx, a.auth, who, t, k), k) })
 		has := func(k string) bool { return slices.Contains(allowed, k) }
 		out["grants"], out["managedPlan"], out["canSubscribe"] = allowed, true, has("subscribe")
-		out["rules"], out["patrol"], out["retention"] = ct.Must(policy.Describe(a.auth, who, t)), workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention)
+		rules := ct.Must(policy.Describe(a.auth, who, t))
+		if stable := a.state.Stable; stable != nil && stable.Adopted != nil {
+			warn := baselineImpactWarning(stable)
+			hasImpactJob := false
+			for _, rule := range rules {
+				for _, jm := range ct.As[[]M](rule["jobTemplates"]) {
+					name := ct.As[string](jm["name"])
+					if g, gerr := a.auth.Check(ctx, who, t, v.Action{Type: "job", Template: name}); gerr == nil && g.Job != nil && (g.Job.Direct || policy.JobEffect(*g.Job).Type == "cluster") {
+						jm["warnings"] = []v.BaselineWarning{warn}
+						hasImpactJob = true
+					}
+				}
+			}
+			if hasImpactJob {
+				out["warnings"] = []v.BaselineWarning{warn}
+			}
+		}
+		out["rules"], out["patrol"], out["retention"] = rules, workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention)
 		out["canRegister"] = a.state.Mode == "active" && app.ArtifactSource != nil && has("register")
 		out["canAdoptPlan"] = a.canAdopt() && has("adopt")
 		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
 		out["canReconcileTemplatePlan"] = has(reconcileTemplate) && a.canReconcileTemplate(ctx, who)
 		shared := a.usesSharedPin()
-		out["canPlan"] = !shared && !a.needsExecReleaseReview() && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		managedNeedsAdopt := a.managedPin() && a.state.Stable == nil
+		bindingLost := a.managedBindingLost()
+		out["canPlan"] = !shared && !managedNeedsAdopt && !bindingLost && !a.needsExecReleaseReview() && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		out["constraints"] = ct.Pick(shared,
 			"Keep the confirmed init container binding. Verify both pins on every backend and use app_rebaseline. Normal releases would inherit the loader.",
 			"Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.")
-		if !shared && a.needsExecReleaseReview() {
+		if !shared && managedNeedsAdopt {
+			out["constraints"] = "Adopt the existing live baseline before running managed artifact pin releases."
+		} else if !shared && bindingLost {
+			out["constraints"] = "Keep the confirmed version variable and init container binding in spec.rebaseline."
+		} else if !shared && a.needsExecReleaseReview() {
 			out["constraints"] = execReleaseReview
 		}
 		req(!all, nil)
@@ -6785,7 +6996,58 @@ func (e *Engine) diagnose(ctx context.Context, who string, t v.Target, auth poli
 		view, _, ierr := e.inspect(ctx, who, spec, digest, &s)
 		out["managed"], out["inspection"] = true, view
 		drifted := ierr == nil && ct.OneOf(view.Status, "Drifted", "Unhealthy")
-		add(ierr != nil, "OBSERVATION_UNAVAILABLE", "Refresh the live deployment, service and routing evidence.", "app_inspect", nil, drifted, "STABLE_DRIFT", "Inspect the current repair preview and the blocked reason. Recheck health after any repair.", "app_repair", M{"mode": "preview", "target": t}, ierr == nil && !drifted && view.Blocked == "NO_STABLE_VERSION", "NO_STABLE_VERSION", "Check the catalog or inspect an adoption baseline.", "app_inspect", nil)
+		isAdopted := s.Application != nil && s.Application.Stable != nil && s.Application.Stable.Adopted != nil
+		repairable := drifted && !isAdopted && hasRepairableDrift(&view)
+		add(ierr != nil, "OBSERVATION_UNAVAILABLE", "Refresh the live deployment, service and routing evidence.", "app_inspect", nil, ierr == nil && !drifted && view.Blocked == "NO_STABLE_VERSION", "NO_STABLE_VERSION", "Check the catalog or inspect an adoption baseline.", "app_inspect", nil)
+		if drifted {
+			if repairable {
+				issues = append(issues, diagnosis{Code: "STABLE_DRIFT", Recovery: "Inspect the current repair preview and the blocked reason. Recheck health after any repair."})
+				canRepair := ct.OneOf(workflow.EffectivePatrol(spec.Patrol).Mode, "approval", "auto") && canAct(ctx, auth, who, t, "repair")
+				inv := makeInv("app_repair", M{"mode": "preview", "target": t}, nil, nil)
+				inv.Available = new(canRepair)
+				acts = append(acts, inv)
+			} else {
+				issues = append(issues, diagnosis{Code: "STABLE_DRIFT", Recovery: "Live workload drifted on non-repairable or adopted fields; app_repair cannot reconcile this drift."})
+				if !isAdopted {
+					acts = append(acts, makeInv("app_inspect", M{"namespace": t.Namespace, "app": t.App, "view": "live"}, nil, nil))
+				}
+			}
+		}
+		if ierr == nil && isAdopted {
+			appObj := application{spec: spec, digest: digest, auth: auth, state: *s.Application, snap: &targetSnap{state: s}, limits: s.RollbackLimits}
+			canReconcile := canAct(ctx, auth, who, t, reconcileTemplate) && appObj.canReconcileTemplate(ctx, who)
+			canRebaseline := canAct(ctx, auth, who, t, "rebaseline") && appObj.rebaselineBlock() == "" && spec.Rebaseline.PreservesBinding(*s.Application.Stable)
+			hasAdoptedDepDrift := slices.ContainsFunc(view.Differences, func(d v.Difference) bool { return d.Resource.Kind == "Deployment" && d.Field == "adoptedFingerprint" })
+			if s.Application.Stable.Adopted.CoreDigest != "" && hasAdoptedDepDrift {
+				if acd := ct.As[adoptedCoreDriver](e.Driver); acd != nil {
+					otherNonHealth := slices.ContainsFunc(view.Differences, func(d v.Difference) bool { return !d.HealthOnly && d.Resource.Kind != "Deployment" })
+					_, _, reconcilable, cerr := acd.AdoptedCoreDigest(ctx, spec, *s.Application.Stable)
+					if cerr == nil && reconcilable && !otherNonHealth {
+						issues = append(issues, diagnosis{
+							Code:     "RECONCILABLE_TEMPLATE_DRIFT",
+							Detail:   "Only bounded non-topological Deployment fields changed; immutable core topology and security fields still match the adopted baseline.",
+							Recovery: "Compute the reviewed digest offline with agentctl template-digest, configure spec.templateReconciliation.reviewedDigest, and run app_reconcile_template with independent approval and sha256: evidenceRefs (or release with pre-declared reviewedDigest under independent/dual approval).",
+						})
+						recInv := makeInv("app_reconcile_template", M{"target": t, "mode": "preview", "releaseVersion": s.Application.Stable.Version}, nil, nil)
+						recInv.Available = new(canReconcile)
+						acts = append(acts, recInv)
+					} else {
+						issues = append(issues, diagnosis{
+							Code:     "UNSUPPORTED_BASELINE_DRIFT",
+							Detail:   "Adopted Deployment drift touches immutable core, topology, security, or unsupported fields.",
+							Recovery: "Cannot reconcile in place with reviewedDigest; restore the adopted Deployment template externally or verify an external artifact update with app_rebaseline.",
+						})
+						rebInv := makeInv("app_rebaseline", M{"target": t, "mode": "preview"}, nil, nil)
+						rebInv.Available = new(canRebaseline)
+						acts = append(acts, rebInv, makeInv("app_inspect", M{"namespace": t.Namespace, "app": t.App, "view": "live"}, nil, nil))
+					}
+				}
+			} else if drifted {
+				rebInv := makeInv("app_rebaseline", M{"target": t, "mode": "preview"}, nil, nil)
+				rebInv.Available = new(canRebaseline)
+				acts = append(acts, rebInv, makeInv("app_inspect", M{"namespace": t.Namespace, "app": t.App, "view": "live"}, nil, nil))
+			}
+		}
 		if s.Application != nil && s.Application.Stable != nil {
 			if inspectable(&s) == "" {
 				report, rerr := e.checkArtifacts(ctx, application{spec: spec, digest: digest, state: *s.Application, snap: &targetSnap{state: s}}, "")
@@ -6936,7 +7198,29 @@ func (e *Engine) actionable(ctx context.Context, auth policy.Access, who string,
 			return
 		}
 		if w.Type == "drift" || w.Type != "health" && r != nil && r.ID == w.RunID && r.Repair != nil {
-			add((w.Type != "drift" || s.Inspection != nil && ct.OneOf(s.Inspection.Mode, "approval", "auto")) && can("repair"), w, "app_repair", "preview")
+			if w.Type == "drift" {
+				isAdopted := s.Application != nil && s.Application.Stable != nil && s.Application.Stable.Adopted != nil
+				if isAdopted {
+					if spec, digest, err := e.appSpec(ctx, t); err == nil {
+						appObj := application{spec: spec, digest: digest, auth: auth, state: *s.Application, snap: &targetSnap{state: *s}, limits: s.RollbackLimits}
+						if can(reconcileTemplate) && appObj.canReconcileTemplate(ctx, who) {
+							w.Available = new(true)
+							add(true, w, "app_reconcile_template", "preview")
+						} else if can("rebaseline") && appObj.rebaselineBlock() == "" && spec.Rebaseline.PreservesBinding(*s.Application.Stable) {
+							w.Available = new(true)
+							add(true, w, "app_rebaseline", "preview")
+						}
+					}
+					return
+				}
+				if !hasRepairableDrift(s.Inspection) {
+					return
+				}
+			}
+			if (w.Type != "drift" || s.Inspection != nil && ct.OneOf(s.Inspection.Mode, "approval", "auto")) && can("repair") {
+				w.Available = new(true)
+				add(true, w, "app_repair", "preview")
+			}
 			return
 		}
 		if w.Type == "health" || r == nil || r.ID != w.RunID {

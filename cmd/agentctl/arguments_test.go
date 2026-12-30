@@ -112,3 +112,55 @@ func TestOfflineExecProbeDigest(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineTelemetryItemsDigest(t *testing.T) {
+	const (
+		arrInput = `[{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]`
+		objInput = `{"items":[{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]}`
+		expected = "sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e"
+	)
+	file := filepath.Join(t.TempDir(), "items.json")
+	if err := os.WriteFile(file, []byte(objInput), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ source, stdin string }{
+		{"-", arrInput},
+		{"-", objInput},
+		{file, ""},
+	} {
+		got, err := telemetryItemsDigest([]string{"-f", tc.source}, strings.NewReader(tc.stdin))
+		if err != nil || got != expected {
+			t.Fatalf("source=%s got=%q err=%v", tc.source, got, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"items":[{"key":"private-key","path":"a"}],"optional":true}`,
+		`{"optional":true}`,
+		`{"items":[{"key":"private-key","path":"a"}],"optional":false}`,
+		`{"items":[{"key":"private-key","path":"a"}],"secretName":"private-secret"}`,
+		`{"items":[{"key":"private-key","path":"a"}],"items":[{"key":"other","path":"b"}]}`,
+		`[{"key":"private-key","key":"other","path":"a"}]`,
+		`[{"key":"private-key","path":"../escape"}]`,
+		`[{"key":"private-key","path":"/abs/path"}]`,
+		`[{"key":"private-key","path":"a"},{"key":"private-key","path":"a"}]`,
+		`[{"key":"private-key","path":"a","mode":511}]`,
+		`[{"key":"private-key","path":"a","mode":420.0}]`,
+		`[{"key":"private-key","path":"a","mode":288.5}]`,
+		`[{"key":"private-key","path":"a","mode":288.0000000000000001}]`,
+		`[{"key":"private-key","path":"a","mode":1e2}]`,
+		`[{"key":"private-key","path":"a","mode":9223372036854775808}]`,
+		`[{"key":"private-key","path":"a"}] []`,
+		`[{"key":"private-key","path":"a"`,
+		`[]`,
+		`{}`,
+	} {
+		got, err := telemetryItemsDigest([]string{"-f", "-"}, strings.NewReader(raw))
+		if err == nil || got != "" || strings.Contains(string(client.ErrorBody(err)), "private") {
+			t.Fatalf("malformed telemetry items input accepted or disclosed: %s -> got=%q err=%v", raw, got, err)
+		}
+	}
+	oversize := `[{"key":"` + strings.Repeat("a", 2<<20) + `","path":"a"}]`
+	if got, err := telemetryItemsDigest([]string{"-f", "-"}, strings.NewReader(oversize)); err == nil || got != "" {
+		t.Fatal("oversize telemetry items file accepted")
+	}
+}

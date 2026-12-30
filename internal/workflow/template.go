@@ -19,8 +19,16 @@ func ValidateTemplatePolicy(app v.Application) error {
 	if p == nil {
 		return nil
 	}
-	if p.Telemetry == nil && p.StartupProbe == nil && p.ExecStartupProbe == nil {
-		return Invalid("declare a startupProbe, execStartupProbe or telemetry mount for template reconciliation")
+	if p.Telemetry == nil && p.StartupProbe == nil && p.ExecStartupProbe == nil && p.ReviewedDigest == "" {
+		return Invalid("declare a startupProbe, execStartupProbe, reviewedDigest or telemetry mount for template reconciliation")
+	}
+	if p.ReviewedDigest != "" {
+		if !SHA256Digest(p.ReviewedDigest) {
+			return Invalid("declare a reviewed sha256 digest for reviewedDigest")
+		}
+		if p.StartupProbe != nil || p.ExecStartupProbe != nil {
+			return Invalid("reviewedDigest cannot be combined with startupProbe or execStartupProbe")
+		}
 	}
 	if x := p.ExecStartupProbe; x != nil && (p.StartupProbe != nil || !SHA256Digest(x.Digest)) {
 		return Invalid("declare a reviewed sha256 digest for execStartupProbe and omit the HTTP startupProbe")
@@ -34,6 +42,12 @@ func ValidateTemplatePolicy(app v.Application) error {
 	if m := p.Telemetry; m != nil {
 		if !Name(m.VolumeName) || !Subdomain(m.SecretName) || !templatePath(m.MountPath) || m.MountPath == "/" {
 			return Invalid("use a named telemetry volume, Secret and canonical non-root mount path")
+		}
+		if m.DefaultMode != nil && !ValidTelemetryMode(*m.DefaultMode) {
+			return Invalid("use a restrictive read-only telemetry defaultMode between 0400 and 0644 without execute or group/other write bits")
+		}
+		if m.ItemsDigest != "" && !SHA256Digest(m.ItemsDigest) {
+			return Invalid("declare a reviewed sha256 digest for telemetry itemsDigest")
 		}
 	}
 	return nil
