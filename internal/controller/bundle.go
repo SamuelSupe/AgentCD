@@ -394,8 +394,12 @@ func (e *Engine) buildBundlePlan(ctx context.Context, who string, t v.Target, ve
 	// A retain-only rollback can be requested without a public preview. It
 	// still needs a live preimage, under the caller's rollback grant.
 	implicitRollback := mode == "restore"
-	if implicitRollback {
+	submitPlan := mode == "submit"
+	explicitRollbackApply := mode == "rollbackApply"
+	if implicitRollback || explicitRollbackApply {
 		mode = "rollback"
+	} else if submitPlan {
+		mode = "plan"
 	}
 	ct.Check(tMeta(t).err)
 	auth, s := e.targetRead(ctx, who, t)
@@ -411,8 +415,11 @@ func (e *Engine) buildBundlePlan(ctx context.Context, who string, t v.Target, ve
 	fail(mode == "rollback" && bs.Stable == nil, 409, "NO_STABLE_VERSION", "manifest bundle has no applied version to roll back")
 
 	permAct := ct.Pick(mode == "adopt", "bundleAdopt", ct.Pick(mode == "repair", "bundleRepair", "bundlePlan"))
-	if implicitRollback {
+	switch {
+	case implicitRollback || explicitRollbackApply:
 		permAct = "bundleRollback"
+	case submitPlan:
+		permAct = "bundleApply"
 	}
 	zeroWrite := e.isZeroWriteProposer(ctx, auth, who, t, b.Approval)
 	if !zeroWrite {
@@ -619,7 +626,7 @@ func (e *Engine) transitionBundle(ctx context.Context, state *v.TargetState, r *
 
 	switch reqRow.Command.Kind {
 	case "bundleSubmit":
-		prev, _ := e.buildBundlePlan(ctx, actor, reqRow.Target, inp.BundleVersion, inp.Prune, "plan")
+		prev, _ := e.buildBundlePlan(ctx, actor, reqRow.Target, inp.BundleVersion, inp.Prune, "submit")
 		for _, f := range prev.Findings {
 			fail(f.Severity == "block", ct.Pick(f.Code == "FORBIDDEN" || f.Code == v.CodeUnsupportedResource || f.Code == v.CodeProtectedResource, 403, 409), f.Code, "%s", f.Message)
 		}
@@ -728,7 +735,7 @@ func (e *Engine) transitionBundle(ctx context.Context, state *v.TargetState, r *
 		}
 		var planned *v.BundleSummary
 		explicit := inp.Prune || inp.PreviewDigest != ""
-		prev, _ := e.buildBundlePlan(ctx, actor, reqRow.Target, inp.BundleVersion, inp.Prune, ct.Pick(explicit, "rollback", "restore"))
+		prev, _ := e.buildBundlePlan(ctx, actor, reqRow.Target, inp.BundleVersion, inp.Prune, ct.Pick(explicit, "rollbackApply", "restore"))
 		fail(inp.BundleDigest != "" && strings.TrimPrefix(inp.BundleDigest, b.Source.Repository+"@") != prev.BundleDigest, 409, "ARTIFACT_CONFLICT", "rollback bundleDigest does not match the selected version")
 		if explicit {
 			e.verifyBundlePreviewMatch(ctx, state, actor, reqRow.Target, prev.BundleVersion, inp.Prune, "rollback", inp.PreviewDigest, prev)

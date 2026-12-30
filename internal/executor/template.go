@@ -3,6 +3,7 @@ package executor
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -620,10 +621,11 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			}
 		}
 		c.Ensure(depReady(dep), drift(depRes, "adopted Deployment is not ready or is paused"))
+		liveReplicas := ref.Replicas
 		if app.Autoscaling != nil {
 			n := int(integer(dep, "spec", "replicas"))
 			c.Ensure(n >= app.MinReady && n <= app.Risk.MaxReplicas, drift(depRes, "live capacity outside application limits"))
-			ref.Replicas = n
+			liveReplicas = n
 		}
 		liveDepBase := managedBaseline(depRes, dep, app.Autoscaling)
 		c.Ensure(liveDepBase != oldDep, drift(depRes, "adopted Deployment did not drift"))
@@ -631,7 +633,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			label := textAt(dep, "spec", "template", "metadata", "labels", key)
 			c.Ensure(label == "" || label == want, drift(depRes, "Pod labels conflict with declared slot"))
 		}
-		depAct := v.Action{Type: "deploy", Name: depRes.Name, Image: ref.Image, Container: app.Container, Replicas: &ref.Replicas, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}
+		depAct := v.Action{Type: "deploy", Name: depRes.Name, Image: ref.Image, Container: app.Container, Replicas: &liveReplicas, Track: ref.Slot.Track, ConfigMap: ref.ConfigMap, Secret: app.Secret}
 		if len(app.Ports) > 0 {
 			depAct.Ports = app.Ports
 		} else {
@@ -683,7 +685,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			sel, wantPorts := mapAt(svc, "spec", "selector"), app.ServicePorts(svcSpec.Name)
 			c.Ensure(len(sel) > 0 && isSupportedService(svc, true) && matchServicePorts(svc, wantPorts, legacyNamed), drift(sr, "Service mismatch"))
 			ready, selected, owners := k.selectedPods(ctx, app.Target, sel, uid(dep))
-			c.Ensure(len(ready) == ref.Replicas && len(selected) == ref.Replicas, drift(sr, "serving backends not fully ready"))
+			c.Ensure(len(ready) == liveReplicas && len(selected) == liveReplicas, drift(sr, "serving backends not fully ready"))
 			for i := range selected {
 				p := &selected[i]
 				revisions["Pod/"+p.GetName()] = v.Digest([]any{uid(p), p.GetResourceVersion()})
@@ -694,7 +696,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			verifyRunningArtifact(updated, app.Container, dep, selected, nil)
 			k.verifyTemplate(ctx, app.Target, updated, app.Container, dep, selected, nil, nil)
 			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
-			k.verifyEndpoints(ctx, app.Target, svc, ref.Replicas, ready, wantPorts, nil)
+			k.verifyEndpoints(ctx, app.Target, svc, liveReplicas, ready, wantPorts, nil)
 			svcs = append(svcs, svc)
 		}
 		if tel := nextTemplate.Policy.Telemetry; tel != nil {
@@ -736,6 +738,10 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 		out.UpdatedStable = updated
 		out.LiveDigest = v.Digest([]any{revisions, nextAdopted, liveReviewed})
 	}); verr != nil {
+		var fault *v.Error
+		if ctx.Err() != nil || !errors.As(verr, &fault) {
+			return out, verr
+		}
 		return out, nil
 	}
 	return out, nil

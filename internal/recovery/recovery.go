@@ -232,9 +232,13 @@ func (m *management) Restore(ctx context.Context, s *Snapshot) (err error) {
 	contract.Ensuref(m.cluster == s.Cluster && m.namespace == s.Namespace && uid == s.ClusterUID, "backup belongs to a different cluster or namespace")
 	marker, resume := leadership.Maintenance+s.SHA256, lease.Spec.HolderIdentity != nil && strings.HasPrefix(*lease.Spec.HolderIdentity, leadership.Maintenance)
 	contract.Ensuref(!resume || *lease.Spec.HolderIdentity == marker, "another snapshot owns the incomplete restore")
-	plan, leases := contract.Must(s.compare(ctx, m.db, resume)), m.client.CoordinationV1().Leases(m.namespace)
+	_, leases := contract.Must(s.compare(ctx, m.db, resume)), m.client.CoordinationV1().Leases(m.namespace)
 	lease.Spec.HolderIdentity = &marker
+	// Always bump a Lease field so resume attempts cannot succeed as a no-op
+	// without advancing resourceVersion and serializing concurrent restores.
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().UTC()}
 	held := contract.Must(leases.Update(ctx, lease, metav1.UpdateOptions{}))
+	plan := contract.Must(s.compare(ctx, m.db, resume))
 	rerr := s.restore(ctx, m.db, plan)
 	contract.Ensuref(rerr == nil, "restore locked, retry this same snapshot: %w", rerr)
 	after := m.unchanged(ctx, s.ClusterUID, held, "cluster or lease changed during restore, verify before resuming")

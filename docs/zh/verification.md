@@ -1,5 +1,11 @@
 # AgentCD 验收记录
 
+## 1.2.0 有状态交付、清单包与正确性加固
+
+1.2.0 新增[人类把关的有状态交付与 `ManifestBundle`](stateful.md)（`StatefulSet` 分区灰度、Operator `CustomResource` 白名单 SSA、`DaemonSet` `OnDelete` 分波、`forwardOnly`/`backwardCompatible` 数据兼容性契约、零写权 AI 评估、双面板 `agentctl review` 与只读 `agentctl discover`），同时支持蓝绿 HPA/KEDA 共管、CI 审核 Pod 模板、托管版本变量、预授权环境（`provision`/`detach`/`uninstall`）、非级联 Argo CD 双向交接，并完成覆盖全部 17 个 Go 包与部署清单的深度正确性审计与修复。
+
+在 OrbStack（Linux ARM64，Go 1.27.5）中完成了格式检查、模块校验、`go vet ./...`、全部 17 个 Go 包的 `go test -count=1 ./...` 与 `-race` 竞态检测，以及 `make site-check` 和 `make package-all`（校验 15 个默认工具、51 个全量工具、50 个 HTTP 操作、12 类 CRD 及 Linux AMD64/ARM64 发行包 SHA-256 摘要）。1.2.0 新增回归测试覆盖：在途阻塞操作下人工急停不提前推进 `Epoch`、基于组的人类策略与审批后 `JobTemplate` 篡改拦截、`forwardOnly` 有状态应用在 `artifactPolicy.mode=enforce` 下的正常前滚、`directDecide` 保留原控制者、Knative `Service` CR 接管、`postPromote` 钩子位于终审门禁之前、Operator CR 的 `Observe`+`CheckStable` 与历史回滚校验、`Gateway`/`HTTPRoute`/`ExternalSecret`/`CRD` 清单包就绪检查、并发创建冲突清理空绑定、RFC 8288 分页与 `token68` 挑战解析、通知密钥 fail-closed 解析与 Warning 投递，以及 `agentctl review`/`discover` 边界修复。
+
 ## 真实 Argo CD 双向交接
 
 在下述隔离环境中另准备 Git（含 `git http-backend`）、curl、sha256sum 和可编译 Go 竞态测试的 C 工具链。运行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd`。测试使用 [Argo CD 官方安装清单](https://argo-cd.readthedocs.io/en/stable/getting_started/)，固定 v3.6.7 和文件摘要。可用 `AGENTCD_ARGO_MANIFEST` 指向对应的本地副本。需要可拉取或预加载该版本和 Redis 镜像。Dex 与通知控制器不参与验收。

@@ -243,6 +243,8 @@ The main container of a Deployment, StatefulSet or DaemonSet must be running and
 
 ## StatefulSet ordinals and custom resources
 
+For the complete human-gated walkthrough covering `StatefulSet` (`strategy: partition`), Operator `CustomResource` (`strategy: operator`), `DaemonSet` (`strategy: wave`), `ManifestBundle` and `agentctl review`/`discover`, see [Stateful delivery and ManifestBundle](stateful.md).
+
 StatefulSet partitions check both updated Pods and Pods that should still be running the old version. At approval and final verification, StatefulSet and DaemonSet releases use the main container name from the plan and check Pod readiness and revisions. Inconsistent aggregate and Pod counts prevent stable verification. Operator applications manage declared parameters through `managedFields.configPath`. Versioned ConfigMaps in their `artifactSource` are unsupported.
 
 Patrol checks the UID, immutability and contents of versioned ConfigMaps used by StatefulSets and DaemonSets. Operator adoption and patrol compare the keys declared by the current version under `managedFields.configPath`. Other keys remain externally managed. A matching image alone cannot verify a version with conflicting configuration.
@@ -291,7 +293,7 @@ healthChecks:
       - {path: ".status.conditions[type=Ready].status", equals: "True"}
 ```
 
-AgentCD checks Deployment, StatefulSet and DaemonSet rollout, Pod readiness, PVC binding, active Namespaces, LoadBalancer ingress, Job completion and CRD establishment. Other resources must exist under the applied UID and satisfy a reported `Ready` condition when present. Add exact string assertions on scalar `.status` fields or a named condition for custom controllers. Every declared object must occur in the pinned bundle and its allowlist. All checks must pass, including observed generation when reported. The preview shows the checks and deadline.
+AgentCD checks Deployment, StatefulSet and DaemonSet rollout, Pod readiness, PVC binding, active Namespaces, LoadBalancer ingress, Job completion, CRD establishment (`Established` and `NamesAccepted`), Gateway `Programmed`, HTTPRoute/GRPCRoute `Accepted` and `ResolvedRefs` across all `parentRefs`, and ExternalSecret/SecretStore/ClusterSecretStore `Ready`. Other resources must exist under the applied UID and satisfy a reported `Ready` condition when present. Add exact string assertions on scalar `.status` fields or a named condition for custom controllers. Every declared object must occur in the pinned bundle and its allowlist. All checks must pass, including observed generation when reported. The preview shows the checks and deadline.
 
 Only a version previously promoted or adopted during the current management period can be restored. AgentCD checks the retained run history and OCI digest. Use the normal approval and submit flow for an unverified version. A rollback checks live identities even when you omit the preview digest. Pruning preserves the old binding until explicit retirement. A missing object can be recreated, but a same-name replacement blocks rollback.
 

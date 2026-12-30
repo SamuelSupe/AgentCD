@@ -177,7 +177,8 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 		action = a.templateAction()
 		inv(!ct.ValidTemplateEvidence(evidenceRefs), "supply immutable SHA-256 evidence references")
 	}
-	grant := ct.Must(a.auth.Check(ctx, who, t, action))
+	zeroWrite := e.isZeroWriteProposer(ctx, a.auth, who, t, a.spec.Approval)
+	grant := ct.Must(a.auth.Check(ctx, who, t, ct.Pick(zeroWrite, v.Action{Type: "propose"}, action)))
 	inv(!workflow.Version(version) || len(evidenceRefs) == 0 || !ct.ValidEvidenceRefs(evidenceRefs), "supply an explicit version and independent evidence references")
 	code := a.rebaselineBlock()
 	fail(code != "", 409, code, "rebaseline requires an idle active adopted baseline without pending effects or recovery")
@@ -186,7 +187,7 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 	if scope == reconcileTemplate {
 		fail(a.spec.Approval.Required() == 0, 409, "APPROVAL_REQUIRED", "template reconciliation requires independent or dual approval")
 		fail(a.spec.TemplateReconciliation == nil, 409, "TEMPLATE_CONFLICT", "declare the permitted template additions first")
-		if version != prev.Version {
+		if version != prev.Version && !zeroWrite {
 			artifactGrant = ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "rebaseline"})).Version
 		}
 	} else {
@@ -225,7 +226,7 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 		next.ConfigMap != art.ConfigMap || next.Replicas != art.Replicas || next.Slot != prev.Slot || next.Adopted == nil ||
 		len(obs.Differences) == 0 || len(obs.Backends) != len(a.spec.EffectiveServices()) || obs.LiveDigest == "",
 		409, "REBASELINE_CONFLICT", "incomplete or mismatched live verification")
-	versions := e.checkBaselineResources(ctx, who, a, next, true)
+	versions := e.checkBaselineResourcesMode(ctx, who, a, next, true, zeroWrite)
 	if artifactGrant != "" {
 		versions = append(versions, artifactGrant)
 	}
@@ -233,7 +234,11 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 	// proposal and release audit bounded even with many large Services.
 	for i := range obs.Backends {
 		b := &obs.Backends[i]
-		fail(b.UID == "" || b.Required != next.Replicas || b.Ready != b.Required || len(b.PodUIDs) != b.Ready,
+		capOK := b.Required == next.Replicas
+		if a.spec.Autoscaling != nil {
+			capOK = b.Required >= a.spec.MinReady && b.Required <= a.spec.Risk.MaxReplicas
+		}
+		fail(b.UID == "" || !capOK || b.Ready != b.Required || len(b.PodUIDs) != b.Ready,
 			409, "BACKENDS_CONVERGING", "all backends must be ready")
 		if len(b.PodUIDs) > 32 {
 			b.PodUIDs = slices.Clone(b.PodUIDs[:32])
@@ -252,7 +257,14 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 func (e *Engine) applyBaseline(ctx context.Context, state *v.TargetState, r *v.Run, request v.Request) {
 	in := request.Command.Input
 	p, a := e.buildBaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
-	fail(p.PreviewDigest != in.PreviewDigest || v.Digest(state.Application) != v.Digest(a.state), 409, "PREVIEW_STALE", "refresh the baseline preview")
+	previewOK := p.PreviewDigest == in.PreviewDigest
+	if !previewOK && state.Approval != nil && isAIDraftedProposal(state.Approval) && in.ApprovalDigest == state.Approval.Digest && in.PreviewDigest == state.Approval.PreviewDigest {
+		draft, _ := e.buildBaselinePlan(ctx, state.Approval.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
+		previewOK = draft.Allowed && draft.PreviewDigest == in.PreviewDigest &&
+			v.Digest([]any{p.RebaselineObservation, p.Target, p.Previous, p.Generation, p.AppDigest, p.EvidenceRefs}) ==
+				v.Digest([]any{draft.RebaselineObservation, draft.Target, draft.Previous, draft.Generation, draft.AppDigest, draft.EvidenceRefs})
+	}
+	fail(!previewOK || v.Digest(state.Application) != v.Digest(a.state), 409, "PREVIEW_STALE", "refresh the baseline preview")
 	e.checkProof(a, request)
 
 	// Verify the proposed head under normal patrol rules before the single

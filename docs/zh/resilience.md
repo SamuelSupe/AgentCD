@@ -70,7 +70,7 @@ agentctl run context "$run"
 
 ## 管理数据冷备份
 
-备份保留十一类管理资源的名称、规格和状态（`agentcd.io/management-v3` 新增 `NotificationPolicy` 与 `NotificationDelivery`，同时向下兼容恢复 v1.0.0 的 `management-v2` 快照）。**文件为敏感明文**，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十一类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。
+备份保留十二类管理资源的名称、规格和状态（`agentcd.io/management-v3` 包含 `ManifestBundle`、`NotificationPolicy` 与 `NotificationDelivery`，同时向下兼容恢复旧版十一类 `management-v3` 与 v1.0.0 的 `management-v2` 快照）。**文件为敏感明文**，可能含脚本、业务配置、策略和证据，应存入有访问控制和加密保护的备份位置。命令使用显式的管理员 kubeconfig，不能通过 Agent 的普通工具调用。管理员需能读取 Deployment、Pod、kube-system 命名空间、Lease 和十二类 CR，恢复时还要能更新 Lease、创建 CR 及写入 status。
 
 先冻结新提交和管理员对声明、策略的修改，处理在途副作用。尽量选择无在途发布的窗口。缩容期间发布保护和通知暂停，编排中的绝对期限继续走。以下命令使用 Bash，先指定正确集群和新文件名。
 

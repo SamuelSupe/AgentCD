@@ -678,8 +678,12 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 			})
 		}
 		if part, ok := f["partition"]; ok {
-			n, valid := exactInt(part)
-			need(valid && n >= 0, v.Action{Type: "statefulPartition", Name: res.Name, Partition: &n})
+			if part == nil && c.As[string](f["updateStrategyType"]) == "OnDelete" {
+				need(true, v.Action{Type: "statefulPartition", Name: res.Name})
+			} else {
+				n, valid := exactInt(part)
+				need(valid && n >= 0, v.Action{Type: "statefulPartition", Name: res.Name, Partition: &n})
+			}
 		} else if !has("image", "replicas", "envFrom", "container") && !ch.Created {
 			need(false, v.Action{})
 		}

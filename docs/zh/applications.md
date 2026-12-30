@@ -247,6 +247,8 @@ Deployment、StatefulSet 和 DaemonSet 的主容器必须在运行、已就绪�
 
 ## StatefulSet 起始序号与自定义资源
 
+关于 `StatefulSet`（`strategy: partition`）、Operator `CustomResource`（`strategy: operator`）、`DaemonSet`（`strategy: wave`）、`ManifestBundle` 以及 `agentctl review`/`discover` 的完整人工把关指南，详见[有状态交付与清单包](stateful.md)。
+
 StatefulSet 分区发布核验已更新和仍应保留旧版本的两组 Pod。StatefulSet 和 DaemonSet 在审批和最终确认时按计划中的主容器名检查实际 Pod、就绪状态与修订。汇总计数与实际 Pod 不一致时不能确认稳定。Operator 应用通过 `managedFields.configPath` 管理声明的参数，不能在 `artifactSource` 中配置版本化 ConfigMap。
 
 巡检会核对 StatefulSet 和 DaemonSet 所引用的版本化 ConfigMap 的 UID、不可变性和内容。Operator 接管和巡检会逐项比较当前版本在 `managedFields.configPath` 下声明的参数。其他参数仍由外部管理。配置证据不符时，即使镜像相同也不能据此确认版本。
@@ -295,7 +297,7 @@ healthChecks:
       - {path: ".status.conditions[type=Ready].status", equals: "True"}
 ```
 
-内置检查覆盖 Deployment、StatefulSet 和 DaemonSet 发布进度、Pod 就绪、PVC 绑定、Namespace 激活、LoadBalancer 入口、Job 完成和 CRD 建立。其他资源会核对实际 UID，存在 `Ready` 条件时还会检查其状态。自定义条件可对 `.status` 下的标量或按名称选取的条件做字符串等值检查。每个声明的对象必须同时属于当前版本清单和允许范围，所有条件都要满足，已上报的观测代数也必须跟上当前代数。预览中可查看检查条件和时限。
+内置检查覆盖 Deployment、StatefulSet 和 DaemonSet 发布进度、Pod 就绪、PVC 绑定、Namespace 激活、LoadBalancer 入口、Job 完成、CRD 建立（`Established` 与 `NamesAccepted`）、Gateway `Programmed`、HTTPRoute/GRPCRoute 全部 `parentRefs` 的 `Accepted` 与 `ResolvedRefs`，以及 ExternalSecret/SecretStore/ClusterSecretStore 的 `Ready`。其他资源会核对实际 UID，存在 `Ready` 条件时还会检查其状态。自定义条件可对 `.status` 下的标量或按名称选取的条件做字符串等值检查。每个声明的对象必须同时属于当前版本清单和允许范围，所有条件都要满足，已上报的观测代数也必须跟上当前代数。预览中可查看检查条件和时限。
 
 只有本次接管期间实际生效过且仍可核验运行记录与 OCI 摘要的版本能作为回退目标。新登记或历史不可核验的版本仍需走正常发布流程。即使没有传入预览摘要，回退也会核对现场身份。清理后会保留原绑定的身份记录直至显式交还或卸载。允许重建缺失对象，遇到同名新 UID 会停止。
 

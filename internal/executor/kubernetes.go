@@ -156,9 +156,10 @@ type (
 	}
 	workloadView struct {
 		*Kubernetes
-		target  v.Target
-		objects map[v.Resource]observedObject
-		live    M
+		target    v.Target
+		objects   map[v.Resource]observedObject
+		boundUIDs map[v.Resource]string
+		live      M
 	}
 	correction struct {
 		live   *obj
@@ -372,7 +373,7 @@ func binding(ctx context.Context, db store.Store, t v.Target, ch *v.Change, conf
 }
 func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 	defer c.Catch(&err)
-	if a := t.Action; c.OneOf(a.Type, "ready", "routeReady", "statefulReady") {
+	if a := t.Action; c.OneOf(a.Type, "ready", "routeReady", "statefulReady", "endpoints") {
 		t.Op.ObservedUID = uid(k.mustGet(ctx, t.Target, a.Resource()))
 	} else if a.Type == "crReady" {
 		gvk := c.Must(parseCRGVK(a.APIVersion, a.ResourceKind))
@@ -537,13 +538,16 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 				Succeed(&t.Op, result)
 			case "endpoints":
 				cur := k.mustGet(ctx, t.Target, r)
+				c.Ensure(!del(cur) && (t.Op.ObservedUID == "" || uid(cur) == t.Op.ObservedUID), drift(r, "Service removed or replaced"))
+				verifyExpected(cur, r, t.Expected)
 				svc, facts := cur, k.endpoints(ctx, t.Target, cur)
 				c.DoIf(t.Action.MinReady > 0, func() {
 					ports := t.Action.EffectivePorts()
 					poll(ctx, 250*time.Millisecond, &t.Op.Result, &facts, func() bool {
 						c.DoIf(cur == nil, func() {
 							cur = k.mustGet(ctx, t.Target, r)
-							c.Ensure(cur.GetUID() == svc.GetUID() && v.JSONEqual(field(cur, "spec", "selector"), field(svc, "spec", "selector")), drift(r, "Service changed during endpoint verification"))
+							c.Ensure(!del(cur) && cur.GetUID() == svc.GetUID() && v.JSONEqual(field(cur, "spec", "selector"), field(svc, "spec", "selector")), drift(r, "Service changed during endpoint verification"))
+							verifyExpected(cur, r, t.Expected)
 							facts = k.endpoints(ctx, t.Target, cur)
 						})
 						rerr := c.Try(func() {
@@ -702,10 +706,17 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 	return out
 }
 func objectDigest(o *obj) string {
-	a := o.GetAnnotations()
+	a := maps.Clone(o.GetAnnotations())
 	delete(a, opAnnotation)
 	delete(a, c.Pick(o.GetKind() == "Deployment", "deployment.kubernetes.io/revision", opAnnotation))
-	return v.Digest(M{"spec": o.Object["spec"], "labels": o.GetLabels(), "annotations": a, "ownerReferences": o.GetOwnerReferences(), "finalizers": o.GetFinalizers()})
+	if len(a) == 0 {
+		a = nil
+	}
+	lbls := o.GetLabels()
+	if len(lbls) == 0 {
+		lbls = nil
+	}
+	return v.Digest(M{"spec": o.Object["spec"], "labels": lbls, "annotations": a, "ownerReferences": o.GetOwnerReferences(), "finalizers": o.GetFinalizers()})
 }
 func isCRPatch(p v.Patch) bool {
 	for k := range p {
@@ -1902,10 +1913,14 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 			}
 		}
 	}
+	var scaler *v.Autoscaling
+	if t.Release != nil {
+		scaler = t.Release.Autoscaling
+	}
 	for _, b := range t.Baselines {
 		if r := b.Resource; r.Kind == "Service" && t.Protect.Contains(r.Name) || referencesObject(t.Action, r) {
 			o := k.getOpt(ctx, t.Target, r)
-			c.Ensure(!(o == nil && b.UID != "" || o != nil && (del(o) || baseline(r, o) != b)), drift(r, "resource changed or disappeared since preview"))
+			c.Ensure(!(o == nil && b.UID != "" || o != nil && (del(o) || managedBaseline(r, o, scaler) != b)), drift(r, "resource changed or disappeared since preview"))
 		}
 	}
 	if t.Protect != nil && ch.Resource.Kind == "Deployment" {
@@ -2101,7 +2116,15 @@ func (k *workloadView) Verify(ctx context.Context, r *v.Run) (err error) {
 		if idx.resource.Kind == "ManifestBundle" {
 			continue
 		}
-		if gvk, isCR := crGVKs[idx.resource]; isCR {
+		gvk, isCR := crGVKs[idx.resource]
+		if !isCR && isCRPatch(s.values) {
+			if apiVer := at[string](s.values, "apiVersion"); apiVer != "" {
+				if parsed, err := parseCRGVK(apiVer, idx.resource.Kind); err == nil {
+					gvk, isCR = parsed, true
+				}
+			}
+		}
+		if isCR {
 			o, gerr := k.getGVK(ctx, gvk, r.Target.Namespace, idx.resource.Name)
 			if apierrors.IsNotFound(gerr) {
 				c.Ensure(s.removed, drift(idx.resource, "object missing"))
@@ -2256,7 +2279,7 @@ func threatens(sel M, dep *obj, after v.Patch, minimum int, adoptedUID string) b
 }
 func (k *Kubernetes) serviceBackend(ctx context.Context, svc *obj, t v.Target, port int) {
 	p := one(mapAt(svc, "spec"), "ports", false)
-	c.Ensure(!del(svc) && textAt(svc, "spec", "type") == "ClusterIP" && p != nil && valueInt(p["port"]) == port, v.Err(422, "INVALID_BACKEND", "Service %s must select this application and expose the requested port", svc.GetName()))
+	c.Ensure(!del(svc) && isSupportedService(svc, true) && p != nil && valueInt(p["port"]) == port, v.Err(422, "INVALID_BACKEND", "Service %s must select this application and expose the requested port", svc.GetName()))
 	c.DoIf(textAt(svc, "spec", "selector", appLabel) != t.App, func() {
 		k.originalOwner(ctx, t, res("Service", svc.GetName()), uid(svc), mapAt(svc, "spec", "selector"))
 	})
@@ -2433,17 +2456,22 @@ func (view *workloadView) owned(ctx context.Context, t v.Target, r v.Resource, o
 	if view.objects == nil || t != view.target {
 		view.Kubernetes.owned(ctx, t, r, o)
 	} else {
-		c.Ensure(view.objects[r].uid != "" && view.objects[r].uid == uid(o) && !del(o), drift(r, "object is not the original managed resource"))
+		expected := view.objects[r].uid
+		if expected == "" {
+			expected = view.boundUIDs[r]
+		}
+		c.Ensure(expected != "" && expected == uid(o) && !del(o), drift(r, "object is not the original managed resource"))
 	}
 }
 func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundResource) (out Inspection, err error) {
 	defer c.Catch(&err)
-	view, objects, pods := &workloadView{Kubernetes: k, target: t, objects: make(map[v.Resource]observedObject, len(bindings))}, []M{}, []M{}
+	view, objects, pods := &workloadView{Kubernetes: k, target: t, objects: make(map[v.Resource]observedObject, len(bindings)), boundUIDs: make(map[v.Resource]string, len(bindings))}, []M{}, []M{}
 	owners, hasDeployment := map[string]map[string]bool{}, map[string]bool{}
 	bundle := false
 	for _, b := range bindings {
 		if b.Target == t {
 			r, scope := b.Resource, t
+			view.boundUIDs[r] = b.UID
 			facts := M{"resource": r.String(), "expectedUid": b.UID}
 			objects = append(objects, facts)
 			var o *obj
@@ -2530,8 +2558,8 @@ func (k *Kubernetes) Stopped(ctx context.Context, t v.Target, op v.Operation) (o
 	} else if o := k.getOpt(ctx, t, res("Job", j.Name)); o == nil {
 		return j.Stopped && j.UID != "", nil
 	} else {
-		c.Ensure(uid(o) == j.UID && token(o) == op.ID, v.Err(409, "UID_CHANGED", "Job UID or marker changed"))
-		return stoppedJob(o, c.Must(k.jobPods(ctx, t, j.Name, j.UID))), nil
+		c.Ensure((j.UID == "" || uid(o) == j.UID) && token(o) == op.ID, v.Err(409, "UID_CHANGED", "Job UID or marker changed"))
+		return stoppedJob(o, c.Must(k.jobPods(ctx, t, j.Name, uid(o)))), nil
 	}
 }
 func (k *Kubernetes) AdoptionCandidate(ctx context.Context, app v.Application, slot v.Slot) (out *v.AdoptionCandidate, err error) {
@@ -2942,6 +2970,16 @@ func (k *Kubernetes) idleSlotDeployment(ctx context.Context, app v.Application, 
 		sel := mapAt(svc, "spec", "selector")
 		c.Ensure(!matchesSelector(sel, podLabels), v.Err(409, "AVAILABILITY_RISK", "idle Deployment is still selected by Service %s", svcSpec.Name))
 	}
+	if serr := c.Try(func() {
+		k.walkScalers(ctx, app.Target, false, func(kind string, scaler *obj) {
+			ref := mapAt(scaler, "spec", "scaleTargetRef")
+			if at[string](ref, "name") == idle.Deployment && c.OneOf(at[string](ref, "kind"), "", "Deployment") {
+				c.Check(v.Err(409, "AUTOSCALER_ACTIVE", "%s/%s still targets idle Deployment/%s", kind, scaler.GetName(), idle.Deployment))
+			}
+		})
+	}); serr != nil && !apierrors.IsForbidden(serr) && !apierrors.IsNotFound(serr) {
+		c.Check(serr)
+	}
 	return dep, true
 }
 func (k *Kubernetes) InspectIdleSlot(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot) (replicas int, exists bool, err error) {
@@ -3347,7 +3385,7 @@ func (k *Kubernetes) Preview(ctx context.Context, p *v.Preview) (err error) {
 	x, services := projection{k, p, map[v.Resource]*obj{}, map[v.Resource]v.BindingState{}, map[v.Resource]bool{}, nil}, map[string]bool{}
 	c.Check(store.Walk(ctx, k.DB, store.Bindings, func(row store.Record) error {
 		b, s := v.Binding{}, v.BindingState{}
-		if err := row.Decode(&b, &s); err != nil || b.Target.Namespace != p.Target.Namespace {
+		if err := row.Decode(&b, &s); err != nil || row.Name != b.Resource.BindingName(p.Target.Namespace) {
 			return err
 		} else if b.Target != p.Target {
 			x.conflicts[b.Resource] = true
@@ -3396,7 +3434,13 @@ func (x *projection) load(ctx context.Context, r v.Resource) *obj {
 	c.Ensure(!x.conflicts[r], v.Err(409, "OWNERSHIP_CONFLICT", "%s is bound to another application", r))
 	o := x.k.getOpt(ctx, x.report.Target, r)
 	c.Ensure(!(x.bindings[r].UID != "" && uid(o) != x.bindings[r].UID || o != nil && x.bindings[r].RetiredUID != ""), drift(r, "resource was removed or replaced"))
-	c.DoIf(r.Kind == "Service" && x.report.Plan.Protect.Contains(r.Name) || slices.ContainsFunc(x.report.Plan.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }), func() { x.report.Baselines = append(x.report.Baselines, baseline(r, o)) })
+	var scaler *v.Autoscaling
+	if x.report.Release != nil {
+		scaler = x.report.Release.Autoscaling
+	}
+	c.DoIf(r.Kind == "Service" && x.report.Plan.Protect.Contains(r.Name) || slices.ContainsFunc(x.report.Plan.Steps, func(s v.Step) bool { return referencesObject(s.Action, r) }), func() {
+		x.report.Baselines = append(x.report.Baselines, managedBaseline(r, o, scaler))
+	})
 	x.live[r] = o
 	return o
 }

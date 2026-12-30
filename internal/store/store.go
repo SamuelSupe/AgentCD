@@ -270,9 +270,14 @@ func (s Kube) PreviewBundleRemoval(ctx context.Context, old Record) error {
 		return errors.New("missing bundle precondition")
 	}
 	opts := metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}, Preconditions: &metav1.Preconditions{UID: new(types.UID(old.UID)), ResourceVersion: &old.Version}}
-	err := s.req("DELETE", Bundles, old.Name).Body(&opts).Do(ctx).Error()
-	if apierrors.IsForbidden(err) {
+	err := s.req("DELETE", Bundles, old.Name).Param("dryRun", metav1.DryRunAll).Body(&opts).Do(ctx).Error()
+	switch {
+	case apierrors.IsForbidden(err):
 		return v.Err(403, "FORBIDDEN", "check the optional agentcd-bundle-retirement RoleBinding")
+	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
+		return v.Err(422, "INVALID_BUNDLE", "the API server rejected the bundle removal preview")
+	case apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err):
+		return v.Err(409, "PREVIEW_STALE", "manifest bundle changed during preview")
 	}
 	return translate(err)
 }

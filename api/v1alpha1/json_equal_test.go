@@ -28,6 +28,12 @@ func TestJSONEqual(t *testing.T) {
 		{"patch-diff-val", Patch{"a": 1}, Patch{"a": 2}, false},
 		{"struct-fallback", Target{Namespace: "prod", App: "api"}, Target{Namespace: "prod", App: "api"}, true},
 		{"struct-fallback-diff", Target{Namespace: "prod", App: "api"}, Target{Namespace: "prod", App: "web"}, false},
+		{"pointer-to-int", new(42), int64(42), true},
+		{"typed-nil-pointer", (*int)(nil), nil, true},
+		{"uint-vs-int", uint64(42), int64(42), true},
+		{"uint-vs-float", uint32(7), float64(7), true},
+		{"typed-int-map", map[string]int{"a": 1, "b": 2}, map[string]any{"a": float64(1), "b": int64(2)}, true},
+		{"typed-int-map-diff", map[string]int{"a": 1}, map[string]any{"a": int64(2)}, false},
 	}
 	for _, tc := range cases {
 		if got := JSONEqual(tc.a, tc.b); got != tc.want {

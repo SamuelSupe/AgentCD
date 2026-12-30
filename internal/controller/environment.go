@@ -246,8 +246,13 @@ func (e *Engine) commitEnvironment(ctx context.Context, req v.Request, prior v.T
 	}
 	fail(len(records) != 0, 409, "PREVIEW_STALE", "new bindings since preview")
 	recheck := slices.Clone(remove)
+	haveRemove := make(map[v.Resource]bool, len(remove))
+	for _, item := range remove {
+		haveRemove[item.Resource] = true
+	}
 	for _, item := range p.Resources {
-		if item.Operation == "retain" && item.Resource.Kind == "Service" {
+		if item.Operation == "retain" && item.Resource.Kind == "Service" ||
+			item.Operation == "delete" && item.Resource.Kind == "Deployment" && !haveRemove[item.Resource] {
 			recheck = append(recheck, item)
 		}
 	}

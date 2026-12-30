@@ -1194,8 +1194,14 @@ func (e *Engine) save(ctx context.Context, rec store.Record, state *v.TargetStat
 		if r.Bundle != nil && r.Finished() && (before.Run == nil || before.Run.ID != r.ID || !before.Run.Finished()) {
 			commitBundleCompletion(r, state)
 		}
-		if state.IdleSlot != nil && (state.Application == nil || state.IdleSlot.Generation != state.Application.Generation) {
-			state.IdleSlot = nil
+		if state.IdleSlot != nil {
+			if state.Application == nil || state.Application.Previous == nil ||
+				state.IdleSlot.Slot != state.Application.Previous.Slot ||
+				state.IdleSlot.Version != state.Application.Previous.Version {
+				state.IdleSlot = nil
+			} else {
+				state.IdleSlot.Generation = state.Application.Generation
+			}
 		}
 		ct.EachPtr(r.Steps, func(a *v.Attempt) {
 			p := ct.Pick(before.Run != nil && before.Run.ID == r.ID, func() *v.Attempt { return before.Run.Find(a.ID) }, func() *v.Attempt { return nil })()
@@ -1263,9 +1269,9 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 	ct.DoIf(state.Pending != nil && run.Release != nil && run.Release.Result == "Adopted", func() {
 		orig := run.Release.Candidate.Adopted
 		req(orig == nil, errors.New("missing adoption snapshot"))
-		i := adoptionPrimaryIndex(orig)
+		i := adoptionPrimaryIndex(orig, run.Release.WorkloadKind)
 		req(i < 0 || orig.Resources[i].UID == "", errors.New("missing workload identity"))
-		isDep := orig.Resources[i].Resource.Kind == "Deployment"
+		isDep := run.Release.WorkloadKind != v.WorkloadCustomResource && orig.Resources[i].Resource.Kind == "Deployment"
 		ct.Each(orig.Resources, func(b v.Baseline) {
 			brow := ct.Must(store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(run.Target.Namespace), v.Binding{Target: run.Target, Resource: b.Resource}))
 			ct.Check(checkClaim(brow, run.Target, b))
@@ -1394,7 +1400,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 	}
 	if ra, rb := a.Release, b.Release; ra != nil {
 		ac, bc := &ra.Candidate, &rb.Candidate
-		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.VersionEnv, bc.VersionEnv) || !sameStr(ac.VersionPin, bc.VersionPin) || !sameStr(ac.InitContainer, bc.InitContainer) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.Autoscaling != nil || ra.TemplateReconciliation != nil || ra.BaselineTemplateTransition != nil || ra.Rebaseline != nil || ra.WorkloadKind != "" || ra.DataCompatibility != "" || ra.RollbackScope != "" || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
+		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.InheritedEnvFromDigest, bc.InheritedEnvFromDigest) || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.VersionEnv, bc.VersionEnv) || !sameStr(ac.VersionPin, bc.VersionPin) || !sameStr(ac.InitContainer, bc.InitContainer) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.Autoscaling != nil || ra.TemplateReconciliation != nil || ra.BaselineTemplateTransition != nil || ra.Rebaseline != nil || ra.WorkloadKind != "" || ra.DataCompatibility != "" || ra.RollbackScope != "" || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
 			return false
 		}
 	}
@@ -1618,7 +1624,20 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 		if err == nil && task.Action.Type == "bundleApply" {
 			err = e.prepareBundleTask(workCtx, w, task)
 		}
-		ct.Call2(err != nil, executor.Fail, &task.Op, err)
+		if err != nil {
+			if resumeInWorker(task.Action.Type) {
+				// Dispatched writes may already have partially applied in Kubernetes;
+				// never mark them definitively Failed (which would let Recover drop
+				// unconfirmed bindings) — suspend for verification/resolution instead.
+				code, msg := "RECOVERY_BLOCKED", err.Error()
+				if f := errClient(err); f != nil {
+					code, msg = f.Code, f.Message
+				}
+				task.Op.State, task.Op.Code, task.Op.Message, task.Op.Retryable = v.Unknown, code, msg, false
+			} else {
+				executor.Fail(&task.Op, err)
+			}
+		}
 	case !recovering && !stopExp(true):
 		if perr := ct.Try(func() {
 			ct.Check(e.authorizeWork(workCtx, w, task))
@@ -1851,7 +1870,9 @@ func (e *Engine) buildHookContext(r, source *v.Run, a *v.Attempt, stage string) 
 		}
 	case "postRollback":
 		if last := lastStep(r.Steps, func(p *v.Attempt) bool {
-			return p.UndoOf != "" && p.UndoOf != "hook:postRollback" && p.State == v.Succeeded && p.EndedAt != nil && (p.Type == "endpoints" || p.Change != nil && ct.OneOf(p.Change.Resource.Kind, "Service", "HTTPRoute"))
+			return p.UndoOf != "" && p.UndoOf != "hook:postRollback" && p.State == v.Succeeded && p.EndedAt != nil &&
+				(ct.OneOf(p.Type, "endpoints", "statefulReady", "crReady", "ready") ||
+					p.Change != nil && (ct.OneOf(p.Change.Resource.Kind, "Service", "HTTPRoute", "StatefulSet", "DaemonSet") || isWorkloadProgressStep(p)))
 		}); last != nil {
 			hc.StageReadyAt = last.EndedAt.UTC().Format(time.RFC3339)
 		}
@@ -1986,7 +2007,7 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 			}
 		}
 		if r.Release != nil && ct.OneOf(step.Action.Type, "endpoints", "drain") {
-			w.Expected = &v.Run{Target: r.Target, Plan: r.Plan}
+			w.Expected = &v.Run{Target: r.Target, Plan: r.Plan, Steps: r.Steps}
 		}
 		if step.Action.Type == "drain" {
 			seenRes := map[v.Resource]bool{}
@@ -2005,7 +2026,12 @@ func recheckable(a *v.Attempt) bool {
 	return a.State == v.Unknown && a.Sent && a.Code != "EVIDENCE_REQUIRED" && (a.Change != nil || a.Job != nil)
 }
 func (e *Engine) probe(ctx context.Context, w workItem) v.Operation {
-	task := &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Undo: w.Undo, InRestore: w.InRestore, Hook: w.Hook, Op: clone(w.Attempt.Operation), ProbeOnly: true}
+	task := &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Undo: w.Undo, InRestore: w.InRestore, Hook: w.Hook, Expected: w.Expected, Op: clone(w.Attempt.Operation), ProbeOnly: true}
+	if w.Release != nil {
+		if app, _, err := e.appSpec(ctx, w.Target); err == nil {
+			task.ApplicationContainer = app.Container
+		}
+	}
 	task.Op.State, task.Op.EndedAt, task.Op.Code, task.Op.Message = v.Started, nil, "", ""
 	e.Driver.Execute(ctx, task, true)
 	return task.Op
@@ -2303,10 +2329,11 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 					fail(inp.ReconcileDigest != dig, 409, "RECONCILIATION_REQUIRED", "read the current agent_inbox snapshot before confirming this gap")
 				}
 				fail(pos <= max(log.Floor, sub.Ack), 409, "INBOX_CHANGED", "read the next retained inbox page")
+				gapped := sub.Ack < log.Floor
 				_, next := e.eventBatch(ctx, t, log, sub, max(sub.Ack, log.Floor), inboxBatch, pageEntries)
-				sub.Ack = pos
 				i := subIdx(log, reqRow.Subject, sub.Name)
-				failAny((inp.Subscription == "" || sub.Ack < log.Floor) && pos > ct.Must(e.eventCursor(ctx, t, log, next)), 409, "INBOX_CHANGED", "acknowledge at most the returned target page", i < 0 && len(log.Subscriptions) >= vMaxTargetSubs, 409, "SUBSCRIPTION_LIMIT", "remove an unused subscription first")
+				failAny((inp.Subscription == "" || gapped) && pos > ct.Must(e.eventCursor(ctx, t, log, next)), 409, "INBOX_CHANGED", "acknowledge at most the returned target page", i < 0 && len(log.Subscriptions) >= vMaxTargetSubs, 409, "SUBSCRIPTION_LIMIT", "remove an unused subscription first")
+				sub.Ack = pos
 				ifElse(i < 0, func() { log.Subscriptions = append(log.Subscriptions, sub) }, func() { log.Subscriptions[i] = sub })
 			}
 			catalogRun = e.auditRun(reqRow, true)
@@ -2429,10 +2456,18 @@ func conflict(r *v.Run, code, why string) *v.Error {
 	return p
 }
 func approvalConflict(r *v.Run, actor string) {
-	if r.Restore != nil || r.Release == nil || r.Release.Approval == nil {
+	if r.Restore != nil {
 		return
 	}
-	a := r.Release.Approval
+	a := r.Approval
+	if r.Release != nil && r.Release.Approval != nil {
+		a = r.Release.Approval
+	} else if r.Bundle != nil && r.Bundle.Approval != nil {
+		a = r.Bundle.Approval
+	}
+	if a == nil {
+		return
+	}
 	if isAIDraftedProposal(a) && actor == r.Subject {
 		return
 	}
@@ -2564,7 +2599,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 	if !r.Finished() && e.humanKillSwitch(ctx, r, reqRow, now) {
 		return nil
 	}
-	directDecide := c.Kind == "decide" && e.humanCanDirectDecide(ctx, r, actor)
+	directDecide := c.Kind == "decide" && inp.Decision == "continue" && e.humanCanDirectDecide(ctx, r, actor)
 	requireClaim, ctrl, rollback := prior.Assignment != nil && canCoordinateFast(r, len(r.Blockers()) == 0) && !directDecide && !ct.OneOf(inp.Control, "resolve", "takeover", "rollback") && inp.Decision != "rollback" && (inp.Action == nil || inp.Action.Type != "rollback"), &r.Control, inp.Control == "rollback" || inp.Action != nil && inp.Action.Type == "rollback"
 	fail(r.Bundle != nil && (rollback || inp.Decision == "rollback"), 409, "BUNDLE_ROLLBACK_REQUIRED", "use bundle_rollback for a ManifestBundle")
 	conf(requireClaim && (!assigned(prior, now) || prior.Assignment.Owner != actor), r, "ASSIGNMENT_CHANGED", "claim this run first or request an authorized takeover")
@@ -2616,9 +2651,6 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			}
 			now = e.now()
 			conf(a.Deadline != nil && !now.Before(*a.Deadline), r, "DECISION_STALE", "decision deadline elapsed")
-			if directDecide && ctrl.Holder != actor {
-				ctrl.Holder = actor
-			}
 			a.BusinessVerdict, a.Decision, a.DecidedBy, a.DecisionReason, a.EvidenceRefs, a.State = inp.BusinessVerdict, inp.Decision, actor, inp.Reason, inp.EvidenceRefs, v.Succeeded
 			workflow.Finish(a, step, now)
 			ct.SetIf2(&ctrl.Assignment, &r.State, inp.Decision == "continue", nil, v.Running)
@@ -2675,7 +2707,14 @@ func (e *Engine) runHandoff(ctx context.Context, r *v.Run, now time.Time) (done 
 		ct.Check(checkResumePosition(r, h.ResumeAt))
 		ct.Check(e.Driver.Verify(ctx, r))
 		e.checkRemaining(ctx, auth, h.Subject, r, nil, nil)
-		ct.DoIf(r.Restore != nil, func() { r.Restore.Actor = h.Subject })
+		ct.DoIf(r.Restore != nil, func() {
+			r.Restore.Actor = h.Subject
+			if r.Restore.Cursor < len(r.Restore.Operations) {
+				if a := lastStep(r.Steps, func(a *v.Attempt) bool { return a.UndoOf != "" }); a != nil && a.UndoOf == r.Restore.Operations[r.Restore.Cursor] && a.State == v.Cancelled {
+					r.Restore.RetryOf = a.ID
+				}
+			}
+		})
 		r.State = v.Running
 	case v.Delegated:
 		approvalConflict(r, h.Subject)
@@ -3045,7 +3084,10 @@ func (e *Engine) reviewProposal(ctx context.Context, reqRow v.Request, s *v.Targ
 			failAny(reqRow.Subject == a.Subject, 403, "SELF_APPROVAL", "the proposer cannot review this change", a.Status != "Pending" || hasVoted(a.Votes, reqRow.Subject), 409, "ALREADY_REVIEWED", "each reviewer may vote once on a pending proposal")
 			e.castVote(ctx, reqRow.Target, reqRow, &a.Votes, &a.Status, a.Policy.Required(), func(time.Time) {
 				cur := a.Proposal
-				e.describeProposal(ctx, &cur, s)
+				// Evaluate proposal re-description with the proposer's recorded
+				// human classification rather than the reviewer's context.
+				propCtx := v.WithPrincipal(ctx, v.Principal{Subject: a.Subject, IsHuman: a.SubjectIsHuman && !v.IsNonHumanSubject(a.Subject)})
+				e.describeProposal(propCtx, &cur, s)
 				fail(v.Digest(cur) != a.Digest || !e.now().Before(a.Deadline), 409, "APPROVAL_STALE", "the authorization, change or expiry has changed")
 			}, func(at time.Time) {
 				fail(!at.Before(a.Deadline), 409, "APPROVAL_STALE", "proposal expired during review")
@@ -3093,18 +3135,18 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	}
 	fail(inp.ApprovalDigest == "" || a == nil || a.Status != "Approved", 409, "APPROVAL_REQUIRED", "obtain independent review using approval_request")
 	fail(approvalStatus(a, now) != "Approved" || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Subject != reqRow.Subject || a.Target != reqRow.Target || a.Policy != p || a.Scope != expectedScope, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
+	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	switch expectedScope {
 	case "bundle", "bundleAdopt", "bundleRollback":
 		fail(a.BundleVersion != inp.BundleVersion || a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle preview")
 	case "bundleRepair", "bundleUninstall":
 		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle preview")
 	case "operation":
-		fail(inp.Action == nil || a.Operation == nil || v.Digest(*a.Operation) != v.Digest(*inp.Action) || inp.PreviewDigest != "" && a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this operation")
+		e.verifyOperationProposal(ctx, auth, reqRow.Subject, reqRow, a)
 	default:
 		fail(a.PreviewDigest != inp.PreviewDigest || a.ReleaseVersion != inp.ReleaseVersion, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
 		fail(ct.OneOf(a.Scope, "rebaseline", reconcileTemplate) && (a.Reason != inp.Reason || !slices.Equal(a.EvidenceRefs, inp.EvidenceRefs)), 409, "APPROVAL_STALE", "reason and evidence must match the reviewed baseline")
 	}
-	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	g, gerr := auth.Check(ctx, a.Subject, a.Target, v.Action{Type: "propose"})
 	fail(gerr != nil || g.Version != a.PolicyVersion, 409, "APPROVAL_STALE", "proposer authority changed")
 	verifyHumanVotes(ctx, auth, a.Target, a.Subject, p, a.Subject, false, a.Votes)
@@ -3248,9 +3290,13 @@ func hasProductionRoutingChange(source *v.Run) bool {
 	if source == nil {
 		return false
 	}
+	inPlaceWorkload := source.Release != nil && source.Release.WorkloadKind != "" && source.Release.WorkloadKind != v.WorkloadDeployment
 	return slices.ContainsFunc(source.Steps, func(a v.Attempt) bool {
 		if a.UndoOf != "" || a.State != v.Succeeded || a.Change == nil {
 			return false
+		}
+		if inPlaceWorkload && isWorkloadProgressStep(&a) {
+			return true
 		}
 		res := a.Change.Resource
 		if res.Kind == "HTTPRoute" {
@@ -3663,7 +3709,7 @@ func (e *Engine) checkBaselineResourcesMode(ctx context.Context, who string, a a
 		req(!ok, errors.New("unsupported adoption resource"))
 		if !zeroWrite {
 			versions = append(versions, ct.Must(a.auth.Check(ctx, who, t, action)).Version)
-			if b.Resource.Kind == "Service" {
+			if b.Resource.Kind == "Service" && action.Type == "service" {
 				versions = append(versions, ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "endpoints", Name: b.Resource.Name})).Version)
 			}
 		}
@@ -3891,9 +3937,20 @@ func (e *Engine) repairAuthority(ctx context.Context, who string, app v.Applicat
 	})
 	fail(len(changed) == 0 || len(changed) > app.Risk.MaxChangedResources || stable.Replicas > app.Risk.MaxReplicas, 409, "RISK_LIMIT", "repair exceeds current application limits")
 	addV := func(a v.Action) { versions = append(versions, ct.Must(auth.Check(ctx, who, app.Target, a)).Version) }
+	depChanged := false
 	ct.Each(workflow.StableActions(app, stable), func(a v.Action) {
-		ct.DoIf(changed[a.Resource()], func() { addV(a) }, func() { delete(changed, a.Resource()) })
+		ct.DoIf(changed[a.Resource()], func() {
+			addV(a)
+			if a.Resource().Kind == "Deployment" {
+				depChanged = true
+			}
+		}, func() { delete(changed, a.Resource()) })
 	})
+	if depChanged {
+		if m := ct.Deref(stable.Template).Policy.Telemetry; m != nil {
+			addV(v.Action{Type: "deploy", Name: stable.Slot.Deployment, Image: stable.Image, Replicas: &stable.Replicas, ConfigMap: stable.ConfigMap, Secret: m.SecretName})
+		}
+	}
 	fail(len(changed) != 0, 409, "MANUAL_INTERVENTION", "drift outside stable resources")
 	return v.Digest(versions), nil
 }
@@ -4055,7 +4112,7 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	t, inspected := a.spec.Target, map[string]string{}
-	report = v.Readiness{RollbackScope: v.RollbackScope, RollbackLimits: a.limits, Target: t, Mode: cmp.Or(a.spec.ArtifactPolicy.Mode, "manual"), CheckedAt: e.now(), Generation: a.state.Generation, Ready: true, Checks: []v.ArtifactCheck{}}
+	report = v.Readiness{RollbackScope: a.spec.EffectiveRollbackScope(), RollbackLimits: a.limits, Target: t, Mode: cmp.Or(a.spec.ArtifactPolicy.Mode, "manual"), CheckedAt: e.now(), Generation: a.state.Generation, Ready: true, Checks: []v.ArtifactCheck{}}
 	checkArt := func(role string, ref v.VersionRef, art *v.Artifact) bool {
 		x := v.ArtifactCheck{Role: role, Version: ref.Version, Image: ref.Image, SourceRunID: ref.RunID, ConfigMap: ref.ConfigMap, ConfigStatus: "NotRequired"}
 		code, ok := inspected[ref.Image]
@@ -4089,6 +4146,8 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 			report.RollbackReason, report.Ready = "SOURCE_UNAVAILABLE", false
 		} else if source.Release.Stable == nil {
 			report.RollbackReason = "NO_PREVIOUS_VERSION"
+		} else if isForwardOnly(source.Release) {
+			report.RollbackReady, report.RollbackReason = false, v.CodeForwardOnlyRollback
 		} else {
 			ref := *source.Release.Stable
 			past, perr := e.archivedRun(ctx, t, ref.RunID)
@@ -4826,7 +4885,7 @@ func (e *Engine) advancePolicyDelivery(ctx context.Context, t v.Target, log *v.E
 	ct.SetIf(&q.Transfer, q.Transfer != nil && q.Transfer.Through <= q.Delivery.Ack, nil)
 }
 func (e *Engine) refreshOtherPolicyLane(ctx context.Context, t v.Target, log *v.EventLog, key string, otherLane deliveryLane, oq *v.WebhookState, nd *v.NotificationDeliveryStatus) {
-	if oq.Delivery.Ack == log.Sequence {
+	if oq.Delivery.Ack >= log.Sequence {
 		oq.Pending, oq.Oldest = 0, time.Time{}
 		return
 	}
@@ -5037,6 +5096,12 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		ct.Check(e.stillLeader(ctx))
 		curRow := ct.Must(e.DB.Get(ctx, store.NotificationDeliveries, ndName))
 		curND := decStat[v.NotificationDeliveryStatus](curRow)
+		// Reload the latest target EventLog under lockDelivery so concurrent
+		// standard/incident lane acks never evaluate against a stale sequence.
+		curLog := log
+		if _, freshState, terr := e.target(ctx, t, false); noNF(terr) && freshState.Feed.Sequence >= log.Sequence {
+			curLog = &freshState.Feed
+		}
 		w := lane.policyState(&curND)
 		now := e.now()
 		req(!replay && w.Delivery != current || !ptrEq(q.Transfer, w.Transfer) || !ptrEq(q.Replay, w.Replay), nil)
@@ -5068,21 +5133,21 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 				r.After, r.LastError, r.Delivered, r.Failed, r.Done = dead.Event.Sequence, cmp.Or(failure, r.LastError), r.Delivered+ct.Pick(failure == "", 1, 0), r.Failed+ct.Pick(failure != "", 1, 0), r.EventID != "" || dead.Event.Sequence >= r.Through || w.DeadCount == 0
 			}
 		case item.ID == "":
-			if w.Delivery.Ack < log.Floor {
-				curND.DroppedEvents += log.Floor - w.Delivery.Ack
+			if w.Delivery.Ack < curLog.Floor {
+				curND.DroppedEvents += curLog.Floor - w.Delivery.Ack
 			}
-			w.Pending, w.Oldest, w.Delivery = 0, time.Time{}, v.EventDelivery{Ack: log.Sequence}
-			ct.SetIf(&w.Transfer, w.Transfer != nil && w.Transfer.Through <= log.Sequence, nil)
+			w.Pending, w.Oldest, w.Delivery = 0, time.Time{}, v.EventDelivery{Ack: curLog.Sequence}
+			ct.SetIf(&w.Transfer, w.Transfer != nil && w.Transfer.Through <= curLog.Sequence, nil)
 		default:
-			if w.Delivery.Ack < log.Floor {
-				curND.DroppedEvents += log.Floor - w.Delivery.Ack
+			if w.Delivery.Ack < curLog.Floor {
+				curND.DroppedEvents += curLog.Floor - w.Delivery.Ack
 			}
 			w.PreferLive = false
 			if failure == "" {
-				e.advancePolicyDelivery(ctx, t, log, key, lane, item.Sequence, w)
+				e.advancePolicyDelivery(ctx, t, curLog, key, lane, item.Sequence, w)
 			} else if attempts, rem := w.Delivery.Attempts+1, item.At.Add(seconds(maxPendingSec)).Sub(now); failure != "RouteUnavailable" && attempts < maxAttempts && rem > 0 {
 				if w.Pending == 0 {
-					w.Pending, _, _ = e.scanPolicyPending(ctx, t, log, item.Sequence-1, key, lane)
+					w.Pending, _, _ = e.scanPolicyPending(ctx, t, curLog, item.Sequence-1, key, lane)
 				}
 				w.Oldest = item.At
 				w.Delivery = v.EventDelivery{Ack: item.Sequence - 1, Attempts: attempts, LastError: failure, RetryAt: now.Add(min(rem, 5*time.Minute, time.Second<<min(attempts, 9)))}
@@ -5090,15 +5155,15 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 				deadEv := item
 				deadEv.Hook, deadEv.Routes = cmp.Or(liveRoute, curND.Route), nil
 				ct.Check(e.quarantine(ctx, t, w, v.DeadLetter{Event: deadEv, Attempts: attempts, Error: failure, FailedAt: now}))
-				e.advancePolicyDelivery(ctx, t, log, key, lane, item.Sequence, w)
+				e.advancePolicyDelivery(ctx, t, curLog, key, lane, item.Sequence, w)
 			}
 		}
 		otherLane := ct.Pick(lane == standardLane, incidentLane, standardLane)
-		e.refreshOtherPolicyLane(ctx, t, log, key, otherLane, otherLane.policyState(&curND), &curND)
+		e.refreshOtherPolicyLane(ctx, t, curLog, key, otherLane, otherLane.policyState(&curND), &curND)
 		ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, curRow, curND))
 		e.trackPolicyDelivery(ndName, &curND)
 		updatedND = curND
-		laneDue := w.Delivery.Ack < log.Sequence || w.Replay != nil && !w.Replay.Done
+		laneDue := w.Delivery.Ack < curLog.Sequence || w.Replay != nil && !w.Replay.Done
 		nextDelay = ct.Pick(!laneDue, time.Duration(-1), ct.Pick(w.Replay != nil && !w.Replay.Done, 0, max(0, w.Delivery.RetryAt.Sub(now))))
 	}()
 	// Lazy PolicyPins sync back to ReleaseTarget (OUTSIDE ndmu lock!).
@@ -6179,7 +6244,22 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 							}
 						}
 					}
-					if !activePolicyKeys[key] && nd.Standard.Pending == 0 && nd.Incidents.Pending == 0 && nd.Standard.DeadCount == 0 && nd.Incidents.DeadCount == 0 && min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence {
+					isRetiredDrained := func(nd v.NotificationDeliveryStatus, key string) bool {
+						if activePolicyKeys[key] || nd.Standard.Pending != 0 || nd.Incidents.Pending != 0 || nd.Standard.DeadCount != 0 || nd.Incidents.DeadCount != 0 {
+							return false
+						}
+						if min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence {
+							return true
+						}
+						if idx := policyPinIdx(state.Feed.PolicyPins, key); idx >= 0 {
+							if p := state.Feed.PolicyPins[idx]; p.Pending == 0 && p.Ack >= state.Feed.Sequence {
+								return true
+							}
+						}
+						return e.nextPolicyEvent(ctx, t, &state.Feed, max(nd.Standard.Delivery.Ack, state.Feed.Floor), key, standardLane).ID == "" &&
+							e.nextPolicyEvent(ctx, t, &state.Feed, max(nd.Incidents.Delivery.Ack, state.Feed.Floor), key, incidentLane).ID == ""
+					}
+					if isRetiredDrained(nd, key) {
 						needsMutate = true
 						return
 					}
@@ -6222,7 +6302,17 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 						ndRow = ct.Must(e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd))
 						e.trackPolicyDelivery(ndRow.Name, &nd)
 					}
-					retiredEmpty := !activePolicyKeys[key] && nd.Standard.Pending == 0 && nd.Incidents.Pending == 0 && nd.Standard.DeadCount == 0 && nd.Incidents.DeadCount == 0 && min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence
+					retiredEmpty := !activePolicyKeys[key] && nd.Standard.Pending == 0 && nd.Incidents.Pending == 0 && nd.Standard.DeadCount == 0 && nd.Incidents.DeadCount == 0 &&
+						(min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) >= state.Feed.Sequence ||
+							func() bool {
+								if idx := policyPinIdx(state.Feed.PolicyPins, key); idx >= 0 {
+									if p := state.Feed.PolicyPins[idx]; p.Pending == 0 && p.Ack >= state.Feed.Sequence {
+										return true
+									}
+								}
+								return e.nextPolicyEvent(ctx, t, &state.Feed, max(nd.Standard.Delivery.Ack, state.Feed.Floor), key, standardLane).ID == "" &&
+									e.nextPolicyEvent(ctx, t, &state.Feed, max(nd.Incidents.Delivery.Ack, state.Feed.Floor), key, incidentLane).ID == ""
+							}())
 					if retiredEmpty {
 						e.rm(ctx, store.NotificationDeliveries, ndRow)
 						e.Telemetry.PolicyEventBacklog(ndRow.Name, 0, 0, time.Time{})
@@ -6305,7 +6395,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				ct.Ensure(sameRecord(row, item.row), errRescan)
 				r := decStat[v.Run](row)
 				ct.Ensure(r.Finished() && r.ID == id && r.Target == app.Target && len(r.Blockers()) == 0 && r.Control.Mode != v.Draining, errRescan)
-				sum := v.RunSummary{ID: r.ID, ExternalTaskID: r.ExternalTaskID, Subject: r.Subject, Kind: ct.Pick(r.Repair != nil, "repair", ct.Pick(r.Restore != nil, "rollback", ct.Pick(r.Release != nil, "release", ct.Pick(r.Revision == 0 && len(r.History) > 0, func() string { return r.History[len(r.History)-1].Event }, func() string { return "workflow" })()))), State: r.State, Created: r.Created, Ended: *r.EndedAt, Digest: v.Digest(&r), Revision: r.Revision, Revisions: r.Revisions, Release: ptr(r.Release), Restore: slimRestore(r.Restore)}
+				sum := v.RunSummary{ID: r.ID, ExternalTaskID: r.ExternalTaskID, Subject: r.Subject, Kind: ct.Pick(r.Repair != nil, "repair", ct.Pick(r.Restore != nil, "rollback", ct.Pick(r.Release != nil, "release", ct.Pick(r.Bundle != nil, "bundle", ct.Pick(r.Revision == 0 && len(r.History) > 0, func() string { return r.History[len(r.History)-1].Event }, func() string { return "workflow" })())))), State: r.State, Created: r.Created, Ended: *r.EndedAt, Digest: v.Digest(&r), Revision: r.Revision, Revisions: r.Revisions, Release: ptr(r.Release), Bundle: ptr(r.Bundle), Restore: slimRestore(r.Restore)}
 				ct.DoIf(sum.Release != nil, func() { sum.Release.Protection = nil })
 				ct.Each(runResources(&r), func(res v.Resource) { ct.AddIf(&sum.Configs, res.Kind == "ConfigMap", res.Name) })
 				slices.Sort(sum.Configs)
@@ -6639,7 +6729,9 @@ func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 			ct.AddIf(&snap.decIndices, dec, i)
 			ct.AddIf(&snap.unknownIDs, s.State == v.Unknown, s.ID)
 			ct.AddIf(&sumAttempts, ct.OneOf(s.State, v.Unknown, v.Started, v.Waiting) || (s.Manual || s.Job != nil) && i == len(r.Steps)-1, makeFact(*s))
-			snap.hasRestore = snap.hasRestore || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil && ct.OneOf(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "StatefulSet", "DaemonSet", "ManifestBundle")
+			snap.hasRestore = snap.hasRestore || s.UndoOf == "" && s.State == v.Succeeded && s.Change != nil &&
+				(ct.OneOf(s.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "StatefulSet", "DaemonSet", "ManifestBundle") ||
+					ct.OneOf(s.Type, "statefulPatch", "statefulPartition", "crPatch", "daemonPatch", "daemonWave", "bundleApply", v.RetargetAutoscaler))
 		}
 		if r.Release != nil && isForwardOnly(r.Release) {
 			snap.hasRestore = false
@@ -6657,7 +6749,10 @@ func (e *Engine) targetSnap(rec store.Record, t v.Target) *targetSnap {
 			}
 			ct.SetIf(&snap.remPlan, staticPlan, &v.Plan{Protect: r.Plan.Protect, Steps: remSteps})
 		}
-		snap.hasGateReviews, snap.issuesStatic, snap.outcomeStatic = r.Release != nil && r.Release.ApprovalPolicy.Required() > 0 && r.Restore == nil && !r.Finished() && r.Control.Mode == v.Managed, len(snap.decIndices) == 0 || r.Restore != nil || r.Release == nil || r.Release.Incident != nil || r.Release.ApprovalPolicy.StartUTC == "" && r.Release.ApprovalPolicy.EndUTC == "" && r.Release.ApprovalPolicy.Required() == 0, r.Finished() || !hasDecDeadline && (r.Control.Mode != v.Delegated || r.Control.LeaseUntil == nil)
+		hasAdvisoryAssessments := slices.ContainsFunc(snap.decIndices, func(idx int) bool {
+			return r.Steps[idx].Review != nil && len(r.Steps[idx].Review.Assessments) > 0
+		})
+		snap.hasGateReviews, snap.issuesStatic, snap.outcomeStatic = (r.Release != nil && r.Release.ApprovalPolicy.Required() > 0 || hasAdvisoryAssessments) && r.Restore == nil && !r.Finished() && r.Control.Mode == v.Managed, len(snap.decIndices) == 0 || r.Restore != nil || r.Release == nil || r.Release.Incident != nil || r.Release.ApprovalPolicy.StartUTC == "" && r.Release.ApprovalPolicy.EndUTC == "" && r.Release.ApprovalPolicy.Required() == 0, r.Finished() || !hasDecDeadline && (r.Control.Mode != v.Delegated || r.Control.LeaseUntil == nil)
 		snap.ctxTmpl = e.buildBaseCtx(r, snap.blockers, remIDs, sumAttempts, latest, snap.cursor, snap.hasGateReviews, snap.issuesStatic, snap.outcomeStatic)
 	}
 	putVer(&e.targets, rec, snap)
@@ -6953,15 +7048,34 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		AdoptionCandidate(context.Context, v.Application, v.Slot) (*v.AdoptionCandidate, error)
 	}](e.Driver); ad != nil && a.canAdopt() && canAct(ctx, a.auth, who, t, "adopt") {
 		cands = []v.AdoptionCandidate{}
-		for _, slot := range a.spec.Slots {
-			if ct.ErrOnly(a.auth.Check(ctx, who, t, v.Action{Type: "deploy", Name: slot.Deployment})) != nil {
+		wk := a.spec.EffectiveWorkloadKind()
+		slots := a.spec.Slots
+		if wk != v.WorkloadDeployment {
+			slots = []v.Slot{appDefaultSlot(a.spec)}
+		}
+		for _, slot := range slots {
+			var checkAct v.Action
+			var r v.Resource
+			switch wk {
+			case v.WorkloadStatefulSet:
+				checkAct, r = v.Action{Type: "statefulPatch", Name: slot.Deployment}, v.Resource{Kind: "StatefulSet", Name: slot.Deployment}
+			case v.WorkloadDaemonSet:
+				checkAct, r = v.Action{Type: "daemonPatch", Name: slot.Deployment}, v.Resource{Kind: "DaemonSet", Name: slot.Deployment}
+			case v.WorkloadCustomResource:
+				checkAct = v.Action{Type: "crPatch", Name: slot.Deployment, APIVersion: a.spec.Workload.APIVersion, ResourceKind: a.spec.Workload.ResourceKind}
+				r = v.Resource{Kind: a.spec.Workload.ResourceKind, Name: slot.Deployment}
+			default:
+				checkAct, r = v.Action{Type: "deploy", Name: slot.Deployment}, v.Resource{Kind: "Deployment", Name: slot.Deployment}
+			}
+			if ct.ErrOnly(a.auth.Check(ctx, who, t, checkAct)) != nil {
 				continue
 			}
-			item, r := ct.Must(ad.AdoptionCandidate(ctx, a.spec, slot)), v.Resource{Kind: "Deployment", Name: slot.Deployment}
+			item := ct.Must(ad.AdoptionCandidate(ctx, a.spec, slot))
 			if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, r.BindingName(t.Namespace))); item != nil && (!found || checkClaim(row, t, v.Baseline{Resource: r, UID: item.UID}) == nil) {
 				item.MatchingVersions = []string{}
 				ct.Each(a.spec.Versions, func(x v.Artifact) {
-					ct.AddIf(&item.MatchingVersions, x.PodTemplate == nil && x.Image == item.Image && (app.Autoscaling != nil || x.Replicas == item.Replicas), x.Version)
+					replicasOK := wk == v.WorkloadDaemonSet || wk == v.WorkloadCustomResource || app.Autoscaling != nil || x.Replicas == item.Replicas
+					ct.AddIf(&item.MatchingVersions, x.PodTemplate == nil && x.Image == item.Image && replicasOK, x.Version)
 				})
 				cands = append(cands, *item)
 			}

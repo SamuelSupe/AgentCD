@@ -295,6 +295,26 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 				svcTargets[svc.Name] = append(svcTargets[svc.Name], key)
 			}
 		}
+		for _, ds := range dsList.Items {
+			if sel.Matches(labels.Set(ds.Spec.Template.Labels)) {
+				key := "DaemonSet/" + ds.Name
+				svcTargets[svc.Name] = append(svcTargets[svc.Name], key)
+			}
+		}
+	}
+
+	usedApps := map[string]bool{}
+	claimApp := func(base, fallbackSuffix string) string {
+		if !usedApps[base] {
+			usedApps[base] = true
+			return base
+		}
+		cand := dnsLabelWithSuffix(base, fallbackSuffix)
+		for i := 2; usedApps[cand]; i++ {
+			cand = dnsLabelWithSuffix(base, fmt.Sprintf("%s-%d", fallbackSuffix, i))
+		}
+		usedApps[cand] = true
+		return cand
 	}
 
 	// Classify Deployments.
@@ -320,7 +340,8 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 		}
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
-			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, d, svcs, res.Autoscaling, hpa)...)
+			appName := claimApp(d.Name, "-deploy")
+			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, appName, d, svcs, res.Autoscaling, hpa)...)
 		}
 	}
 
@@ -330,7 +351,8 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 		res := classifyStatefulSet(s, svcByName, hpaByTarget["StatefulSet/"+s.Name], matchedPVCs)
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
-			report.Drafts = append(report.Drafts, buildStatefulSetDrafts(namespace, controlPlaneNS, s)...)
+			appName := claimApp(s.Name, "-sts")
+			report.Drafts = append(report.Drafts, buildStatefulSetDrafts(namespace, controlPlaneNS, appName, s)...)
 		}
 	}
 
@@ -339,7 +361,8 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 		res := classifyDaemonSet(ds)
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
-			report.Drafts = append(report.Drafts, buildDaemonSetDrafts(namespace, controlPlaneNS, ds)...)
+			appName := claimApp(ds.Name, "-ds")
+			report.Drafts = append(report.Drafts, buildDaemonSetDrafts(namespace, controlPlaneNS, appName, ds)...)
 		}
 	}
 
@@ -367,7 +390,8 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 
 	// Emit Track B ManifestBundle draft when namespace contains CronJobs or static infra objects.
 	if len(cjList.Items) > 0 || len(hpas) > 0 || hasPDB || hasNetPol || hasStandaloneService {
-		report.Drafts = append(report.Drafts, buildManifestBundleDraft(namespace, controlPlaneNS, len(cjList.Items) > 0, len(hpas) > 0, hasPDB, hasNetPol, hasStandaloneService))
+		bundleApp := claimApp("infra", "-bundle")
+		report.Drafts = append(report.Drafts, buildManifestBundleDraft(namespace, controlPlaneNS, bundleApp, len(cjList.Items) > 0, len(hpas) > 0, hasPDB, hasNetPol, hasStandaloneService))
 	}
 
 	for _, r := range report.Resources {
@@ -890,15 +914,65 @@ func primaryContainer(spec corev1.PodSpec) (name, image string, port int32) {
 	return c.Name, c.Image, port
 }
 
+func dnsLabelWithSuffix(base, suffix string) string {
+	const maxLen = 63
+	if len(base)+len(suffix) <= maxLen {
+		return base + suffix
+	}
+	keep := maxLen - len(suffix)
+	if keep < 1 {
+		return strings.Trim(suffix[:min(len(suffix), maxLen)], "-")
+	}
+	trimmed := strings.TrimRight(base[:keep], "-_.")
+	if trimmed == "" {
+		trimmed = "a"
+	}
+	return trimmed + suffix
+}
+
 func imageRepository(image string) string {
-	if repo, _, ok := strings.Cut(image, "@"); ok {
+	repo := image
+	if r, _, ok := strings.Cut(image, "@"); ok {
+		repo = r
+	} else {
+		lastSlash := strings.LastIndex(image, "/")
+		if colon := strings.LastIndex(image, ":"); colon > lastSlash {
+			repo = image[:colon]
+		}
+	}
+	if repo == "" {
 		return repo
 	}
-	lastSlash := strings.LastIndex(image, "/")
-	if colon := strings.LastIndex(image, ":"); colon > lastSlash {
-		return image[:colon]
+	first, _, hasSlash := strings.Cut(repo, "/")
+	if !hasSlash {
+		return "docker.io/library/" + repo
 	}
-	return image
+	if !strings.ContainsAny(first, ".:") && first != "localhost" {
+		return "docker.io/" + repo
+	}
+	return repo
+}
+
+func resolveServiceTargetPort(sp corev1.ServicePort, podSpec corev1.PodSpec, containerName string, fallback int32) int {
+	if sp.TargetPort.IntVal > 0 {
+		return int(sp.TargetPort.IntVal)
+	}
+	if sp.TargetPort.StrVal != "" {
+		for _, c := range podSpec.Containers {
+			if c.Name != containerName {
+				continue
+			}
+			for _, cp := range c.Ports {
+				if cp.Name == sp.TargetPort.StrVal && cp.ContainerPort > 0 {
+					return int(cp.ContainerPort)
+				}
+			}
+		}
+	}
+	if sp.Port > 0 {
+		return int(sp.Port)
+	}
+	return int(fallback)
 }
 
 func buildPartitions(replicas int32) []int {
@@ -920,7 +994,7 @@ func marshalYAMLDoc(header string, doc any) string {
 	return header + string(b)
 }
 
-func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler) []DiscoverDraft {
+func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler) []DiscoverDraft {
 	container, img, cPort := primaryContainer(d.Spec.Template.Spec)
 	repo := imageRepository(img)
 	replicas := int32(1)
@@ -936,26 +1010,34 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 			minReady = max(1, min(int(*hpa.Spec.MinReplicas), int(replicas)))
 		}
 	}
-	svcName := d.Name
-	svcPort := int(cPort)
-	if len(svcs) > 0 {
-		svcName = svcs[0].Name
-		if len(svcs[0].Spec.Ports) > 0 {
-			svcPort = int(svcs[0].Spec.Ports[0].Port)
+	var eligible []corev1.Service
+	for _, s := range svcs {
+		if s.Spec.ClusterIP != corev1.ClusterIPNone && s.Spec.Type != corev1.ServiceTypeExternalName {
+			eligible = append(eligible, s)
 		}
 	}
-	greenName := d.Name + "-green"
-	previewSvc := svcName + "-preview"
+	if len(eligible) == 0 {
+		eligible = svcs
+	}
+	svcName := d.Name
+	svcPort := int(cPort)
+	targetPort := int(cPort)
+	if len(eligible) > 0 {
+		svcName = eligible[0].Name
+		if len(eligible[0].Spec.Ports) > 0 {
+			svcPort = int(eligible[0].Spec.Ports[0].Port)
+			targetPort = resolveServiceTargetPort(eligible[0].Spec.Ports[0], d.Spec.Template.Spec, container, cPort)
+		}
+	}
+	greenName := dnsLabelWithSuffix(d.Name, "-green")
+	previewSvc := dnsLabelWithSuffix(svcName, "-preview")
 
 	appSpec := map[string]any{
-		"target":         map[string]any{"namespace": ns, "app": d.Name},
+		"target":         map[string]any{"namespace": ns, "app": appName},
 		"strategy":       "blueGreen",
 		"slots":          []map[string]any{{"deployment": d.Name, "track": "blue"}, {"deployment": greenName, "track": "green"}},
-		"service":        svcName,
 		"previewService": previewSvc,
 		"container":      container,
-		"port":           int(cPort),
-		"servicePort":    svcPort,
 		"minReady":       minReady,
 		"drainSeconds":   10,
 		"patrol":         map[string]any{"mode": "notify", "intervalSeconds": 60, "graceSeconds": 120},
@@ -966,7 +1048,7 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 			"maxStepPercent":         100,
 			"maxReplicas":            maxReplicas,
 			"maxScaleDelta":          max(int(replicas), 2),
-			"maxChangedResources":    5,
+			"maxChangedResources":    max(5, len(eligible)+3),
 		},
 		"versions": []map[string]any{
 			{"version": "v0-adopted", "image": img, "replicas": int(replicas)},
@@ -977,8 +1059,43 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 			"replicas":   int(replicas),
 		},
 	}
+	svcNames := make([]string, 0, len(eligible)+1)
+	if len(eligible) > 1 {
+		svcList := make([]map[string]any, 0, len(eligible))
+		for _, s := range eligible {
+			svcList = append(svcList, map[string]any{"name": s.Name})
+			svcNames = append(svcNames, s.Name)
+		}
+		appSpec["services"] = svcList
+	} else {
+		appSpec["service"] = svcName
+		svcNames = append(svcNames, svcName)
+	}
+	svcNames = append(svcNames, previewSvc)
+	if len(eligible) > 0 && len(eligible[0].Spec.Ports) > 1 {
+		ports := make([]map[string]any, 0, len(eligible[0].Spec.Ports))
+		for i, sp := range eligible[0].Spec.Ports {
+			pName := sp.Name
+			if pName == "" {
+				pName = fmt.Sprintf("port-%d", i+1)
+			}
+			entry := map[string]any{
+				"name":          pName,
+				"port":          int(sp.Port),
+				"containerPort": resolveServiceTargetPort(sp, d.Spec.Template.Spec, container, cPort),
+			}
+			if sp.TargetPort.StrVal != "" {
+				entry["targetPortName"] = sp.TargetPort.StrVal
+			}
+			ports = append(ports, entry)
+		}
+		appSpec["ports"] = ports
+	} else {
+		appSpec["port"] = targetPort
+		appSpec["servicePort"] = svcPort
+	}
 	actions := []string{"read", "subscribe", "adopt", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "cancelActive", "resolve", "rollback", "rollbackCreated", "deploy", "image", "scale", "ready", "observe", "endpoints", "drain", "service", "decision"}
-	resources := map[string][]string{"Deployment": {d.Name, greenName}, "Service": {svcName, previewSvc}}
+	resources := map[string][]string{"Deployment": {d.Name, greenName}, "Service": svcNames}
 	if scaler != nil {
 		appSpec["autoscaling"] = scaler
 		actions = append(actions, v.RetargetAutoscaler)
@@ -987,27 +1104,27 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "DeliveryApplication",
-		"metadata":   map[string]any{"name": ns + "." + d.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "." + appName, "namespace": cpNS},
 		"spec":       appSpec,
 	}
 
 	policyDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "ReleasePolicy",
-		"metadata":   map[string]any{"name": ns + "-" + d.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "-" + appName, "namespace": cpNS},
 		"spec": map[string]any{
 			"rules": []map[string]any{
 				{
-					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-ci", ns, d.Name)},
+					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-ci", ns, appName)},
 					"namespaces": []string{ns},
-					"apps":       []string{d.Name},
+					"apps":       []string{appName},
 					"actions":    []string{"read", "register"},
 					"images":     []string{repo + "@sha256:*"},
 				},
 				{
-					"subjects":    []string{fmt.Sprintf("system:serviceaccount:%s:%s-agent", ns, d.Name)},
+					"subjects":    []string{fmt.Sprintf("system:serviceaccount:%s:%s-agent", ns, appName)},
 					"namespaces":  []string{ns},
-					"apps":        []string{d.Name},
+					"apps":        []string{appName},
 					"actions":     actions,
 					"resources":   resources,
 					"images":      []string{img, repo + "@sha256:*"},
@@ -1018,21 +1135,21 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 	}
 	return []DiscoverDraft{
 		{
-			Name:     ns + "." + d.Name,
-			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, d.Name),
+			Name:     ns + "." + appName,
+			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, appName),
 			Kind:     "DeliveryApplication",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft DeliveryApplication for Deployment %s/%s (review before applying)\n", ns, d.Name), appDoc),
 		},
 		{
-			Name:     ns + "-" + d.Name,
-			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, d.Name),
+			Name:     ns + "-" + appName,
+			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, appName),
 			Kind:     "ReleasePolicy",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft ReleasePolicy for Deployment %s/%s (replace subjects as needed)\n", ns, d.Name), policyDoc),
 		},
 	}
 }
 
-func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDraft {
+func buildStatefulSetDrafts(ns, cpNS, appName string, s appsv1.StatefulSet) []DiscoverDraft {
 	container, img, _ := primaryContainer(s.Spec.Template.Spec)
 	repo := imageRepository(img)
 	replicas := int32(1)
@@ -1042,9 +1159,9 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDra
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "DeliveryApplication",
-		"metadata":   map[string]any{"name": ns + "." + s.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "." + appName, "namespace": cpNS},
 		"spec": map[string]any{
-			"target": map[string]any{"namespace": ns, "app": s.Name},
+			"target": map[string]any{"namespace": ns, "app": appName},
 			"workload": map[string]any{
 				"kind":        "StatefulSet",
 				"name":        s.Name,
@@ -1062,7 +1179,7 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDra
 				"endUTC":       "05:00",
 			},
 			"hooks": map[string]any{
-				"preDeploy": map[string]any{"template": s.Name + "-backup-quorum-check", "timeoutSeconds": 180},
+				"preDeploy": map[string]any{"template": dnsLabelWithSuffix(s.Name, "-backup-quorum-check"), "timeoutSeconds": 180},
 			},
 			"risk": map[string]any{
 				"onBreach":               "pause",
@@ -1087,27 +1204,27 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDra
 	policyDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "ReleasePolicy",
-		"metadata":   map[string]any{"name": ns + "-" + s.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "-" + appName, "namespace": cpNS},
 		"spec": map[string]any{
 			"rules": []map[string]any{
 				{
-					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-ci", ns, s.Name)},
+					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-ci", ns, appName)},
 					"namespaces": []string{ns},
-					"apps":       []string{s.Name},
+					"apps":       []string{appName},
 					"actions":    []string{"read", "register"},
 					"images":     []string{repo + "@sha256:*"},
 				},
 				{
-					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-copilot", ns, s.Name)},
+					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-copilot", ns, appName)},
 					"namespaces": []string{ns},
-					"apps":       []string{s.Name},
+					"apps":       []string{appName},
 					"actions":    []string{"read", "subscribe", "propose", "assess"},
 					"images":     []string{img, repo + "@sha256:*"},
 				},
 				{
 					"subjects":    []string{"oidc:dba-oncall@example.com"},
 					"namespaces":  []string{ns},
-					"apps":        []string{s.Name},
+					"apps":        []string{appName},
 					"actions":     []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "job", "statefulPatch", "statefulPartition", "statefulReady", "decision", "service", "endpoints"},
 					"resources":   resources,
 					"images":      []string{img, repo + "@sha256:*"},
@@ -1118,29 +1235,29 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDra
 	}
 	return []DiscoverDraft{
 		{
-			Name:     ns + "." + s.Name,
-			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, s.Name),
+			Name:     ns + "." + appName,
+			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, appName),
 			Kind:     "DeliveryApplication",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft human-gated DeliveryApplication for StatefulSet %s/%s\n# Verify UTC window, backup hook template, and partitions before applying.\n", ns, s.Name), appDoc),
 		},
 		{
-			Name:     ns + "-" + s.Name,
-			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, s.Name),
+			Name:     ns + "-" + appName,
+			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, appName),
 			Kind:     "ReleasePolicy",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft three-tier ReleasePolicy for StatefulSet %s/%s (zero-write AI copilot + human DBA)\n", ns, s.Name), policyDoc),
 		},
 	}
 }
 
-func buildDaemonSetDrafts(ns, cpNS string, ds appsv1.DaemonSet) []DiscoverDraft {
+func buildDaemonSetDrafts(ns, cpNS, appName string, ds appsv1.DaemonSet) []DiscoverDraft {
 	container, img, _ := primaryContainer(ds.Spec.Template.Spec)
 	repo := imageRepository(img)
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "DeliveryApplication",
-		"metadata":   map[string]any{"name": ns + "." + ds.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "." + appName, "namespace": cpNS},
 		"spec": map[string]any{
-			"target": map[string]any{"namespace": ns, "app": ds.Name},
+			"target": map[string]any{"namespace": ns, "app": appName},
 			"workload": map[string]any{
 				"kind": "DaemonSet",
 				"name": ds.Name,
@@ -1175,20 +1292,27 @@ func buildDaemonSetDrafts(ns, cpNS string, ds appsv1.DaemonSet) []DiscoverDraft 
 	policyDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "ReleasePolicy",
-		"metadata":   map[string]any{"name": ns + "-" + ds.Name, "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "-" + appName, "namespace": cpNS},
 		"spec": map[string]any{
 			"rules": []map[string]any{
 				{
-					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-copilot", ns, ds.Name)},
+					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-ci", ns, appName)},
 					"namespaces": []string{ns},
-					"apps":       []string{ds.Name},
+					"apps":       []string{appName},
+					"actions":    []string{"read", "register"},
+					"images":     []string{repo + "@sha256:*"},
+				},
+				{
+					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-copilot", ns, appName)},
+					"namespaces": []string{ns},
+					"apps":       []string{appName},
 					"actions":    []string{"read", "subscribe", "propose", "assess"},
 				},
 				{
 					"subjects":   []string{"oidc:sre-oncall@example.com"},
 					"namespaces": []string{ns},
-					"apps":       []string{ds.Name},
-					"actions":    []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "decide", "control", "pause", "resume", "rollback", "daemonPatch", "daemonWave", "decision"},
+					"apps":       []string{appName},
+					"actions":    []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "daemonPatch", "daemonWave", "decision"},
 					"resources":  map[string][]string{"DaemonSet": {ds.Name}},
 					"images":     []string{img, repo + "@sha256:*"},
 				},
@@ -1197,21 +1321,21 @@ func buildDaemonSetDrafts(ns, cpNS string, ds appsv1.DaemonSet) []DiscoverDraft 
 	}
 	return []DiscoverDraft{
 		{
-			Name:     ns + "." + ds.Name,
-			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, ds.Name),
+			Name:     ns + "." + appName,
+			Filename: fmt.Sprintf("%s.%s-application.yaml", ns, appName),
 			Kind:     "DeliveryApplication",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft wave DeliveryApplication for DaemonSet %s/%s (switch updateStrategy to OnDelete first)\n", ns, ds.Name), appDoc),
 		},
 		{
-			Name:     ns + "-" + ds.Name,
-			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, ds.Name),
+			Name:     ns + "-" + appName,
+			Filename: fmt.Sprintf("%s-%s-policy.yaml", ns, appName),
 			Kind:     "ReleasePolicy",
 			YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft ReleasePolicy for DaemonSet %s/%s\n", ns, ds.Name), policyDoc),
 		},
 	}
 }
 
-func buildManifestBundleDraft(ns, cpNS string, hasCronJob, hasHPA, hasPDB, hasNetPol, hasSvc bool) DiscoverDraft {
+func buildManifestBundleDraft(ns, cpNS, bundleApp string, hasCronJob, hasHPA, hasPDB, hasNetPol, hasSvc bool) DiscoverDraft {
 	gvks := []map[string]string{
 		{"group": "", "version": "v1", "kind": "ServiceAccount"},
 		{"group": "", "version": "v1", "kind": "ConfigMap"},
@@ -1234,11 +1358,11 @@ func buildManifestBundleDraft(ns, cpNS string, hasCronJob, hasHPA, hasPDB, hasNe
 	bundleDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "ManifestBundle",
-		"metadata":   map[string]any{"name": ns + ".infra", "namespace": cpNS},
+		"metadata":   map[string]any{"name": ns + "." + bundleApp, "namespace": cpNS},
 		"spec": map[string]any{
-			"target": map[string]any{"namespace": ns, "app": "infra"},
+			"target": map[string]any{"namespace": ns, "app": bundleApp},
 			"source": map[string]any{
-				"repository": fmt.Sprintf("registry.example.org/platform/%s-infra", ns),
+				"repository": fmt.Sprintf("registry.example.org/platform/%s-%s", ns, bundleApp),
 				"tagPattern": `v[0-9]+\.[0-9]+\.[0-9]+`,
 			},
 			"scope": map[string]any{
@@ -1251,8 +1375,8 @@ func buildManifestBundleDraft(ns, cpNS string, hasCronJob, hasHPA, hasPDB, hasNe
 		},
 	}
 	return DiscoverDraft{
-		Name:     ns + ".infra",
-		Filename: fmt.Sprintf("%s.infra-bundle.yaml", ns),
+		Name:     ns + "." + bundleApp,
+		Filename: fmt.Sprintf("%s.%s-bundle.yaml", ns, bundleApp),
 		Kind:     "ManifestBundle",
 		YAML:     marshalYAMLDoc(fmt.Sprintf("# Draft Track B ManifestBundle for non-workload infrastructure in %s\n# Explicitly excludes v1/Secret and forbids deleting PVC/PV/Namespace/CRD.\n", ns), bundleDoc),
 	}

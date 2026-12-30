@@ -25,17 +25,14 @@ func (e *Engine) isHuman(ctx context.Context, subject string) bool {
 	if v.IsNonHumanSubject(trimmed) {
 		return false
 	}
-	if p, ok := v.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Subject) != "" {
-		psub := strings.TrimSpace(p.Subject)
-		if v.IsNonHumanSubject(psub) || hasServiceAccountGroup(p.Groups) {
+	if p, ok := v.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Subject) == trimmed {
+		if hasServiceAccountGroup(p.Groups) {
 			return false
 		}
-		if psub == trimmed {
-			if p.IsHuman {
-				return true
-			}
-			return e.Human.IsHuman(psub, p.Groups)
+		if p.IsHuman {
+			return true
 		}
+		return e.Human.IsHuman(trimmed, p.Groups)
 	}
 	return e.Human.IsHuman(trimmed, nil)
 }
@@ -311,6 +308,24 @@ func verifyHumanVotes(ctx context.Context, auth policy.Access, t v.Target, actor
 	}
 }
 
+// verifyOperationProposal re-verifies the live JobTemplate digest and JobEffect
+// against the proposal's PreviewDigest so modified scripts/images cannot execute
+// under a stale approval regardless of whether the proposer was human or AI.
+func (e *Engine) verifyOperationProposal(ctx context.Context, auth policy.Access, who string, reqRow v.Request, a *v.Approval) {
+	inp := reqRow.Command.Input
+	fail(inp.Action == nil || a.Operation == nil || v.Digest(*a.Operation) != v.Digest(*inp.Action), 409, "APPROVAL_STALE", "operation does not match the reviewed proposal")
+	if inp.Action.Type == "job" {
+		g := ct.Must(auth.Check(ctx, who, reqRow.Target, *inp.Action))
+		fail(g.Job == nil, 403, "FORBIDDEN", "missing Job template")
+		wantPrev := v.Digest([]any{"operation", reqRow.Target, *inp.Action, v.Digest(g.Job), policy.JobEffect(*g.Job)})
+		fail(a.PreviewDigest != wantPrev, 409, "APPROVAL_STALE", "registered Job template changed since proposal")
+	} else {
+		wantPrev := v.Digest([]any{"operation", reqRow.Target, *inp.Action})
+		fail(a.PreviewDigest != wantPrev, 409, "APPROVAL_STALE", "operation preview changed since proposal")
+	}
+	fail(inp.PreviewDigest != "" && a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval previewDigest mismatch")
+}
+
 // consumeHumanProposal handles single-step (independent) and two-human (dual)
 // consumption of an AI-drafted proposal under approval.requireHuman=true.
 func (e *Engine) consumeHumanProposal(ctx context.Context, p v.ApprovalPolicy, reqRow v.Request, a *v.Approval, now time.Time, expectedScope string) {
@@ -319,6 +334,7 @@ func (e *Engine) consumeHumanProposal(ctx context.Context, p v.ApprovalPolicy, r
 	st := approvalStatus(a, now)
 	fail(a == nil || !ct.OneOf(st, "Pending", "Approved"), 409, "APPROVAL_REQUIRED", "obtain an active proposal using approval_request")
 	fail(a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Target != reqRow.Target || a.Policy != p || a.Scope != expectedScope, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
+	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	switch expectedScope {
 	case "release", "adopt", "rebaseline", reconcileTemplate:
 		fail(a.ReleaseVersion != inp.ReleaseVersion, 409, "APPROVAL_STALE", "approval releaseVersion mismatch")
@@ -331,20 +347,8 @@ func (e *Engine) consumeHumanProposal(ctx context.Context, p v.ApprovalPolicy, r
 	case "bundleRepair", "bundleUninstall":
 		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle repair preview")
 	case "operation":
-		fail(inp.Action == nil || a.Operation == nil || v.Digest(*a.Operation) != v.Digest(*inp.Action), 409, "APPROVAL_STALE", "operation does not match the reviewed proposal")
-		if inp.Action.Type == "job" {
-			auth := ct.Must(policy.Snapshot(ctx, e.Policy))
-			g := ct.Must(auth.Check(ctx, who, reqRow.Target, *inp.Action))
-			fail(g.Job == nil, 403, "FORBIDDEN", "missing Job template")
-			wantPrev := v.Digest([]any{"operation", reqRow.Target, *inp.Action, v.Digest(g.Job), policy.JobEffect(*g.Job)})
-			fail(a.PreviewDigest != wantPrev, 409, "APPROVAL_STALE", "registered Job template changed since proposal")
-		} else {
-			wantPrev := v.Digest([]any{"operation", reqRow.Target, *inp.Action})
-			fail(a.PreviewDigest != wantPrev, 409, "APPROVAL_STALE", "operation preview changed since proposal")
-		}
-		fail(inp.PreviewDigest != "" && a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval previewDigest mismatch")
+		e.verifyOperationProposal(ctx, auth, who, reqRow, a)
 	}
-	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 	g, gerr := auth.Check(ctx, a.Subject, a.Target, v.Action{Type: "propose"})
 	fail(gerr != nil || g.Version != a.PolicyVersion, 409, "APPROVAL_STALE", "proposer authority changed")
 	// Re-verify all prior votes are valid, distinct, human, and unrevoked.
@@ -499,10 +503,16 @@ func (e *Engine) humanKillSwitch(ctx context.Context, r *v.Run, reqRow v.Request
 	if reqRow.Command.Kind != "control" || inp.Control != "pause" || !e.isHuman(ctx, actor) {
 		return false
 	}
-	preempts := ctrl.Mode == v.Delegated || ctrl.Holder != actor || ctrl.Assignment != nil && ctrl.Assignment.Owner != actor
+	// Never clobber an active drain (such as rollback or cancel handoff).
+	if ctrl.Mode == v.Draining {
+		return false
+	}
+	foreignAssignment := ctrl.Assignment != nil && ctrl.Assignment.Owner != actor
+	preempts := ctrl.Mode == v.Delegated || foreignAssignment || (ctrl.Mode == v.Managed && ctrl.Holder != actor)
 	if !preempts {
 		return false
 	}
+	approvalConflict(r, actor)
 	reason := cmp.Or(strings.TrimSpace(inp.Reason), "human kill switch pause")
 	// Immediately revoke any active Agent lease or claim assignment.
 	ctrl.LeaseUntil = nil
@@ -518,9 +528,11 @@ func (e *Engine) humanKillSwitch(ctx context.Context, r *v.Run, reqRow v.Request
 		ctrl.Mode, ctrl.Epoch, ctrl.Handoff, ctrl.Reason, r.State = v.Suspended, ctrl.Epoch+1, nil, reason, v.Paused
 		return true
 	}
+	// Do NOT increment ctrl.Epoch while blockers are still draining: dispatched
+	// attempts must finish persisting their terminal state under the current
+	// epoch, after which runHandoff advances ctrl.Epoch and suspends the run.
 	beginHandoff(r, reqRow, v.Suspended, reason)
 	ctrl.Handoff.CancelActive = true
-	ctrl.Epoch++
 	return true
 }
 

@@ -435,15 +435,15 @@ spec:
               message: multiple ports require blueGreen strategy
             - rule: "!(has(self.workload) && self.workload.kind == 'StatefulSet') || (self.strategy == 'partition' && has(self.partitions) && size(self.partitions) >= 2 && size(self.partitions) <= 6 && has(self.container))"
               message: StatefulSet requires partition strategy, 2..6 partitions and container
-            - rule: "!(has(self.workload) && self.workload.kind == 'CustomResource') || (self.strategy == 'operator' && has(self.workload.apiVersion) && has(self.workload.resourceKind) && has(self.workload.managedFields))"
-              message: CustomResource requires operator strategy, apiVersion, resourceKind and managedFields
+            - rule: "!(has(self.workload) && self.workload.kind == 'CustomResource') || (self.strategy == 'operator' && has(self.workload.apiVersion) && has(self.workload.resourceKind) && has(self.workload.managedFields) && has(self.workload.readiness))"
+              message: CustomResource requires operator strategy, apiVersion, resourceKind, managedFields and readiness
             - rule: "!(has(self.workload) && self.workload.kind == 'DaemonSet') || (self.strategy == 'wave' && has(self.waves) && size(self.waves) >= 1 && size(self.waves) <= 5 && has(self.container))"
               message: DaemonSet requires wave strategy, 1..5 waves and container
             - rule: "!(has(self.workload) && (self.workload.kind == 'StatefulSet' || self.workload.kind == 'CustomResource')) || (has(self.approval) && (self.approval.mode == 'independent' || self.approval.mode == 'dual') && has(self.approval.requireHuman) && self.approval.requireHuman && has(self.approval.startUTC) && has(self.approval.endUTC))"
               message: StatefulSet and CustomResource require independent or dual approval with requireHuman=true and a UTC window
             - rule: "!(has(self.workload) && (self.workload.kind == 'StatefulSet' || self.workload.kind == 'CustomResource') && (!has(self.dataCompatibility) || self.dataCompatibility == 'forwardOnly')) || (!has(self.risk) || ((!has(self.risk.onBreach) || self.risk.onBreach == 'pause') && (!has(self.risk.onDecisionTimeout) || self.risk.onDecisionTimeout == 'pause')))"
               message: forwardOnly stateful workloads must use pause (never rollback) for onBreach and onDecisionTimeout
-            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk) && has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : 300)"
+            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk) && has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : (has(self.workload) && (self.workload.kind == 'StatefulSet' || self.workload.kind == 'CustomResource') ? 1800 : 300))"
               message: postPromote hook timeoutSeconds must be strictly less than risk.decisionTimeoutSeconds
             - rule: "!has(self.hooks) || !has(self.hooks.prePromote) || !has(self.hooks.prePromote.runOnBootstrap) || !self.hooks.prePromote.runOnBootstrap"
               message: prePromote hook cannot run on bootstrap releases
@@ -477,11 +477,13 @@ spec:
                       configPath: {type: string, minLength: 2, maxLength: 256}
                   readiness:
                     type: object
+                    required: [conditions]
                     properties:
                       imagePath: {type: string, minLength: 2, maxLength: 256}
                       conditions:
                         type: array
-                        maxItems: 8
+                        minItems: 1
+                        maxItems: 16
                         items:
                           type: object
                           required: [path, equals]
@@ -499,6 +501,7 @@ spec:
                 maxItems: 5
                 items:
                   type: object
+                  required: [maxUnavailable]
                   properties:
                     name: {type: string, minLength: 1, maxLength: 63}
                     nodeSelector:
@@ -506,7 +509,7 @@ spec:
                       maxProperties: 16
                       additionalProperties: {type: string, maxLength: 63}
                     percent: {type: integer, minimum: 1, maximum: 100}
-                    maxUnavailable: {type: integer, minimum: 1, maximum: 10000}
+                    maxUnavailable: {type: integer, minimum: 1, maximum: 1000}
               dataCompatibility:
                 type: string
                 enum: [forwardOnly, backwardCompatible]
@@ -754,7 +757,7 @@ spec:
                 properties:
                   repository: {type: string, minLength: 3, maxLength: 255}
                   tagPattern: {type: string, minLength: 1, maxLength: 256}
-                  replicas: {type: integer, minimum: 1, maximum: 10000}
+                  replicas: {type: integer, minimum: 0, maximum: 10000}
                   configMap: {type: string, maxLength: 96}
                   config:
                     type: object
@@ -773,7 +776,7 @@ spec:
                   properties:
                     version: {type: string}
                     image: {type: string}
-                    replicas: {type: integer, minimum: 1, maximum: 10000}
+                    replicas: {type: integer, minimum: 0, maximum: 10000}
                     configMap: {type: string}
                     config:
                       type: object
@@ -863,7 +866,7 @@ spec:
                   onBreach:
                     type: string
                     enum: [rollback, pause]
-                  decisionTimeoutSeconds: {type: integer, minimum: 1, maximum: 86400, default: 300}
+                  decisionTimeoutSeconds: {type: integer, minimum: 1, maximum: 86400}
                   onDecisionTimeout: {type: string, enum: [rollback, pause]}
                   maxStepPercent: {type: integer, minimum: 1, maximum: 100}
                   maxReplicas: {type: integer, minimum: 1, maximum: 10000}
@@ -1306,7 +1309,7 @@ spec:
               patrol:
                 type: object
                 properties:
-                  mode: {type: string, enum: [ignore, notify, approval, auto]}
+                  mode: {type: string, enum: [ignore, notify, approval]}
                   intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
                   graceSeconds: {type: integer, minimum: 5, maximum: 86400}
               approval:

@@ -534,11 +534,29 @@ func (k *Kubernetes) execCRPatch(ctx context.Context, t *Task, recovering bool) 
 		o = c.Must(cl.Get(ctx, a.Name, metav1.GetOptions{}))
 		c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "UID changed or deletion in progress"))
 		compareCR(o, ch.Before)
-		after := crApplyFields(o, fm, a.ManagedFields, ch.After)
-		// Bind the carried settings to this read so a concurrent operator
-		// update cannot be overwritten by the forced apply.
-		payload := c.Must(buildCRSSAPayload(a, o, t.Op.ID, after, allowedPaths))
-		o, err = cl.Patch(ctx, a.Name, types.ApplyPatchType, payload, metav1.PatchOptions{FieldManager: fm, Force: new(true)})
+		prevGen, prevMarker, prevSpec := o.GetGeneration(), token(o), v.Digest(canonical(o.Object["spec"]))
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				fresh, gerr := cl.Get(ctx, a.Name, metav1.GetOptions{})
+				if gerr != nil || uid(fresh) != ch.UID || del(fresh) || fresh.GetGeneration() != prevGen || token(fresh) != prevMarker || v.Digest(canonical(fresh.Object["spec"])) != prevSpec || c.Try(func() { compareCR(fresh, ch.Before) }) != nil {
+					break
+				}
+				o = fresh
+			}
+			after := crApplyFields(o, fm, a.ManagedFields, ch.After)
+			// Bind the carried settings to this read so a concurrent operator
+			// update cannot be overwritten by the forced apply.
+			payload := c.Must(buildCRSSAPayload(a, o, t.Op.ID, after, allowedPaths))
+			var patched *obj
+			patched, err = cl.Patch(ctx, a.Name, types.ApplyPatchType, payload, metav1.PatchOptions{FieldManager: fm, Force: new(true)})
+			if err == nil {
+				o = patched
+				break
+			}
+			if !apierrors.IsConflict(err) {
+				break
+			}
+		}
 		c.Ensure(err == nil || !definitive(err), err)
 		reconcile = err != nil
 	}
@@ -564,7 +582,11 @@ func crReadinessOK(o *obj, wantImage string, spec *v.CRReadinessSpec) (string, b
 	if o == nil || del(o) {
 		return "", false, nil
 	}
-	if obsGen, hasObsGen, _ := unstructured.NestedInt64(o.Object, "status", "observedGeneration"); hasObsGen && o.GetGeneration() > 0 && obsGen < o.GetGeneration() {
+	obsGen, hasObsGen, genErr := unstructured.NestedInt64(o.Object, "status", "observedGeneration")
+	if genErr != nil {
+		return "", false, nil
+	}
+	if hasObsGen && o.GetGeneration() > 0 && obsGen < o.GetGeneration() {
 		return "", false, nil
 	}
 	obsImg := ""
@@ -573,10 +595,15 @@ func crReadinessOK(o *obj, wantImage string, spec *v.CRReadinessSpec) (string, b
 		if err != nil {
 			return "", false, err
 		}
-		if !found {
+		if !found || val == nil {
 			return "", false, nil
 		}
-		obsImg = fmt.Sprint(val)
+		switch val.(type) {
+		case bool, string, int64, float64:
+			obsImg = fmt.Sprint(val)
+		default:
+			return "", false, v.Err(422, "INVALID_RESOURCE", "readiness imagePath %s must select a scalar field", spec.ImagePath)
+		}
 		if wantImage != "" && obsImg != wantImage {
 			return obsImg, false, nil
 		}
@@ -587,8 +614,16 @@ func crReadinessOK(o *obj, wantImage string, spec *v.CRReadinessSpec) (string, b
 			if err != nil {
 				return obsImg, false, err
 			}
-			if !found || fmt.Sprint(val) != cond.Equals {
+			if !found || val == nil || !currentBundleCondition(o, cond.Path) {
 				return obsImg, false, nil
+			}
+			switch val.(type) {
+			case bool, string, int64, float64:
+				if fmt.Sprint(val) != cond.Equals {
+					return obsImg, false, nil
+				}
+			default:
+				return obsImg, false, v.Err(422, "INVALID_RESOURCE", "readiness condition %s must select a scalar field", cond.Path)
 			}
 		}
 	}

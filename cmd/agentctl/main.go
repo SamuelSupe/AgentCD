@@ -172,10 +172,11 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		extra = " preview-digest reason"
 		if op.Kind == "environment" {
 			extra += " environment-action environment-template"
-		}
-		if contract.OneOf(op.Kind, "rebaseline", "reconcileTemplate", "bundleAdopt", "bundleRepair") {
+		} else {
 			extra += " evidence-refs"
 		}
+	case op.Name == "release_rollback":
+		extra = " reason evidence-refs"
 	case op.Name == "notification_control" || op.Name == "webhook_control":
 		extra = " from-route to-route reason"
 	case op.Name == "approval_request":

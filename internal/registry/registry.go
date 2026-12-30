@@ -115,7 +115,6 @@ type (
 )
 
 var (
-	nextPage          = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="?next"?`)
 	awsIPv6IMDS       = netip.MustParseAddr("fd00:ec2::254")
 	alibabaIPv4IMDS   = netip.MustParseAddr("100.100.100.200")
 	ipv4Broadcast     = netip.MustParseAddr("255.255.255.255")
@@ -123,6 +122,120 @@ var (
 	alwaysBlockedIPs  = []netip.Prefix{netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001::/32"), netip.MustParsePrefix("2002::/16")}
 	privateSpecialIPs = []netip.Prefix{netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 )
+
+// parseNextLink parses RFC 8288 Link header(s) and returns the URI of the first
+// rel="next" entry, ("" , false, nil) if all links are valid non-next relations
+// (e.g. rel="prev" on the last page), or an error on malformed headers.
+func parseNextLink(headers []string) (string, bool, error) {
+	for _, hdr := range headers {
+		if strings.TrimSpace(hdr) == "" {
+			continue
+		}
+		i, n := 0, len(hdr)
+		for i < n {
+			for i < n && (isHTTPWhitespace(hdr[i]) || hdr[i] == ',') {
+				i++
+			}
+			if i >= n {
+				break
+			}
+			if hdr[i] != '<' {
+				return "", false, errors.New("invalid registry pagination link")
+			}
+			i++
+			uStart := i
+			for i < n && hdr[i] != '>' {
+				i++
+			}
+			if i >= n || i == uStart {
+				return "", false, errors.New("invalid registry pagination link")
+			}
+			target := hdr[uStart:i]
+			i++ // skip '>'
+			isNext := false
+			for i < n {
+				for i < n && isHTTPWhitespace(hdr[i]) {
+					i++
+				}
+				if i >= n {
+					break
+				}
+				if hdr[i] == ',' {
+					i++
+					break
+				}
+				if hdr[i] != ';' {
+					return "", false, errors.New("invalid registry pagination link")
+				}
+				i++ // skip ';'
+				for i < n && isHTTPWhitespace(hdr[i]) {
+					i++
+				}
+				kStart := i
+				for i < n && isTokenByte(hdr[i]) {
+					i++
+				}
+				if i == kStart {
+					return "", false, errors.New("invalid registry pagination link")
+				}
+				key := strings.ToLower(hdr[kStart:i])
+				for i < n && isHTTPWhitespace(hdr[i]) {
+					i++
+				}
+				var val string
+				if i < n && hdr[i] == '=' {
+					i++
+					for i < n && isHTTPWhitespace(hdr[i]) {
+						i++
+					}
+					if i < n && hdr[i] == '"' {
+						i++
+						var b strings.Builder
+						closed := false
+						for i < n {
+							ch := hdr[i]
+							i++
+							if ch == '"' {
+								closed = true
+								break
+							}
+							if ch == '\\' {
+								if i >= n {
+									return "", false, errors.New("invalid registry pagination link")
+								}
+								b.WriteByte(hdr[i])
+								i++
+								continue
+							}
+							b.WriteByte(ch)
+						}
+						if !closed {
+							return "", false, errors.New("invalid registry pagination link")
+						}
+						val = b.String()
+					} else {
+						vStart := i
+						for i < n && isTokenByte(hdr[i]) {
+							i++
+						}
+						val = hdr[vStart:i]
+					}
+				}
+				if key == "rel" {
+					for tok := range strings.FieldsSeq(val) {
+						if strings.EqualFold(tok, "next") {
+							isNext = true
+						}
+					}
+				}
+			}
+			if isNext {
+				return target, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
 
 func isImg(m string) bool { return m == ociManifest || m == dockerManifest }
 func isIdx(m string) bool { return m == ociIndex || m == dockerList }
@@ -286,6 +399,7 @@ func newClient(s Source) (out *client, err error) {
 		blockedIPs:    defaultBlockedIPs(""),
 	}
 	egressTr := tr.Clone()
+	egressTr.Proxy = nil
 	egressTr.DialContext = c.egressDialContext
 	c.egressTransport = egressTr
 	c.http = &http.Client{Timeout: 8 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -433,6 +547,24 @@ func parseBearerChallenge(headers []string) (realm, service, scope string, ok bo
 					break
 				}
 				_ = ws
+				// RFC 7235 token68 (e.g., Negotiate base64==) for non-Bearer challenges:
+				// trailing '=' padding followed by OWS, ',' or EOF is not an auth-param.
+				if !isBearer {
+					j := i
+					for j < n && hdr[j] == '=' {
+						j++
+					}
+					if j == n || isHTTPWhitespace(hdr[j]) || hdr[j] == ',' {
+						i = j
+						for i < n && isHTTPWhitespace(hdr[i]) {
+							i++
+						}
+						if i < n && hdr[i] == ',' {
+							i++
+						}
+						break
+					}
+				}
 				i++ // skip '='
 				for i < n && isHTTPWhitespace(hdr[i]) {
 					i++
@@ -501,6 +633,25 @@ func parseBearerChallenge(headers []string) (realm, service, scope string, ok bo
 			}
 			if isBearer && !bad && r != "" {
 				return r, svc, sc, true
+			}
+			if bad {
+				// Skip malformed non-Bearer challenge up to the next unquoted comma.
+				inQuotes := false
+				for i < n {
+					ch := hdr[i]
+					i++
+					if inQuotes {
+						if ch == '\\' && i < n {
+							i++
+						} else if ch == '"' {
+							inQuotes = false
+						}
+					} else if ch == '"' {
+						inQuotes = true
+					} else if ch == ',' {
+						break
+					}
+				}
 			}
 		}
 	}
@@ -750,7 +901,7 @@ func parseManifest(data []byte, h http.Header) (digest string, m manifest, err e
 	defer contract.Catch(&err)
 	contract.Ensuref(json.Unmarshal(data, &m) == nil && m.Schema == 2 && m.Type == "", "expected an OCI image manifest")
 	ct, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	m.Media = cmp.Or(m.Media, ct)
+	m.Media = cmp.Or(m.Media, strings.TrimSpace(ct))
 	contract.Ensuref(isImg(m.Media) && m.Layers != nil && workflow.SHA256Digest(m.Config.Digest) && (m.Config.Media == "application/vnd.oci.image.config.v1+json" || m.Config.Media == "application/vnd.docker.container.image.v1+json") && !slices.ContainsFunc(m.Layers, func(d descriptor) bool { return !workflow.SHA256Digest(d.Digest) }) || isIdx(m.Media) && !slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return !workflow.SHA256Digest(e.Digest) }) && slices.ContainsFunc(m.Manifests, func(e descriptor) bool { return e.Type == "" && isImg(e.Media) }), "invalid image manifest or index")
 	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 	contract.Ensuref(headerOK(h, "Docker-Content-Digest", digest), "registry digest mismatch")
@@ -830,13 +981,12 @@ func (c *client) tags(ctx context.Context, filter *regexp.Regexp) (tags []string
 		contract.Each(page.Tags, func(tag string) {
 			contract.DoIf(workflow.Version(tag) && filter.MatchString(tag) && !seen[tag], func() { seen[tag], tags = true, append(tags, tag) })
 		})
-		link := h.Get("Link")
-		if link == "" {
+		nextURL, hasNext, linkErr := parseNextLink(h.Values("Link"))
+		contract.Ensuref(linkErr == nil, "invalid registry pagination link")
+		if !hasNext {
 			return tags, nil
 		}
-		match := nextPage.FindStringSubmatch(link)
-		contract.Ensuref(len(match) == 2, "invalid registry pagination link")
-		u, uerr := url.Parse(match[1])
+		u, uerr := url.Parse(nextURL)
 		contract.Ensuref(uerr == nil && u.Query().Get("last") != "", "invalid registry pagination cursor")
 		path = "/tags/list?n=100&last=" + url.QueryEscape(u.Query().Get("last"))
 		contract.Ensuref(!visited[path] && len(path) <= 2048, "registry pagination stalled")

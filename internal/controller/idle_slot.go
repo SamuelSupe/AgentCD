@@ -32,15 +32,25 @@ func idleSlotAnchor(head *v.Run) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (e *Engine) idleSlotHeadAnchor(ctx context.Context, t v.Target, runID string, fallback *v.Run) (time.Time, bool) {
-	if fallback != nil && fallback.ID == runID {
-		return idleSlotAnchor(fallback)
+func (e *Engine) idleSlotHeadAnchor(ctx context.Context, t v.Target, state v.ApplicationState, fallback *v.Run) (time.Time, bool) {
+	runIDs := []string{state.LastRelease}
+	if state.Stable != nil && state.Stable.RunID != "" && state.Stable.RunID != state.LastRelease {
+		runIDs = append(runIDs, state.Stable.RunID)
 	}
-	if runID == "" {
-		return time.Time{}, false
-	}
-	if head, err := e.archivedRun(ctx, t, runID); err == nil {
-		return idleSlotAnchor(head)
+	for _, runID := range runIDs {
+		if runID == "" {
+			continue
+		}
+		if fallback != nil && fallback.ID == runID {
+			if at, ok := idleSlotAnchor(fallback); ok {
+				return at, true
+			}
+		}
+		if head, err := e.archivedRun(ctx, t, runID); err == nil {
+			if at, ok := idleSlotAnchor(head); ok {
+				return at, true
+			}
+		}
 	}
 	return time.Time{}, false
 }
@@ -53,7 +63,8 @@ func (e *Engine) idleSlotView(ctx context.Context, a application, source *v.Run)
 	}
 	prev := *a.state.Previous
 	var persisted *v.IdleSlotState
-	if a.snap != nil && a.snap.state.IdleSlot != nil && a.snap.state.IdleSlot.Generation == a.state.Generation && a.snap.state.IdleSlot.Slot == prev.Slot {
+	if a.snap != nil && a.snap.state.IdleSlot != nil && a.snap.state.IdleSlot.Slot == prev.Slot &&
+		(a.snap.state.IdleSlot.Generation == a.state.Generation || a.snap.state.IdleSlot.Version == prev.Version) {
 		cp := *a.snap.state.IdleSlot
 		persisted = &cp
 	}
@@ -63,7 +74,7 @@ func (e *Engine) idleSlotView(ctx context.Context, a application, source *v.Run)
 	if policy := a.spec.IdleSlot; policy != nil {
 		targetReplicas := policy.TargetReplicas()
 		if targetReplicas < prev.Replicas {
-			anchor, ok := e.idleSlotHeadAnchor(ctx, a.spec.Target, a.state.LastRelease, source)
+			anchor, ok := e.idleSlotHeadAnchor(ctx, a.spec.Target, a.state, source)
 			if !ok && source != nil {
 				anchor, ok = idleSlotAnchor(source)
 			}
@@ -134,18 +145,30 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 		targetReplicas := a.spec.IdleSlot.TargetReplicas()
 		req(prev.Replicas <= targetReplicas, nil)
 
-		anchor, ok := e.idleSlotHeadAnchor(ctx, t, a.state.LastRelease, nil)
+		anchor, ok := e.idleSlotHeadAnchor(ctx, t, a.state, nil)
 		req(!ok, nil)
 		warmUntil := anchor.Add(seconds(a.spec.IdleSlot.ScaleDownDelaySeconds))
 		now := e.now()
 
 		cur := a.snap.state.IdleSlot
-		if cur != nil && cur.Generation == a.state.Generation && cur.Slot == prev.Slot && cur.Status == "ScaledDown" && cur.TargetReplicas <= targetReplicas {
+		if cur != nil && cur.Slot == prev.Slot && (cur.Generation == a.state.Generation || cur.Version == prev.Version) && cur.Status == "ScaledDown" && cur.TargetReplicas <= targetReplicas {
 			return
 		}
 		if now.Before(warmUntil) {
 			if cur != nil && cur.Generation == a.state.Generation && cur.Slot == prev.Slot && cur.Status == "Scheduled" && cur.TargetReplicas == targetReplicas && cur.WarmUntil.Equal(warmUntil) {
 				return
+			}
+			// If the idle slot is already scaled down (e.g. after an in-place
+			// rollback of a newer release), preserve cold-rollback awareness
+			// instead of recording "Scheduled" for the warm window.
+			nextStatus := "Scheduled"
+			var scaledAt *time.Time
+			if cur == nil || cur.Status != "Scheduled" {
+				if liveReplicas, exists, ierr := drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot); ierr == nil && (!exists || liveReplicas <= targetReplicas) {
+					nextStatus = "ScaledDown"
+					ts := e.now()
+					scaledAt = &ts
+				}
 			}
 			e.lockedCAS(ctx, t, a.digest, func(_ store.Record, s *v.TargetState) bool {
 				if !idleSlotEligible(s, a) {
@@ -158,8 +181,9 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 					SourceRunID:      a.state.LastRelease,
 					PreviousReplicas: prev.Replicas,
 					TargetReplicas:   targetReplicas,
-					Status:           "Scheduled",
+					Status:           nextStatus,
 					WarmUntil:        warmUntil,
+					ScaledAt:         scaledAt,
 				}
 				return true
 			})
@@ -172,96 +196,95 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 			req(now.Before(cur.LastAttemptAt.Add(retryAfter)), nil)
 		}
 
+		// Hold the per-target lock across arming "ScalingDown" and the
+		// Kubernetes scale write so a concurrent release or historical rollback
+		// cannot race with idle-slot scale-down on the same Deployment slot.
+		defer e.unlockTarget(e.lockTarget(t))
 		ct.Check(e.stillLeader(ctx))
 
-		recordOutcome := func(status, errCode string) {
+		row, s := ct.Must2(e.target(ctx, t, false))
+		_, curDigest := ct.Must2(e.appSpec(ctx, t))
+		req(curDigest != a.digest || !idleSlotEligible(&s, a), nil)
+
+		updateOutcome := func(status, errCode string) {
 			ts := e.now()
-			e.lockedCAS(ctx, t, a.digest, func(_ store.Record, s *v.TargetState) bool {
-				if !idleSlotEligible(s, a) {
-					return false
-				}
-				prevStatus, prevErr := "", ""
-				if s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation && s.IdleSlot.Slot == prev.Slot {
-					prevStatus, prevErr = s.IdleSlot.Status, s.IdleSlot.Error
-				}
-				next := &v.IdleSlotState{
-					Slot:             prev.Slot,
-					Version:          prev.Version,
-					Generation:       a.state.Generation,
-					SourceRunID:      a.state.LastRelease,
-					PreviousReplicas: prev.Replicas,
-					TargetReplicas:   targetReplicas,
-					Status:           status,
-					WarmUntil:        warmUntil,
-					LastAttemptAt:    &ts,
-					Error:            errCode,
-				}
-				if status == "ScaledDown" {
-					next.ScaledAt = &ts
-				}
-				s.IdleSlot = next
-				shouldEmit := status == "ScaledDown" && prevStatus != "ScaledDown" || status == "Blocked" && (prevStatus != "Blocked" || prevErr != errCode)
-				e.emitIf(shouldEmit, ctx, t, &s.Feed, v.DeliveryEvent{
-					Type:    "application.idle_slot_scaled",
-					RunID:   a.state.LastRelease,
-					Version: prev.Version,
-					Status:  status,
-					Code:    errCode,
-					Summary: &v.EventSummary{
-						Action:    "scale_down",
-						Resource:  "Deployment/" + prev.Slot.Deployment,
-						Automatic: true,
-					},
-				})
-				return true
-			})
-		}
-
-		liveReplicas, exists, ierr := drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot)
-		if ierr != nil {
-			ct.Check(ctx.Err())
-			code := cmp.Or(ct.Deref(clientFault(ierr)).Code, "IDLE_SLOT_BLOCKED")
-			recordOutcome("Blocked", code)
-			return
-		}
-		if !exists || liveReplicas <= targetReplicas {
-			recordOutcome("ScaledDown", "")
-			return
-		}
-
-		// Persist ScalingDown intent BEFORE writing to Kubernetes so a crash
-		// mid-write still causes historical rollback to scale the slot back up.
-		armed := false
-		e.lockedCAS(ctx, t, a.digest, func(_ store.Record, s *v.TargetState) bool {
-			if !idleSlotEligible(s, a) {
-				return false
+			priorSeq := s.Feed.Sequence
+			prevStatus, prevErr := "", ""
+			if s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation && s.IdleSlot.Slot == prev.Slot {
+				prevStatus, prevErr = s.IdleSlot.Status, s.IdleSlot.Error
 			}
-			ts := e.now()
-			s.IdleSlot = &v.IdleSlotState{
+			next := &v.IdleSlotState{
 				Slot:             prev.Slot,
 				Version:          prev.Version,
 				Generation:       a.state.Generation,
 				SourceRunID:      a.state.LastRelease,
 				PreviousReplicas: prev.Replicas,
 				TargetReplicas:   targetReplicas,
-				Status:           "ScalingDown",
+				Status:           status,
 				WarmUntil:        warmUntil,
 				LastAttemptAt:    &ts,
+				Error:            errCode,
 			}
-			armed = true
-			return true
-		})
-		req(!armed, nil)
+			if status == "ScaledDown" {
+				next.ScaledAt = &ts
+			}
+			s.IdleSlot = next
+			shouldEmit := status == "ScaledDown" && prevStatus != "ScaledDown" || status == "Blocked" && (prevStatus != "Blocked" || prevErr != errCode)
+			e.emitIf(shouldEmit, ctx, t, &s.Feed, v.DeliveryEvent{
+				Type:    "application.idle_slot_scaled",
+				RunID:   a.state.LastRelease,
+				Version: prev.Version,
+				Status:  status,
+				Code:    errCode,
+				Summary: &v.EventSummary{
+					Action:    "scale_down",
+					Resource:  "Deployment/" + prev.Slot.Deployment,
+					Automatic: true,
+				},
+			})
+			row = ct.Must(e.updateTarget(ctx, row, s, priorSeq))
+		}
+
+		opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		liveReplicas, exists, ierr := drv.InspectIdleSlot(opCtx, a.spec, *a.state.Stable, prev.Slot)
+		if ierr != nil {
+			ct.Check(ctx.Err())
+			code := cmp.Or(ct.Deref(clientFault(ierr)).Code, "IDLE_SLOT_BLOCKED")
+			updateOutcome("Blocked", code)
+			return
+		}
+		if !exists || liveReplicas <= targetReplicas {
+			updateOutcome("ScaledDown", "")
+			return
+		}
+
+		// Persist ScalingDown intent BEFORE writing to Kubernetes so a crash
+		// mid-write still causes historical rollback to scale the slot back up.
+		ts := e.now()
+		priorSeq := s.Feed.Sequence
+		s.IdleSlot = &v.IdleSlotState{
+			Slot:             prev.Slot,
+			Version:          prev.Version,
+			Generation:       a.state.Generation,
+			SourceRunID:      a.state.LastRelease,
+			PreviousReplicas: prev.Replicas,
+			TargetReplicas:   targetReplicas,
+			Status:           "ScalingDown",
+			WarmUntil:        warmUntil,
+			LastAttemptAt:    &ts,
+		}
+		row = ct.Must(e.updateTarget(ctx, row, s, priorSeq))
 
 		ct.Check(e.stillLeader(ctx))
 		marker := fmt.Sprintf("idle-scale-g%s", strconv.FormatInt(a.state.Generation, 10))
-		if _, serr := drv.ScaleIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot, targetReplicas, marker); serr != nil {
+		if _, serr := drv.ScaleIdleSlot(opCtx, a.spec, *a.state.Stable, prev.Slot, targetReplicas, marker); serr != nil {
 			ct.Check(ctx.Err())
 			code := cmp.Or(ct.Deref(clientFault(serr)).Code, "IDLE_SLOT_BLOCKED")
-			recordOutcome("Blocked", code)
+			updateOutcome("Blocked", code)
 			return
 		}
-		recordOutcome("ScaledDown", "")
+		updateOutcome("ScaledDown", "")
 	})
 }
 

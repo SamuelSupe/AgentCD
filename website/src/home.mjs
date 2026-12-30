@@ -19,11 +19,11 @@ export function home({ version, report, locale }) {
       t('蓝绿一次切换，灰度逐档放量。Agent 核对每档指标后再做决定。', 'Switch traffic in one step or have the agent review each canary stage.')],
     ['/docs/maintenance/#保留策略', t('制品与历史归档', 'Artifact retention'),
       t('按策略归档旧版本和任务，保留稳定版与回退所需的制品。', 'Archive older versions and runs while protecting the artifacts needed for rollback.')],
-    ['/docs/onboarding/#审核-exec-启动探针', t('审核启动探针', 'Review startup probes'),
-      t('按摘要核验已有的 exec 启动探针，保留发布历史，确认时无需重启 Pod。', 'Verify an existing exec startup probe by digest. Keep running Pods and release history intact.')]
+    ['/docs/stateful/', t('有状态与清单包交付', 'Stateful & bundle delivery'),
+      t('AI 零写权起草与评估，人类把关 StatefulSet、Operator CR、DaemonSet 与 OCI 清单包。', 'Zero-write AI copilots draft and assess while humans gate StatefulSets, Operator CRs, DaemonSets and OCI bundles.')]
   ]
   const title = t('面向 AI Agent 的持续交付系统', 'Continuous delivery for AI agents')
-  const description = t('AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上发布无状态应用，支持渐进式发布、自动回退、事件订阅和漂移修复。', 'AgentCD lets AI agents deploy stateless apps on Kubernetes through the CLI, MCP, or HTTP, with staged rollouts, automatic rollback, application events, and drift repair.')
+  const description = t('AgentCD 让 AI Agent 通过 CLI、MCP 或 HTTP 在 Kubernetes 上安全交付无状态应用、人类把关的有状态服务和不可变 OCI 清单包，支持渐进式发布、回退、事件订阅和漂移修复。', 'AgentCD lets AI agents deliver stateless apps, human-gated stateful workloads, and immutable OCI manifest bundles on Kubernetes through the CLI, MCP, or HTTP, with staged rollouts, rollback, events, and drift repair.')
   const content = `<main id="main">
     <section class="hero shell">
       <div class="hero-copy">

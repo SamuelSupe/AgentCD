@@ -37,7 +37,7 @@ func statefulReviewReplies() map[string]json.RawMessage {
 		"agent_inbox": json.RawMessage(`{"items":[{"target":{"namespace":"data","app":"redis"},"pending":[{"type":"decision","status":"WaitingDecision","runId":"run-sts-1","stepId":"reviewPartition-0","iteration":1,"deadline":"2026-12-30T04:30:00Z"}]}]}`),
 		"app_inspect": json.RawMessage(`{
 			"target":{"namespace":"data","app":"redis"},
-			"state":"active",
+			"state":{"mode":"active","generation":1},
 			"appDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"windowOpen":true,
 			"rollbackScope":"FreezeOnlyDataIrreversible",

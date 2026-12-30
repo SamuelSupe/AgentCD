@@ -15,6 +15,7 @@ import (
 	c "agentcd/internal/contract"
 	"agentcd/internal/store"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -53,14 +54,16 @@ func bundleApplyTier(kind string) int {
 		return 1
 	case "ClusterRoleBinding", "RoleBinding":
 		return 2
-	case "ConfigMap", "ExternalSecret", "SecretStore", "ClusterSecretStore", "StorageClass", "PriorityClass", "ResourceQuota", "LimitRange":
+	case "ConfigMap", "SecretStore", "ClusterSecretStore", "StorageClass", "PriorityClass", "ResourceQuota", "LimitRange":
 		return 3
-	case "Service", "PodDisruptionBudget", "NetworkPolicy":
+	case "ExternalSecret":
 		return 4
-	case "Gateway", "HTTPRoute", "GRPCRoute", "ReferenceGrant", "Ingress", "IngressClass":
+	case "Service", "PodDisruptionBudget", "NetworkPolicy":
 		return 5
-	default:
+	case "Gateway", "HTTPRoute", "GRPCRoute", "ReferenceGrant", "Ingress", "IngressClass":
 		return 6
+	default:
+		return 7
 	}
 }
 
@@ -627,35 +630,36 @@ func bundleIndependent(o *obj, app string) bool {
 	return len(o.GetOwnerReferences()) == 0 && (label == "" || label == app)
 }
 
-func (k *Kubernetes) claimBundleBinding(ctx context.Context, bundle v.ManifestBundle, gvk v.GVK, ns, name, liveUID string, created bool) error {
+func (k *Kubernetes) claimBundleBinding(ctx context.Context, bundle v.ManifestBundle, gvk v.GVK, ns, name, liveUID string, created bool) (store.Record, bool, error) {
 	if k.DB == nil {
-		return nil
+		return store.Record{}, false, nil
 	}
 	r, bindName := bundleBindingKey(gvk, ns, name)
 	rec, err := store.Ensure(ctx, k.DB, store.Bindings, bindName, v.Binding{Target: bundle.Target, Resource: r})
 	if err != nil {
-		return err
+		return store.Record{}, false, err
 	}
 	var st v.BindingState
 	if err := rec.Decode(nil, &st); err != nil {
-		return err
+		return store.Record{}, false, err
 	}
 	if !bundleBindingMatches(st, gvk, ns) {
-		return v.Err(409, v.CodeOwnershipConflict, "%s already binds %s", r, st.BundleGVK)
+		return store.Record{}, false, v.Err(409, v.CodeOwnershipConflict, "%s already binds %s", r, st.BundleGVK)
 	}
 	if st.RetiredUID != "" && liveUID != "" && !created {
-		return v.Err(409, v.CodeOwnershipConflict, "%s was replaced after prune", r)
+		return store.Record{}, false, v.Err(409, v.CodeOwnershipConflict, "%s was replaced after prune", r)
 	}
 	if st.UID != "" && liveUID != "" && st.UID != liveUID && !created {
-		return v.Err(409, "UID_CHANGED", "%s was removed or replaced", r)
+		return store.Record{}, false, v.Err(409, "UID_CHANGED", "%s was removed or replaced", r)
 	}
 	if liveUID != "" && (st.UID != liveUID || st.BundleGVK != gvk || st.BundleNamespace != ns) {
 		next := v.BindingState{UID: liveUID, Created: created || st.UID == liveUID && st.Created, BundleGVK: gvk, BundleNamespace: ns}
-		if _, err := k.DB.Update(ctx, store.Bindings, rec, next); err != nil {
-			return err
+		if rec, err = k.DB.Update(ctx, store.Bindings, rec, next); err != nil {
+			return store.Record{}, false, err
 		}
+		return rec, false, nil
 	}
-	return nil
+	return rec, liveUID == "" && st.UID == "" && st.RetiredUID == "", nil
 }
 
 // The UID is bound before converting a successful POST to Apply ownership.
@@ -669,7 +673,7 @@ func bundlePendingCreation(live *obj, fm string) bool {
 // A POST is create-only but records Update ownership. Convert just this
 // manager to Apply so later SSA omission removes fields from the first
 // version, too. A retry can complete an interrupted conversion.
-func bundleApplyOwnership(ctx context.Context, cl dynamic.ResourceInterface, live *obj, fm, app string) (*obj, error) {
+func (k *Kubernetes) bundleApplyOwnership(ctx context.Context, cl dynamic.ResourceInterface, manifest, live *obj, fm, app string) (*obj, error) {
 	originalUID := live.GetUID()
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if !bundlePendingCreation(live, fm) {
@@ -682,14 +686,23 @@ func bundleApplyOwnership(ctx context.Context, cl dynamic.ResourceInterface, liv
 		updated, err := cl.Patch(ctx, live.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
 		if apierrors.IsConflict(err) {
 			// The conversion patch tests resourceVersion. A status-only
-			// update may race it, but never follow a different object.
+			// update or controller-allocated fields may race it, but never
+			// follow a different object or an external edit to managed fields.
 			fresh, getErr := cl.Get(ctx, live.GetName(), metav1.GetOptions{})
 			if getErr != nil {
 				return getErr
 			}
 			before := bundleObjectDigest(live)
-			if fresh.GetUID() != originalUID || !unowned(fresh, app) || bundleReviewedDigest(fresh, before) != before {
+			if fresh.GetUID() != originalUID || !unowned(fresh, app) {
 				return drift(res(live.GetKind(), live.GetName()), "object changed after creation")
+			}
+			if digest := bundleReviewedDigest(fresh, before); digest != before {
+				if manifest == nil {
+					return drift(res(live.GetKind(), live.GetName()), "object changed after creation")
+				}
+				if err := k.verifyBundleWrite(ctx, manifest, fresh, fm, digest); err != nil {
+					return err
+				}
 			}
 			live = fresh
 		} else if err == nil {
@@ -862,6 +875,7 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 				prev.Add("block", conflict.Code, conflict.Message)
 				continue
 			}
+			_, bindName := bundleBindingKey(old.GVK, old.Namespace, old.Name)
 			live, gerr := k.getBundleObject(ctx, gvk, old.Namespace, old.Name)
 			if gerr != nil {
 				return v.BundlePreview{}, gerr
@@ -869,9 +883,23 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 			if live == nil {
 				continue
 			}
+			if del(live) {
+				prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("prune target %s/%s is currently being deleted", old.GVK.Kind, old.Name))
+				continue
+			}
 			if !bundleIndependent(live, bundle.Target.App) {
 				prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("cannot prune %s %s/%s with a different owner", old.GVK, old.Namespace, old.Name))
 				continue
+			}
+			if old.UID != "" && uid(live) != old.UID {
+				prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("prune target %s/%s UID changed since last bundle release", old.GVK.Kind, old.Name))
+				continue
+			}
+			if k.DB != nil {
+				if ownState, bound := bindings.own[bindName]; !bound || ownState.UID == "" || ownState.UID != uid(live) || ownState.RetiredUID != "" {
+					prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("prune target %s/%s binding changed or missing", old.GVK.Kind, old.Name))
+					continue
+				}
 			}
 			if nextUIDs[uid(live)] {
 				prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("prune target %s/%s aliases an applied object", old.GVK.Kind, old.Name))
@@ -1017,7 +1045,7 @@ func (k *Kubernetes) BundleAdopt(ctx context.Context, bundle v.ManifestBundle, v
 		Resources: make([]v.BundleManifestDigest, 0, len(prev.Diffs)),
 	}
 	for _, d := range prev.Diffs {
-		if err := k.claimBundleBinding(ctx, bundle, d.GVK, d.Namespace, d.Name, d.UID, false); err != nil {
+		if _, _, err := k.claimBundleBinding(ctx, bundle, d.GVK, d.Namespace, d.Name, d.UID, false); err != nil {
 			return v.BundleVersionRef{}, err
 		}
 		ref.Resources = append(ref.Resources, v.BundleManifestDigest{
@@ -1151,12 +1179,21 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 				return summary, drift(res(vg.Kind, name), "object changed after preview")
 			}
 		}
-		if err := k.claimBundleBinding(ctx, bundle, vg, ns, name, uid(live), pendingCreate); err != nil {
+		claimRec, emptyClaim, err := k.claimBundleBinding(ctx, bundle, vg, ns, name, uid(live), pendingCreate)
+		if err != nil {
 			return summary, err
+		}
+		releaseEmptyClaim := func() {
+			if emptyClaim && k.DB != nil {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				_ = k.DB.Delete(cleanup, store.Bindings, claimRec)
+			}
 		}
 
 		cl, _, err := k.dynamicClient(gvk, ns)
 		if err != nil {
+			releaseEmptyClaim()
 			return summary, err
 		}
 		applied := live
@@ -1167,24 +1204,45 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 				setMarker(m, marker)
 			}
 			applied, err = cl.Create(ctx, m, metav1.CreateOptions{FieldManager: fm})
-			if apierrors.IsAlreadyExists(err) {
-				return summary, v.Err(409, v.CodeOwnershipConflict, "%s/%s appeared after the create check", vg.Kind, name)
-			}
 			if err != nil {
+				if definitive(err) {
+					releaseEmptyClaim()
+				}
+				if apierrors.IsAlreadyExists(err) {
+					return summary, v.Err(409, v.CodeOwnershipConflict, "%s/%s appeared after the create check", vg.Kind, name)
+				}
 				return summary, err
 			}
-			if err := k.claimBundleBinding(ctx, bundle, vg, ns, name, uid(applied), true); err != nil {
+			if _, _, err := k.claimBundleBinding(ctx, bundle, vg, ns, name, uid(applied), true); err != nil {
 				return summary, err
 			}
 		}
-		applied, err = bundleApplyOwnership(ctx, cl, applied, fm, bundle.Target.App)
+		applied, err = k.bundleApplyOwnership(ctx, cl, c.Pick(live == nil || alreadyApplied, m, nil), applied, fm, bundle.Target.App)
 		if err != nil {
 			return summary, err
 		}
 		if live != nil && !alreadyApplied {
-			m.SetUID(applied.GetUID())
-			m.SetResourceVersion(applied.GetResourceVersion())
-			applied, err = k.ssaPatchObject(ctx, m, fm, false, marker)
+			beforeRVDigest := bundleObjectDigest(applied)
+			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					fresh, gerr := cl.Get(ctx, name, metav1.GetOptions{})
+					if gerr != nil || uid(fresh) != uid(live) || del(fresh) || !unowned(fresh, bundle.Target.App) || bundleObjectDigest(fresh) != beforeRVDigest {
+						break
+					}
+					applied = fresh
+				}
+				m.SetUID(applied.GetUID())
+				m.SetResourceVersion(applied.GetResourceVersion())
+				var patched *obj
+				patched, err = k.ssaPatchObject(ctx, m, fm, false, marker)
+				if err == nil {
+					applied = patched
+					break
+				}
+				if !apierrors.IsConflict(err) {
+					break
+				}
+			}
 			if err != nil {
 				return summary, err
 			}
@@ -1227,6 +1285,39 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 			AfterDigest:  afterDigest,
 			Op:           op,
 		})
+		if bundle.WaitReady && i+1 < len(ordered) && (gvk.Group == "apiextensions.k8s.io" && gvk.Kind == "CustomResourceDefinition" || gvk.Group == "" && gvk.Kind == "Namespace") {
+			checks := bundleHealthChecks(bundle)
+			itemChecks := checks[bundleKey{vg, ns, name}]
+			for {
+				cur, gerr := k.getBundleObject(ctx, gvk, ns, name)
+				if gerr != nil {
+					return summary, gerr
+				}
+				if cur == nil || del(cur) || appliedUID == "" || uid(cur) != appliedUID {
+					return summary, drift(res(vg.Kind, name), "object removed or replaced during bundle verification")
+				}
+				if !unowned(cur, bundle.Target.App) {
+					return summary, v.Err(409, v.CodeOwnershipConflict, "%s %s/%s ownership changed during bundle verification", vg, ns, name)
+				}
+				ready, rerr := bundleObjectReady(cur, itemChecks)
+				if rerr != nil {
+					return summary, rerr
+				}
+				if ready {
+					if gvk.Group == "apiextensions.k8s.io" && gvk.Kind == "CustomResourceDefinition" {
+						if resetter, ok := k.Mapper.(meta.ResettableRESTMapper); ok {
+							resetter.Reset()
+						}
+					}
+					break
+				}
+				summary.Pending = fmt.Sprintf("%s %s/%s", vg, ns, name)
+				if !until(ctx, cmp.Or(k.PollInterval, 500*time.Millisecond)) {
+					return summary, ctx.Err()
+				}
+			}
+			summary.Pending = ""
+		}
 	}
 
 	if bundle.WaitReady || len(pruneList) != 0 {
@@ -1259,7 +1350,7 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 		// happened between DELETE and persisting the retired UID.
 		_, key := bundleBindingKey(item.GVK, item.Namespace, item.Name)
 		prior := bindings.own[key]
-		if deleted || recovering && item.UID != "" && (prior.RetiredUID == item.UID || prior.UID == item.UID) {
+		if deleted || item.UID != "" && (prior.RetiredUID == item.UID || prior.UID == item.UID) {
 			summary.Pruned++
 			item.Op = v.BundleOpPrune
 			summary.Diffs = append(summary.Diffs, item)
@@ -1299,14 +1390,18 @@ func (k *Kubernetes) BundleRollback(ctx context.Context, bundle v.ManifestBundle
 			if isProtectedKindOrResource(cur.GVK.Kind, "") || isForbiddenSecretGVK(schemaFromGVK(cur.GVK)) {
 				continue
 			}
-			toPrune = append(toPrune, v.BundleResourceDiff{
+			diff := v.BundleResourceDiff{
 				GVK:          cur.GVK,
 				Namespace:    cur.Namespace,
 				Name:         cur.Name,
 				UID:          cur.UID,
 				BeforeDigest: cur.Digest,
 				Op:           v.BundleOpPrune,
-			})
+			}
+			if _, _, verr := k.validateBundlePruneTarget(bundle, diff); verr != nil {
+				continue
+			}
+			toPrune = append(toPrune, diff)
 		}
 	}
 

@@ -563,8 +563,12 @@ func TestDiscoverSingleReplicaStatefulSetAndPolicyActions(t *testing.T) {
 		case "data-node-agent-policy.yaml":
 			sawDSPolicy = true
 			rules := doc["spec"].(map[string]any)["rules"].([]any)
-			humanActions := rules[1].(map[string]any)["actions"].([]any)
-			for _, req := range []string{"daemonPatch", "daemonWave", "decision"} {
+			ciActions := rules[0].(map[string]any)["actions"].([]any)
+			if !slices.ContainsFunc(ciActions, func(x any) bool { return x == "register" }) {
+				t.Fatalf("DaemonSet CI policy rule missing 'register' action: %v", ciActions)
+			}
+			humanActions := rules[2].(map[string]any)["actions"].([]any)
+			for _, req := range []string{"daemonPatch", "daemonWave", "decision", "cancel", "resolve", "operation"} {
 				if !slices.ContainsFunc(humanActions, func(x any) bool { return x == req }) {
 					t.Fatalf("DaemonSet human policy rule missing required action %q: %v", req, humanActions)
 				}

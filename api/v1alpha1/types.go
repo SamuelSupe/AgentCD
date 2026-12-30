@@ -1398,8 +1398,36 @@ func unwrap(x any) any {
 	if p, ok := x.(Patch); ok {
 		x = map[string]any(p)
 	}
-	if rv := reflect.ValueOf(x); !rv.IsValid() || (rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil() {
+	if x == nil {
 		return nil
+	}
+	switch v := x.(type) {
+	case map[string]any:
+		if v == nil {
+			return nil
+		}
+		return v
+	case map[string]string:
+		if v == nil {
+			return nil
+		}
+		return v
+	case string, bool, int, int64, float64, json.Number:
+		return x
+	}
+	rv := reflect.ValueOf(x)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+		x = rv.Interface()
+	}
+	if (rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil() {
+		return nil
+	}
+	if p, ok := x.(Patch); ok {
+		return map[string]any(p)
 	}
 	return x
 }
@@ -1413,6 +1441,12 @@ func jsonNum(x any) (i int64, f float64, k int) {
 		}
 	} else if rv := reflect.ValueOf(x); rv.CanInt() {
 		return rv.Int(), 0, 1
+	} else if rv.CanUint() {
+		u := rv.Uint()
+		if u <= 1<<63-1 {
+			return int64(u), 0, 1
+		}
+		f, k = float64(u), 2
 	} else if rv.CanFloat() {
 		f, k = rv.Float(), 2
 	}
@@ -1436,11 +1470,15 @@ func JSONEqual(a, b any) bool {
 		if y, ok := b.(map[string]any); ok {
 			return maps.EqualFunc(x, y, JSONEqual)
 		}
-		y, ok := b.(map[string]string)
-		return ok && maps.EqualFunc(y, x, func(s string, v any) bool { return v == s })
+		if y, ok := b.(map[string]string); ok {
+			return maps.EqualFunc(y, x, func(s string, v any) bool { return v == s })
+		}
+		return Digest(a) == Digest(b)
 	case map[string]string:
-		y, ok := b.(map[string]string)
-		return ok && maps.Equal(x, y)
+		if y, ok := b.(map[string]string); ok {
+			return maps.Equal(x, y)
+		}
+		return Digest(a) == Digest(b)
 	}
 	if ra, rb := reflect.ValueOf(a), reflect.ValueOf(b); ra.Kind() == reflect.Slice && rb.Kind() == reflect.Slice {
 		eq := ra.Len() == rb.Len()

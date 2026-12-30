@@ -87,7 +87,7 @@ AgentCD 控制面（安全护栏与执行器）
   4. 进入 review100 门禁：AI Agent 查观测平台核验真实业务 ──▶ 达标转正 / 异常逆序切回原选择器
 ```
 
-这一路径在 AgentCD 1.1.6 中原生覆盖两类最常见存量架构：
+这一路径在 AgentCD 1.2.0 中原生覆盖以下存量架构（有状态服务与静态基础设施清单包详见[有状态交付与清单包](stateful.md)）：
 1. **单端口 Ingress + `ClusterIP` Service**：上层 NGINX/ALB Ingress 保持指向原 `Service` 名称与端口不变，AgentCD 只负责背后双槽与 Service selector 切换。支持数字或命名 `targetPort`，见 [shipping.yaml](../../examples/onboarding/shipping.yaml)。
 2. **多端口 / 已有 `LoadBalancer` Service**：通过 `spec.ports`（1 至 8 个命名 TCP 端口）与 `spec.services`（1 至 8 个 Service）原地接管已有 `ClusterIP` 和 `LoadBalancer` Service（绝不新建 LB，不改 `nodePort` 与云厂商注解）；若启用了 `externalTrafficPolicy: Local`，切流前自动按 `localTrafficMode`（`requireOverlap` / `preserveNodes` / `anyNode`）校验节点覆盖，见[多端口与 LoadBalancer 蓝绿接管](onboarding.md#多端口与-loadbalancer-蓝绿接管)与 [rgnix.yaml](../../examples/onboarding/rgnix.yaml)。
 

@@ -186,7 +186,7 @@ func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTr
 			failure(w, r, v.Err(413, "COMMAND_TOO_LARGE", "body exceeds %d bytes", v.MaxCommand))
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Body != nil {
+		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, v.MaxCommand)
 		}
 		relay, cancel := context.WithCancel(r.Context())

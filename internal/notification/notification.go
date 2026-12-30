@@ -133,9 +133,8 @@ func (d *Dispatcher) track(id string, active bool) {
 		d.pendingMu.Lock()
 		contract.PutIf(d.pending, active, id, true)
 		contract.DoIf(!active, func() { delete(d.pending, id) })
-		n := len(d.pending)
+		d.Telemetry.PendingNotices(context.Background(), len(d.pending))
 		d.pendingMu.Unlock()
-		d.Telemetry.PendingNotices(context.Background(), n)
 	})
 }
 func (d *Dispatcher) Enqueue(id string) {
@@ -237,15 +236,27 @@ func warningEvents(events coretyped.EventInterface, namespace string) func(conte
 		ev := &core.Event{ObjectMeta: metav1.ObjectMeta{Name: n.RunID + ".circuit", Namespace: namespace}, Source: core.EventSource{Component: "agentcd"}, InvolvedObject: core.ObjectReference{APIVersion: v.Group + "/" + v.Version, Kind: "WorkflowRun", Namespace: namespace, Name: n.RunID, UID: types.UID(uid)}, Type: core.EventTypeWarning, Reason: "ReleaseCircuitOpened", FirstTimestamp: at, LastTimestamp: at, Count: 1, Message: fmt.Sprintf("%s %s at %s. Policy action %s. Inspect run %s.", n.Target.String(), n.Code, n.StepID, n.Action, n.RunID)}
 		if _, err := events.Create(ctx, ev, metav1.CreateOptions{}); apierrors.IsAlreadyExists(err) {
 			if cur, gerr := events.Get(ctx, ev.Name, metav1.GetOptions{}); gerr != nil {
-				return string(apierrors.ReasonForError(gerr))
+				return eventErrorReason(gerr)
 			} else if cur.InvolvedObject != ev.InvolvedObject || cur.Reason != ev.Reason || cur.Message != ev.Message || cur.Type != ev.Type {
 				return "EventConflict"
 			}
 		} else if err != nil {
-			return string(apierrors.ReasonForError(err))
+			return eventErrorReason(err)
 		}
 		return ""
 	}
+}
+func eventErrorReason(err error) string {
+	if r := string(apierrors.ReasonForError(err)); r != "" {
+		return r
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "Canceled"
+	}
+	return "TransportError"
 }
 func LoadEventWebhook(path string) (w *Webhook, err error) {
 	if path == "" {
@@ -809,22 +820,37 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 		} else {
 			creds, perr = parseCredFields(body.URL, body.SigningSecret, body.Token, body.CAPEM, strconv.FormatBool(body.UseSystemRoots), strconv.FormatBool(body.AllowUnsigned), v.Hash(string(data))[:16])
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		perr = ErrSecretUnavailable
 	} else if sub, serr := r.root.OpenRoot(secretRef); serr == nil {
 		defer sub.Close()
-		readOpt := func(k string) string {
+		readOpt := func(k string) (string, error) {
 			b, e := readRootFile(sub, k, 64<<10)
 			if e != nil {
-				return ""
+				if errors.Is(e, os.ErrNotExist) {
+					return "", nil
+				}
+				return "", ErrSecretUnavailable
 			}
-			return string(b)
+			return string(b), nil
 		}
-		u := readOpt("url")
-		sign := readOpt("signingSecret")
-		tok := readOpt("token")
-		ca := readOpt("caPEM")
-		sys := readOpt("useSystemRoots")
-		uns := readOpt("allowUnsigned")
-		creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca + "\x00" + sys + "\x00" + uns)[:16])
+		var u, sign, tok, ca, sys, uns string
+		var rerr error
+		for _, field := range []struct {
+			name string
+			dst  *string
+		}{
+			{"url", &u}, {"signingSecret", &sign}, {"token", &tok},
+			{"caPEM", &ca}, {"useSystemRoots", &sys}, {"allowUnsigned", &uns},
+		} {
+			if *field.dst, rerr = readOpt(field.name); rerr != nil {
+				perr = rerr
+				break
+			}
+		}
+		if perr == nil {
+			creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca + "\x00" + sys + "\x00" + uns)[:16])
+		}
 	} else {
 		perr = ErrSecretUnavailable
 	}

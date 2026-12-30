@@ -56,17 +56,40 @@ type reviewCaller interface {
 type reviewSnapshot struct {
 	Target   v.Target
 	Inspect  *reviewInspectDoc
+	Bundle   *reviewBundleInspectDoc
 	Approval *reviewApprovalDoc
 	Context  *reviewContextDoc
 	Now      time.Time
 }
 
+type reviewAppState struct {
+	v.ApplicationState
+}
+
+func (s *reviewAppState) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var mode string
+		if err := json.Unmarshal(data, &mode); err != nil {
+			return err
+		}
+		s.Mode = mode
+		return nil
+	}
+	return json.Unmarshal(data, &s.ApplicationState)
+}
+
 type reviewInspectDoc struct {
-	Target        v.Target `json:"target"`
-	State         string   `json:"state"`
-	AppDigest     string   `json:"appDigest"`
-	WindowOpen    *bool    `json:"windowOpen"`
-	RollbackScope string   `json:"rollbackScope"`
+	Target        v.Target       `json:"target"`
+	State         reviewAppState `json:"state"`
+	AppDigest     string         `json:"appDigest"`
+	ActiveRunID   string         `json:"activeRunId"`
+	RunState      string         `json:"runState"`
+	WindowOpen    *bool          `json:"windowOpen"`
+	RollbackScope string         `json:"rollbackScope"`
 	Application   struct {
 		Strategy          string `json:"strategy"`
 		DataCompatibility string `json:"dataCompatibility"`
@@ -87,6 +110,15 @@ type reviewInspectDoc struct {
 		} `json:"approval"`
 	} `json:"application"`
 	Live map[string]any `json:"live"`
+}
+
+type reviewBundleInspectDoc struct {
+	Target     v.Target         `json:"target"`
+	State      v.BundleState    `json:"state"`
+	SpecDigest string           `json:"specDigest"`
+	WindowOpen *bool            `json:"windowOpen"`
+	Approval   v.ApprovalPolicy `json:"approval"`
+	Live       map[string]any   `json:"live"`
 }
 
 type reviewApprovalDoc struct {
@@ -471,14 +503,33 @@ func runReviewShow(ctx context.Context, argv []string, caller reviewCaller, out 
 func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, runID string, now time.Time) (reviewSnapshot, error) {
 	snap := reviewSnapshot{Target: target, Now: now}
 
+	var appInspectErr error
 	if op, ok := contract.Lookup("app_inspect"); ok {
 		raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, View: "all"})
 		if err != nil {
-			return snap, err
-		}
-		var doc reviewInspectDoc
-		if json.Unmarshal(raw, &doc) == nil {
+			var fault *v.Error
+			if !errors.As(err, &fault) || fault.Status != 404 {
+				return snap, err
+			}
+			appInspectErr = err
+		} else {
+			var doc reviewInspectDoc
+			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+				return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode app_inspect response: %v", uerr)
+			}
 			snap.Inspect = &doc
+		}
+	}
+
+	if snap.Inspect == nil {
+		if op, ok := contract.Lookup("bundle_inspect"); ok {
+			if raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, View: "all"}); err == nil {
+				var doc reviewBundleInspectDoc
+				if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+					return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode bundle_inspect response: %v", uerr)
+				}
+				snap.Bundle = &doc
+			}
 		}
 	}
 
@@ -491,6 +542,10 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 		}
 	}
 
+	explicitRun := runID != ""
+	if runID == "" && snap.Inspect != nil && snap.Inspect.ActiveRunID != "" {
+		runID = snap.Inspect.ActiveRunID
+	}
 	if runID == "" {
 		if op, ok := contract.Lookup("agent_inbox"); ok {
 			if raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, View: "pending"}); err == nil {
@@ -502,7 +557,7 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 				if json.Unmarshal(raw, &page) == nil {
 					for _, item := range page.Items {
 						for _, w := range item.Pending {
-							if w.RunID != "" {
+							if w.RunID != "" && !contract.OneOf(w.Type, "drift", "health") {
 								runID = w.RunID
 								break
 							}
@@ -515,17 +570,32 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 			}
 		}
 	}
+	bundleFallbackRun := false
+	if runID == "" && snap.Bundle != nil && snap.Bundle.State.LastRunID != "" {
+		runID = snap.Bundle.State.LastRunID
+		bundleFallbackRun = true
+	}
 	if runID != "" {
 		if op, ok := contract.Lookup("run_context"); ok {
 			raw, err := c.Call(ctx, op, contract.Args{Input: v.Input{RunID: runID}, View: "full"})
 			if err != nil {
-				return snap, err
-			}
-			var doc reviewContextDoc
-			if json.Unmarshal(raw, &doc) == nil {
-				snap.Context = &doc
+				if !bundleFallbackRun {
+					return snap, err
+				}
+			} else {
+				var doc reviewContextDoc
+				if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+					if !bundleFallbackRun {
+						return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode run_context response: %v", uerr)
+					}
+				} else if !bundleFallbackRun || !doc.Finished {
+					snap.Context = &doc
+				}
 			}
 		}
+	}
+	if snap.Inspect == nil && snap.Bundle == nil && snap.Approval == nil && snap.Context == nil && !explicitRun && appInspectErr != nil {
+		return snap, appInspectErr
 	}
 	return snap, nil
 }
@@ -549,6 +619,9 @@ func (s reviewSnapshot) workloadKind() string {
 	}
 	if s.Inspect != nil && s.Inspect.Application.Workload != nil && s.Inspect.Application.Workload.Kind != "" {
 		return s.Inspect.Application.Workload.Kind
+	}
+	if s.Bundle != nil {
+		return "ManifestBundle"
 	}
 	return "Deployment"
 }
@@ -696,6 +769,10 @@ func renderDualPanelReview(snap reviewSnapshot) string {
 		apMode, reqHuman = snap.Inspect.Application.Approval.Mode, snap.Inspect.Application.Approval.RequireHuman
 		startUTC, endUTC = snap.Inspect.Application.Approval.StartUTC, snap.Inspect.Application.Approval.EndUTC
 		winOpen = snap.Inspect.WindowOpen
+	} else if snap.Bundle != nil {
+		apMode, reqHuman = snap.Bundle.Approval.Mode, snap.Bundle.Approval.RequireHuman
+		startUTC, endUTC = snap.Bundle.Approval.StartUTC, snap.Bundle.Approval.EndUTC
+		winOpen = snap.Bundle.WindowOpen
 	}
 	if apMode != "" || reqHuman || startUTC != "" {
 		fmt.Fprintf(&b, "Governance:        mode=%s  requireHuman=%t\n", cmp.Or(sanitizeTerminal(apMode, 24), "default"), reqHuman)

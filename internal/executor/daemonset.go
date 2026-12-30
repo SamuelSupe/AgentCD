@@ -32,6 +32,9 @@ func daemonStableReady(o *obj) bool {
 	if o.GetGeneration() > 0 && obsGen < o.GetGeneration() {
 		return false
 	}
+	if integer(o, "status", "numberMisscheduled") != 0 {
+		return false
+	}
 	desired := integer(o, "status", "desiredNumberScheduled")
 	if desired == 0 {
 		return true
@@ -130,8 +133,16 @@ func daemonTarget(ds *obj, name string, restoring bool) daemonPodTarget {
 	}
 	// Restoring a previous template creates a new generation. Untouched
 	// Pods already running that template still have their original number.
-	if !restoring && ds.GetGeneration() > 0 {
-		target.generation = strconv.FormatInt(ds.GetGeneration(), 10)
+	// On real Kubernetes, pod-template-generation tracks the template-only
+	// counter (deprecated.daemonset.template.generation), which diverges from
+	// metadata.generation whenever non-template spec fields (like updateStrategy)
+	// change.
+	if !restoring {
+		if tgen := ds.GetAnnotations()["deprecated.daemonset.template.generation"]; tgen != "" {
+			target.generation = tgen
+		} else if ds.GetGeneration() > 0 {
+			target.generation = strconv.FormatInt(ds.GetGeneration(), 10)
+		}
 	}
 	return target
 }
@@ -191,13 +202,23 @@ func (k *Kubernetes) prepareDaemonWave(ctx context.Context, t *Task) {
 	c.Ensure(daemonStrategyType(ds) == "OnDelete", v.Err(409, v.CodeUnsupportedResource, "DaemonSet updateStrategy.type must be OnDelete before wave rollout"))
 	verifyExpected(ds, r, t.Expected)
 	waveName := cmp.Or(a.Wave.Name, "wave")
+	contName := cmp.Or(a.Container, t.ApplicationContainer)
+	if contName == "" && t.Expected != nil {
+		for _, step := range t.Expected.Plan.Steps {
+			if step.Action.Type == "daemonPatch" && step.Action.Name == a.Name && step.Action.Container != "" {
+				contName = step.Action.Container
+				break
+			}
+		}
+	}
 	t.Op.ObservedUID = uid(ds)
 	t.Op.Change = &v.Change{
-		Resource: r,
-		UID:      uid(ds),
-		Marker:   t.Op.ID,
-		Before:   v.Patch{"wave": waveName},
-		After:    v.Patch{"wave": waveName},
+		Resource:  r,
+		UID:       uid(ds),
+		Container: contName,
+		Marker:    t.Op.ID,
+		Before:    v.Patch{"wave": waveName},
+		After:     v.Patch{"wave": waveName},
 	}
 }
 
@@ -216,7 +237,19 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy.type is no longer OnDelete"))
 	verifyExpected(ds, r, t.Expected)
 
-	target := daemonTarget(ds, cmp.Or(a.Container, t.ApplicationContainer), t.InRestore)
+	contName := cmp.Or(a.Container, t.ApplicationContainer)
+	if contName == "" && t.Op.Change != nil {
+		contName = t.Op.Change.Container
+	}
+	if contName == "" && t.Expected != nil {
+		for _, step := range t.Expected.Plan.Steps {
+			if step.Action.Type == "daemonPatch" && step.Action.Name == a.Name && step.Action.Container != "" {
+				contName = step.Action.Container
+				break
+			}
+		}
+	}
+	target := daemonTarget(ds, contName, t.InRestore)
 	c.Ensure(t.InRestore || a.Image == "" || a.Image == target.image, drift(r, "DaemonSet template image changed before wave rollout"))
 	generation := ds.GetGeneration()
 	wave := *a.Wave
@@ -252,7 +285,7 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	}
 
 	var allowedNodes map[string]bool
-	if len(wave.NodeSelector) > 0 {
+	if !t.InRestore && len(wave.NodeSelector) > 0 {
 		allowedNodes = k.matchingNodes(ctx, wave.NodeSelector)
 	}
 
@@ -401,15 +434,16 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 				continue
 			}
 			c.Ensure(!isProtectedKindOrResource(oldPod.GetKind(), ""), v.Err(403, v.CodeProtectedResource, "refusing to delete protected resource"))
-			if ready(node) {
+			wasReady := ready(node)
+			if wasReady {
 				unavailable++
 			}
 			oldUID := uid(oldPod)
 			derr := k.client(t.Target, "Pod").Delete(ctx, oldPod.GetName(), metav1.DeleteOptions{
 				Preconditions: &metav1.Preconditions{UID: new(oldPod.GetUID())},
 			})
-			if derr != nil && !apierrors.IsNotFound(derr) && !apierrors.IsConflict(derr) {
-				if definitive(derr) {
+			if derr != nil && !apierrors.IsNotFound(derr) {
+				if !apierrors.IsConflict(derr) && definitive(derr) {
 					failed[node] = true
 					allFailed := slices.Collect(maps.Keys(failed))
 					allFailed = append(allFailed, pending...)
@@ -419,6 +453,14 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 					t.Op.Result = daemonWaveResult(wave.Name, len(targetNodes), len(upgraded), allFailed)
 					c.Check(derr)
 				}
+				// Transient or 409 Conflict delete failure: re-queue the node
+				// and refresh Pod state on the next poll instead of marking it
+				// in-flight (which would deadlock an OnDelete DaemonSet).
+				if wasReady {
+					unavailable--
+				}
+				pending = append([]string{node}, pending...)
+				break
 			}
 			inFlight[node] = oldUID
 			dispatched = true
@@ -557,7 +599,7 @@ func (k *Kubernetes) observeDaemonStable(ctx context.Context, app v.Application,
 	if ct := container(o, app.Container, false); ct != nil {
 		img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
 		x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
-		x.ObservedVersion = c.Pick(x.ObservedImage == ref.Image && cfg == ref.ConfigMap, ref.Version, "")
+		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap), ref.Version, "")
 		x.diff(img != ref.Image, r, o, "image", ref.Image, img, false, false)
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)

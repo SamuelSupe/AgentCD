@@ -474,8 +474,9 @@ func StatefulPartitionPlan(app v.Application, art v.Artifact, bootstrap, reuse b
 		OnFailure: "pause",
 	})
 	postPart := app.Hooks.Spec("postPartition")
+	postPromote := app.Hooks.Spec("postPromote")
 	decFail := decisionOnFailure(app, bootstrap)
-	for _, part := range app.Partitions {
+	for i, part := range app.Partitions {
 		p.Steps = append(p.Steps,
 			v.Step{
 				ID:        fmt.Sprintf("partition-%d", part),
@@ -501,24 +502,24 @@ func StatefulPartitionPlan(app v.Application, art v.Artifact, bootstrap, reuse b
 				OnFailure: onFail,
 			})
 		}
+		if i == len(app.Partitions)-1 && postPromote != nil && (!bootstrap || postPromote.RunOnBootstrap) {
+			eff := EffectiveHook("postPromote", postPromote)
+			onFail := eff.OnFailure
+			if app.EffectiveDataCompatibility() == v.DataCompatibilityForwardOnly && onFail == "rollback" {
+				onFail = "pause"
+			}
+			p.Steps = append(p.Steps, v.Step{
+				ID:        HookStepID("postPromote"),
+				Action:    v.Action{Type: "job", Template: eff.Template},
+				Timeout:   eff.TimeoutSeconds,
+				OnFailure: onFail,
+			})
+		}
 		p.Steps = append(p.Steps, v.Step{
 			ID:        fmt.Sprintf("reviewPartition-%d", part),
 			Action:    v.Action{Type: "decision"},
 			Timeout:   risk.DecisionTimeoutSeconds,
 			OnFailure: decFail,
-		})
-	}
-	if hs := app.Hooks.Spec("postPromote"); hs != nil && (!bootstrap || hs.RunOnBootstrap) {
-		eff := EffectiveHook("postPromote", hs)
-		onFail := eff.OnFailure
-		if app.EffectiveDataCompatibility() == v.DataCompatibilityForwardOnly && onFail == "rollback" {
-			onFail = "pause"
-		}
-		p.Steps = append(p.Steps, v.Step{
-			ID:        HookStepID("postPromote"),
-			Action:    v.Action{Type: "job", Template: eff.Template},
-			Timeout:   eff.TimeoutSeconds,
-			OnFailure: onFail,
 		})
 	}
 	return p, Plan(p)
@@ -635,33 +636,32 @@ func DaemonWavePlan(app v.Application, art v.Artifact, bootstrap, reuse bool) (p
 		OnFailure: "pause",
 	})
 	decFail := decisionOnFailure(app, bootstrap)
+	postPromote := app.Hooks.Spec("postPromote")
 	for i, w := range app.Waves {
 		wc := w
 		wc.NodeSelector = maps.Clone(w.NodeSelector)
 		if wc.Name == "" {
 			wc.Name = fmt.Sprintf("wave-%d", i+1)
 		}
-		p.Steps = append(p.Steps,
-			v.Step{
-				ID:        fmt.Sprintf("daemonWave-%d", i+1),
-				Action:    v.Action{Type: "daemonWave", Name: wlName, Image: art.Image, Wave: &wc},
-				OnFailure: "pause",
-			},
-			v.Step{
-				ID:        fmt.Sprintf("reviewWave-%d", i+1),
-				Action:    v.Action{Type: "decision"},
-				Timeout:   risk.DecisionTimeoutSeconds,
-				OnFailure: decFail,
-			},
-		)
-	}
-	if hs := app.Hooks.Spec("postPromote"); hs != nil && (!bootstrap || hs.RunOnBootstrap) {
-		eff := EffectiveHook("postPromote", hs)
 		p.Steps = append(p.Steps, v.Step{
-			ID:        HookStepID("postPromote"),
-			Action:    v.Action{Type: "job", Template: eff.Template},
-			Timeout:   eff.TimeoutSeconds,
-			OnFailure: eff.OnFailure,
+			ID:        fmt.Sprintf("daemonWave-%d", i+1),
+			Action:    v.Action{Type: "daemonWave", Name: wlName, Image: art.Image, Wave: &wc},
+			OnFailure: "pause",
+		})
+		if i == len(app.Waves)-1 && postPromote != nil && (!bootstrap || postPromote.RunOnBootstrap) {
+			eff := EffectiveHook("postPromote", postPromote)
+			p.Steps = append(p.Steps, v.Step{
+				ID:        HookStepID("postPromote"),
+				Action:    v.Action{Type: "job", Template: eff.Template},
+				Timeout:   eff.TimeoutSeconds,
+				OnFailure: eff.OnFailure,
+			})
+		}
+		p.Steps = append(p.Steps, v.Step{
+			ID:        fmt.Sprintf("reviewWave-%d", i+1),
+			Action:    v.Action{Type: "decision"},
+			Timeout:   risk.DecisionTimeoutSeconds,
+			OnFailure: decFail,
 		})
 	}
 	return p, Plan(p)

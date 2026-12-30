@@ -229,6 +229,9 @@ func classifyLayerMedia(media string, data []byte) string {
 		if (m == "" || m == "application/octet-stream") && len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
 			return "gzip"
 		}
+		if (m == "" || m == "application/octet-stream") && looksLikeTar(data) {
+			return "tar"
+		}
 		return "yaml"
 	default:
 		return "unsupported"

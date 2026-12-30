@@ -67,7 +67,7 @@ agentctl run context "$run"
 
 ## Cold management backup
 
-The backup retains names, specs and state for all eleven management resource kinds (including `NotificationPolicy` and `NotificationDelivery` in `agentcd.io/management-v3`; v1.0.0 `management-v2` snapshots remain readable for restore). **Treat the file as sensitive plaintext.** It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and eleven resource types. Restore also requires updating the Lease, creating resources and writing status.
+The backup retains names, specs and state for all twelve management resource kinds (including `ManifestBundle`, `NotificationPolicy` and `NotificationDelivery` in `agentcd.io/management-v3`; older 11-kind `management-v3` and v1.0.0 `management-v2` snapshots remain readable for restore). **Treat the file as sensitive plaintext.** It can contain scripts, application configuration, policy and evidence. Store it encrypted with access controls. Use an explicit administrator kubeconfig. The operator needs read access to the Deployment, Pods, kube-system namespace, Lease and twelve resource types. Restore also requires updating the Lease, creating resources and writing status.
 
 Freeze submissions and administrator changes to declarations and policy. Settle outstanding effects. Prefer an idle window. During shutdown protection and notification workers stop while absolute deadlines keep advancing. Check the cluster and choose a new file.
 

@@ -147,6 +147,10 @@ func (p *rebaselineCheck) artifact(app v.Application, prior *obj, old v.Baseline
 		mainPin, initPin, image := sharedPins(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
 		mainPin["value"], initPin["value"] = oldPin, oldPin
 		p.loader.image = image
+	} else if app.Rebaseline != nil && app.Rebaseline.Managed {
+		pin := singleManagedPin(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
+		pin["value"] = oldPin
+		p.Proposed.VersionEnv = at[string](pin, "name")
 	} else {
 		pin := literalPin(ct, p.Proposed.VersionEnv, newPin)
 		pin["value"] = oldPin
@@ -479,7 +483,7 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 	}
 	ref := t.Release.Stable
 	restoring := (t.Undo != nil || t.InRestore) && t.Protect.Contains(service.Name)
-	if !restoring && (ref == nil || selector[trackLabel] == t.Release.Candidate.Slot.Track) {
+	if !restoring && (t.Action.Type == "endpoints" || ref == nil || selector[trackLabel] == t.Release.Candidate.Slot.Track) {
 		ref = &t.Release.Candidate
 	}
 	c.Ensure(ref != nil, drift(service, "missing rollback destination"))
@@ -530,7 +534,7 @@ func (k *Kubernetes) preflightRollbackRouting(ctx context.Context, t *Task) {
 		svc := k.getOpt(ctx, t.Target, r)
 		k.owned(ctx, t.Target, r, svc)
 		c.Ensure(unowned(svc, t.Target.App) && uid(svc) == ch.UID && isSupportedService(svc, true), drift(r, "Service changed identity or type"))
-		restored := t.Expected != nil && slices.ContainsFunc(t.Expected.Steps, func(a v.Attempt) bool {
+		restored := r != t.Undo.Resource && t.Expected != nil && slices.ContainsFunc(t.Expected.Steps, func(a v.Attempt) bool {
 			return a.State == v.Succeeded && a.UndoOf != "" && a.Change != nil && a.Change.Resource == r
 		})
 		compare(svc, ch.Container, c.Pick(restored, ch.Before, ch.After))

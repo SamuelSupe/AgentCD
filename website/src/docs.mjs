@@ -62,6 +62,7 @@ export function catalog({ t, prefix }) {
     [t('发布指南', 'Release guides'), [
       ['onboarding', t('制品与已有应用', 'Artifacts and adoption')],
       ['applications', t('应用与版本发布', 'Applications and releases')],
+      ['stateful', t('有状态交付与清单包', 'Stateful delivery & bundles')],
       ['progressive-delivery', t('渐进式发布', 'Progressive delivery')],
       ['workflows', t('独立操作与控制权', 'Operations and control')],
       ['autonomy', t('Agent 协作与审批', 'Agent coordination and approvals')]

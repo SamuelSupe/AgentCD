@@ -6,11 +6,11 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.1.6">下载 v1.1.6</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载 v1.2.0</a> ·
   <a href="README.md">English</a>
 </p>
 
-**AgentCD** 是为外部 AI Agent 构建的 Kubernetes 持续交付控制面，使用 Go 开发。Agent 可以发现集群中的无状态应用，预览变更，逐步放量，在断线后接着处理同一次发布。
+**AgentCD** 是为外部 AI Agent 构建的 Kubernetes 持续交付控制面，使用 Go 开发，同时支持无状态应用、人类把关的有状态工作负载（`StatefulSet`、Operator `CustomResource`、`DaemonSet`）以及基于不可变 OCI 制品的 `ManifestBundle` 基础设施清单。Agent 可以发现集群、预览变更、逐步放量，并在断线后接着处理同一次发布。
 
 业务是否达标，由你的 Agent 查询独立观测平台后判断。AgentCD 负责复核权限、执行已确认的计划、检查 Kubernetes 资源并记录结果。控制面无需模型密钥、观测平台查询凭据或独立数据库。
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.1.6 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -70,6 +70,7 @@ agentctl openapi
 - **外部变更模板后**。用 [`app_reconcile_template`](docs/zh/onboarding.md#确认已接管应用的模板变更) 记录新增的 HTTP 启动探针、[经摘要审核的 exec 启动探针](docs/zh/onboarding.md#审核-exec-启动探针)或只读遥测 Secret 挂载。可保留当前版本，也可同时确认一致的制品版本变更。
 - **每次流量切换与生命周期钩子**。蓝绿切换和灰度阶段都要求显式决策，流量到达 100% 后仍要确认。支持基于管理员审批 Kubernetes Job 的[发布生命周期钩子](docs/zh/applications.md#发布生命周期钩子)（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`），具备锚定切流截止时间、fail-closed 判定和防循环回退验证。查看 [v1 → v2 → v3 → 回退 v2 → v4](docs/zh/applications.md) 的连续发布过程。
 - **跨会话执行与多通道通知**。[交接任务](docs/zh/autonomy.md)保留原截止时间。Agent 可以按请求 ID 找回结果，消费持久化事件，通过声明式 [`NotificationPolicy`](docs/zh/maintenance.md#通知策略与飞书投递) 向加签飞书自定义机器人及多路 HTTPS Webhook 扇出通知（内置 SSRF 防护），并查看[漂移修复预览](docs/zh/maintenance.md)。
+- **人类把关的有状态交付与基础设施清单包**。采用[零写权 AI 副驾 + 人类持最终钥匙](docs/zh/stateful.md)模式，支持 `StatefulSet` 分区灰度（`strategy: partition`）、Operator 托管 `CustomResource` 白名单 SSA（`strategy: operator`）、`DaemonSet` `OnDelete` 分波升级（`strategy: wave`）、Day-2 运维 Job 提案以及不可变 OCI `ManifestBundle` 交付——硬性禁止读写明文 `v1/Secret`、GVK `"*"` 通配和删除 PVC/PV/Namespace/CRD，并提供双面板 `agentctl review` 与只读 `agentctl discover`。
 - **恢复边界**。[回退](docs/zh/workflows.md#回退)恢复单 Service 或多 Service 受管 Kubernetes 资源。数据库迁移等外部效果需要单独核验，必要时执行补偿。
 
 一次发布可以同时返回 `deliveryOutcome=Restored`、`resourceVerification=Passed`、`businessVerdict=Failed`。这表示 Agent 判定候选版业务不达标，平台已经成功恢复并核验原有资源。业务是否恢复仍需 Agent 从外部确认。
@@ -92,9 +93,9 @@ agentctl openapi
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.1.6** 新增 OCI 镜像仓库标准 `WWW-Authenticate: Bearer` 令牌交换与管理员显式声明的[受控重定向](docs/zh/onboarding.md#让主副本自动读取镜像仓库)（`authHosts`、`redirectHosts`、`useSystemRoots`，内置 SSRF 出站校验与跳转认证头剥离），新增[转正后闲置槽位延迟缩容](docs/zh/maintenance.md#保留策略)（`spec.idleSlot`）及 `warm`/`cold` 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。
+**1.2.0** 新增[人类把关的有状态交付与 `ManifestBundle`](docs/zh/stateful.md)（`StatefulSet` 分区灰度、Operator `CustomResource` 白名单 SSA、`DaemonSet` `OnDelete` 分波、`forwardOnly`/`backwardCompatible` 数据兼容性契约、零写权 AI 评估、双面板 `agentctl review` 与只读 `agentctl discover`），同时支持蓝绿 HPA/KEDA 共管、CI 审核 Pod 模板、托管版本固定变量、预授权环境（`provision`/`detach`/`uninstall`）、非级联 [Argo CD 双向交接](docs/zh/verification.md#真实-argo-cd-双向交接)，并完成覆盖全部 17 个 Go 包的深度正确性加固（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
 
-配置 `spec.idleSlot` 或 `spec.templateReconciliation` 前，先[升级 CRD、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
+启用有状态工作负载、`ManifestBundle`、`spec.autoscaling`、`spec.idleSlot` 或 `spec.templateReconciliation` 前，请先[升级 12 类 CRD、RBAC、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
 
 每个集群独立运行控制面，流量权重由你部署的 Gateway 实现执行。另见[架构](docs/zh/architecture.md)、[OTLP 导出](docs/zh/observability.md)和[恢复手册](docs/zh/resilience.md)。
 

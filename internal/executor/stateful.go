@@ -56,6 +56,9 @@ func stsStableReady(o *obj) bool {
 	if integer(o, "status", "replicas") != replicas || integer(o, "status", "readyReplicas") != replicas {
 		return false
 	}
+	if integer(o, "spec", "minReadySeconds") > 0 && integer(o, "status", "availableReplicas") != replicas {
+		return false
+	}
 	curRev := textAt(o, "status", "currentRevision")
 	updRev := textAt(o, "status", "updateRevision")
 	if curRev != "" && updRev != "" && curRev != updRev {
@@ -295,7 +298,8 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 	}
 
 	genOK := o.GetGeneration() == 0 || obsGen >= o.GetGeneration()
-	statusReplicasOK := integer(o, "status", "replicas") == replicas && integer(o, "status", "readyReplicas") == replicas
+	statusReplicasOK := integer(o, "status", "replicas") == replicas && integer(o, "status", "readyReplicas") == replicas &&
+		(integer(o, "spec", "minReadySeconds") == 0 || integer(o, "status", "availableReplicas") == replicas)
 	updCount := integer(o, "status", "updatedReplicas")
 	statusUpdatedOK := updCount == expectedUpdated || (currentRev == updateRev && updCount == replicas)
 	if p == 0 && updateRev != "" && currentRev != "" && currentRev != updateRev {
@@ -330,7 +334,7 @@ func (k *Kubernetes) verifyStatefulAdvance(ctx context.Context, t *Task, o *obj)
 		return
 	}
 	partition := int(effectivePartition(o))
-	if partition == int(stsReplicas(o)) {
+	if partition >= int(stsReplicas(o)) {
 		// The initial template lock does not roll any Pods. Its generation
 		// need not have reached status yet, but the original Pods must be ready.
 		if ref := t.Release.Stable; ref != nil {
@@ -528,7 +532,7 @@ func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Applicatio
 	if ct := container(o, app.Container, false); ct != nil {
 		img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
 		x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
-		x.ObservedVersion = c.Pick(x.ObservedImage == ref.Image && cfg == ref.ConfigMap, ref.Version, "")
+		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap), ref.Version, "")
 		x.diff(img != ref.Image, r, o, "image", ref.Image, img, false, false)
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
@@ -581,7 +585,7 @@ func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, pods []ob
 	}
 	c.DoIf(mismatched > 0, func() {
 		x.diff(true, r, workload, "runningPodMismatch", 0, mismatched, false, !x.ready || x.ObservedImage != x.ref.Image)
-		x.Health, x.ready = "Unhealthy", false
+		x.ObservedVersion, x.Health, x.ready = "", "Unhealthy", false
 	})
 	if runtimeMismatch > 0 {
 		x.diff(true, r, workload, "runningPodRuntime", 0, runtimeMismatch, false, true)

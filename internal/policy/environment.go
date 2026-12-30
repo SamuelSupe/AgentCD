@@ -17,6 +17,9 @@ func EnvironmentApplication(p Access, actor string, t v.Target, name string) (js
 		return nil, "", err
 	}
 	s, _ := p.(*snapshot)
+	if s != nil && s.err != nil {
+		return nil, "", s.err
+	}
 	var matches []json.RawMessage
 	var version string
 	s.eachRule(actor, &t, func(d *compiledDoc, r *compiledRule) bool {

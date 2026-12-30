@@ -894,7 +894,13 @@ func CutoverAnchor(r *v.Run) (startedAt, deadline time.Time, ok bool) {
 	return t0, t0.Add(time.Duration(to) * time.Second), true
 }
 func clampCutoverDeadline(r *v.Run, stepID string, dl *time.Time) *time.Time {
-	if _, cutDL, ok := CutoverAnchor(r); ok && (stepID == HookStepID("postPromote") || stepID == "review100") && (dl == nil || cutDL.Before(*dl)) {
+	_, cutDL, ok := CutoverAnchor(r)
+	if !ok {
+		return dl
+	}
+	hi := Index(r.Plan, HookStepID("postPromote"))
+	isFinalGate := stepID == "review100" || hi >= 0 && hi+1 < len(r.Plan.Steps) && r.Plan.Steps[hi+1].ID == stepID && r.Plan.Steps[hi+1].Action.Type == "decision"
+	if (stepID == HookStepID("postPromote") || isFinalGate) && (dl == nil || cutDL.Before(*dl)) {
 		return new(cutDL)
 	}
 	return dl

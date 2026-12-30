@@ -142,8 +142,14 @@ func isWorkloadProgressStep(a *v.Attempt) bool {
 
 // adoptionPrimaryIndex locates the primary workload resource in an Adoption snapshot
 // (Deployment, StatefulSet, DaemonSet, or Operator CustomResource).
-func adoptionPrimaryIndex(orig *v.Adoption) int {
+func adoptionPrimaryIndex(orig *v.Adoption, workloadKind string) int {
 	if orig == nil {
+		return -1
+	}
+	if workloadKind == v.WorkloadCustomResource {
+		if len(orig.Resources) > 0 {
+			return 0
+		}
 		return -1
 	}
 	for i, b := range orig.Resources {
@@ -166,6 +172,9 @@ func adoptionActionForResource(app v.Application, ref v.VersionRef, b v.Baseline
 		return s.Retarget(ref.Slot.Deployment), true
 	}
 	k := b.Resource.Kind
+	if app.Workload != nil && app.Workload.Kind == v.WorkloadCustomResource && k == app.Workload.ResourceKind {
+		return v.Action{Type: "crPatch", Name: b.Resource.Name, APIVersion: app.Workload.APIVersion, ResourceKind: app.Workload.ResourceKind, Image: ref.Image, ManagedFields: app.Workload.ManagedFields}, true
+	}
 	switch k {
 	case "Deployment":
 		return v.Action{Type: "deploy", Name: b.Resource.Name, Image: ref.Image, Replicas: &ref.Replicas, ConfigMap: ref.ConfigMap, Secret: app.Secret}, true
@@ -183,9 +192,6 @@ func adoptionActionForResource(app v.Application, ref v.VersionRef, b v.Baseline
 		}
 		return v.Action{Type: "traffic", Name: b.Resource.Name, Host: app.Route.Host, Traffic: &v.Traffic{StableService: app.PrimaryService(), CandidateService: app.PreviewService, Gateway: app.Route.Gateway, Percent: new(0)}}, true
 	default:
-		if app.Workload != nil && app.Workload.Kind == v.WorkloadCustomResource && k == app.Workload.ResourceKind {
-			return v.Action{Type: "crPatch", Name: b.Resource.Name, APIVersion: app.Workload.APIVersion, ResourceKind: app.Workload.ResourceKind, Image: ref.Image, ManagedFields: app.Workload.ManagedFields}, true
-		}
 		return v.Action{}, false
 	}
 }

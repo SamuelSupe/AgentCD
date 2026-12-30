@@ -202,8 +202,7 @@ func TestStatefulSetValidationGovernanceAndPlan(t *testing.T) {
 		"hook_preDeploy", "config", "statefulPatch",
 		"partition-4", "statefulReady-4", "hook_postPartition_4", "reviewPartition-4",
 		"partition-2", "statefulReady-2", "hook_postPartition_2", "reviewPartition-2",
-		"partition-0", "statefulReady-0", "hook_postPartition_0", "reviewPartition-0",
-		"hook_postPromote",
+		"partition-0", "statefulReady-0", "hook_postPartition_0", "hook_postPromote", "reviewPartition-0",
 	}
 	gotIDs := make([]string, len(plan.Steps))
 	for i, s := range plan.Steps {
@@ -369,8 +368,7 @@ func TestDaemonSetWaveValidationAndPlan(t *testing.T) {
 		"hook_preDeploy", "daemonPatch",
 		"daemonWave-1", "reviewWave-1",
 		"daemonWave-2", "reviewWave-2",
-		"daemonWave-3", "reviewWave-3",
-		"hook_postPromote",
+		"daemonWave-3", "hook_postPromote", "reviewWave-3",
 	}
 	gotIDs := make([]string, len(plan.Steps))
 	for i, s := range plan.Steps {

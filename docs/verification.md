@@ -1,5 +1,11 @@
 # AgentCD verification
 
+## 1.2.0 stateful delivery, ManifestBundle and hardening
+
+Version 1.2.0 introduces [human-gated stateful delivery and `ManifestBundle`](stateful.md) (`StatefulSet` partitions, Operator `CustomResource` scoped Server-Side Apply, `DaemonSet` `OnDelete` waves, `forwardOnly`/`backwardCompatible` data compatibility, zero-write AI assessments, dual-panel `agentctl review` and read-only `agentctl discover`), blue-green HPA/KEDA routing, CI-reviewed Pod templates, managed version pins, delegated environments (`provision`/`detach`/`uninstall`), non-cascading Argo CD round-trip migration, and a full-codebase correctness audit across all 17 Go packages and deploy manifests.
+
+In OrbStack (Linux ARM64, Go 1.27.5), we verified formatting, module integrity, `go vet ./...`, all 17 Go packages under `go test -count=1 ./...` and `go test -count=1 -race ./...`, plus `make site-check` and `make package-all` (verifying 15 default tools, 51 total tools, 50 HTTP operations, 12 CRDs and SHA-256 checksums across Linux AMD64 and ARM64 bundles). Regression tests added in 1.2.0 specifically cover human kill-switch draining without epoch deadlock, group-based human policy and post-approval `JobTemplate` tamper rejection, `forwardOnly` `StatefulSet` planning under `artifactPolicy.mode=enforce`, `directDecide` preserving `Control.Holder`, Knative `Service` CR adoption, `postPromote` ordering before final StatefulSet/DaemonSet gates, Operator CR `Observe`+`CheckStable` and historical rollback verification, `Gateway`/`HTTPRoute`/`ExternalSecret`/`CRD` bundle readiness, empty binding cleanup on `POST` conflict, RFC 8288 pagination and `token68` registry parsing, fail-closed notification secret resolution and warning delivery, and `agentctl review`/`discover` edge cases.
+
 ## Round trip with Argo CD
 
 In the isolated environment below, also install Git with `git http-backend`, curl, sha256sum and a C toolchain for Go race detection. Run `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd`. The test pins the [upstream Argo CD installation](https://argo-cd.readthedocs.io/en/stable/getting_started/) to v3.6.7 and checks its digest. Set `AGENTCD_ARGO_MANIFEST` to use an identical local copy. Allow pulling the pinned Argo CD and Redis images or preload them. Dex and notifications are scaled down.

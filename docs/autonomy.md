@@ -235,4 +235,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.1.6/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.2.0/test/e2e/autonomy.py) and [verification](verification.md).
