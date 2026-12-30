@@ -5,7 +5,7 @@
 ## 接入 Agent
 
 1. 新环境按[安装指南](operations.md)部署，也可先启动[一次性演示集群](quickstart.md)。
-2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[API 参考](api.md)介绍 1.1.6 的 15 个默认工具、27 个角色扩展（共 42 个工具）、41 个 HTTP 操作，以及丢失响应的处理方式。
+2. 为 Agent 配置独立的受限身份，提供 [MCP Skill](../../skills/agentcd-mcp/SKILL.md) 或 [CLI Skill](../../skills/agentcd-cli/SKILL.md)。[API 参考](api.md)介绍 15 个默认工具、36 个角色扩展（共 51 个工具）、50 个 HTTP 操作，以及丢失响应的处理方式。
 3. 将 Agent 单独连接到观测平台，约定信号、最低样本量、业务目标与可执行的恢复动作。原始数据和查询凭据留在外部。
 
 ## 执行发布与恢复

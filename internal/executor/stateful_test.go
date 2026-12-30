@@ -257,8 +257,9 @@ func makeStatefulPodObj(ns, stsName, stsUID string, ord int, rev, image string, 
 			"volumes":    []any{M{"name": "data", "persistentVolumeClaim": M{"claimName": fmt.Sprintf("data-%s-%d", stsName, ord)}}},
 		},
 		"status": M{
-			"phase":      "Running",
-			"conditions": []any{M{"type": "Ready", "status": statusStr}},
+			"phase":             "Running",
+			"conditions":        []any{M{"type": "Ready", "status": statusStr}},
+			"containerStatuses": []any{M{"name": "redis", "ready": ready, "image": image, "imageID": image, "state": M{"running": M{}}}},
 		},
 	}
 }
@@ -413,6 +414,43 @@ func TestStatefulReadyEnforcesPartitionIsolation(t *testing.T) {
 		t.Fatalf("unexpected ordinal counts: %#v", readyTask.Op.Result)
 	}
 
+	// The plan carries the container on statefulPatch. The same image may
+	// be used with two different immutable ConfigMaps across a partition.
+	task := &Task{
+		Target:   target,
+		Action:   v.Action{Type: "statefulReady", Name: "redis", Partition: &part, Image: imgV2, Replicas: &rep},
+		Expected: &v.Run{Plan: v.Plan{Steps: []v.Step{{Action: v.Action{Type: "statefulPatch", Name: "redis", Container: "redis"}}}}},
+		Release:  &v.ReleaseRecord{Stable: &v.VersionRef{Image: imgV2, ConfigMap: "old"}, Candidate: v.VersionRef{Image: imgV2, ConfigMap: "new"}},
+	}
+	sts := mustUnstructured(makeStatefulSetObj("data", "redis", "sts-uid-1", "redis-headless", imgV2, 5, "RollingUpdate", &p3, "rev-1", "rev-2", 2))
+	spec := mapAt(sts, "spec", "template", "spec")
+	spec["containers"] = append(spec["containers"].([]any), M{"name": "sidecar", "image": "logger:v1"})
+	setConfig := func(ord int, config string) {
+		ms.mu.Lock()
+		defer ms.mu.Unlock()
+		pod := ms.pods[fmt.Sprintf("redis-%d", ord)]
+		ct := pod["spec"].(M)["containers"].([]any)[0].(M)
+		status := pod["status"].(M)["containerStatuses"].([]any)[0].(M)
+		status["image"], status["imageID"] = imgV2, imgV2
+		ct["image"] = imgV2
+		ct["envFrom"] = []any{M{"configMapRef": M{"name": config}}}
+	}
+	for ord := range rep {
+		setConfig(ord, c.Pick(ord < part, "old", "new"))
+	}
+	if _, ready := k.checkStatefulPartitionReady(t.Context(), task, sts); !ready {
+		t.Fatal("valid two-sided configuration was not ready")
+	}
+	setConfig(0, "new")
+	if _, ready := k.checkStatefulPartitionReady(t.Context(), task, sts); ready {
+		t.Fatal("untouched Pod accepted candidate configuration")
+	}
+	setConfig(0, "old")
+	setConfig(4, "old")
+	if _, ready := k.checkStatefulPartitionReady(t.Context(), task, sts); ready {
+		t.Fatal("updated Pod accepted stale configuration")
+	}
+
 	// Now simulate partition isolation breach: pod-2 (ordinal 2 < partition 3) mistakenly moved to rev-2!
 	ms.mu.Lock()
 	ms.pods["redis-2"] = makeStatefulPodObj("data", "redis", "sts-uid-1", 2, "rev-2", imgV2, true)
@@ -432,6 +470,37 @@ func TestStatefulReadyEnforcesPartitionIsolation(t *testing.T) {
 	if breachTask.Op.State != v.Failed || breachTask.Op.Code != "RESOURCE_DRIFT" || !strings.Contains(breachTask.Op.Message, "partition isolation violated") {
 		t.Fatalf("expected immediate RESOURCE_DRIFT on partition isolation violation, got state=%s code=%s msg=%s", breachTask.Op.State, breachTask.Op.Code, breachTask.Op.Message)
 	}
+}
+
+func TestStatefulNonzeroStartUsesRelativePartitionAndAbsoluteClaims(t *testing.T) {
+	ms := newStatefulMockServer(t)
+	k := &Kubernetes{Client: ms.client, DB: newSecPropStore()}
+	task := &Task{Target: v.Target{Namespace: "data", App: "redis"}, Action: v.Action{
+		Type: "statefulReady", Name: "redis", Container: "redis", Partition: new(2), Image: "redis:v2", Replicas: new(3),
+	}}
+	sts := mustUnstructured(makeStatefulSetObj("data", "redis", "uid", "headless", "redis:v2", 3, "RollingUpdate", new(int64(2)), "old", "new", 1))
+	mapAt(sts, "spec")["ordinals"] = M{"start": int64(7)}
+	for ord := 7; ord <= 9; ord++ {
+		rev, image := "old", "redis:v1"
+		if ord == 9 {
+			rev, image = "new", "redis:v2"
+		}
+		ms.pods[fmt.Sprintf("redis-%d", ord)] = makeStatefulPodObj("data", "redis", "uid", ord, rev, image, true)
+	}
+	for _, ord := range []int{0, 7, 8, 9} {
+		name := fmt.Sprintf("data-redis-%d", ord)
+		ms.pvcs[name] = M{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": M{"name": name, "namespace": "data", "uid": name}}
+	}
+	if claims := k.listStatefulPVCs(t.Context(), task.Target, sts, nil); !slices.Equal(claims, []string{"data-redis-7", "data-redis-8", "data-redis-9"}) {
+		t.Fatalf("claimed stale PVCs or missed current claims: %v", claims)
+	}
+	if facts, ok := k.checkStatefulPartitionReady(t.Context(), task, sts); !ok {
+		t.Fatalf("ordinals 7 and 8 must remain on the old revision, 9 must be updated: %+v", facts)
+	}
+	ms.mu.Lock()
+	ms.pods["redis-8"] = makeStatefulPodObj("data", "redis", "uid", 8, "new", "redis:v2", true)
+	ms.mu.Unlock()
+	assertCode(t, c.Try(func() { k.checkStatefulPartitionReady(t.Context(), task, sts) }), "RESOURCE_DRIFT")
 }
 
 func TestStatefulAdoptionRecordsReadOnlyPVCsAndChecksStable(t *testing.T) {
@@ -510,6 +579,15 @@ func TestStatefulAdoptionRecordsReadOnlyPVCsAndChecksStable(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, ref)
 	if err != nil || obs.Status != "Healthy" || obs.ObservedVersion != "v1.0.0" {
 		t.Fatalf("ObserveStable unexpected: obs=%+v err=%v", obs, err)
+	}
+	ms.mu.Lock()
+	delete(ms.pods, "redis-1")
+	ms.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, ref); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("stable check accepted missing ordinal: %v", err)
+	}
+	if obs, err := k.ObserveStable(t.Context(), app, ref); err != nil || obs.Status != "Unhealthy" || obs.Health != "Unhealthy" {
+		t.Fatalf("stale 3/3 controller status concealed missing Pod: %+v, %v", obs, err)
 	}
 }
 

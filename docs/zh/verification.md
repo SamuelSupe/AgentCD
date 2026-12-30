@@ -1,5 +1,34 @@
 # AgentCD 验收记录
 
+## 真实 Argo CD 双向交接
+
+在下述隔离环境中另准备 Git（含 `git http-backend`）、curl、sha256sum 和可编译 Go 竞态测试的 C 工具链。运行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd`。测试使用 [Argo CD 官方安装清单](https://argo-cd.readthedocs.io/en/stable/getting_started/)，固定 v3.6.7 和文件摘要。可用 `AGENTCD_ARGO_MANIFEST` 指向对应的本地副本。需要可拉取或预加载该版本和 Redis 镜像。Dex 与通知控制器不参与验收。
+
+测试在临时 Kind 集群建立只读 Git 服务、ApplicationSet、Application 和 OCI 仓库。验证 Git 同步、非级联交接、发布门禁换主、恢复原流量、保留及后续清理、人工卸载、交还后的新提交同步及自动纠偏。通过 Kubernetes Service 代理采样业务版本，记录失败次数。另在独立命名空间运行两轮竞态测试，覆盖 HPA 版本升级、审批后同名抢建、非标准资源复数和跨命名空间查询。这些定向测试以真实 API Server 为目标，使用测试制品，交接流程使用实际控制器和仓库。
+
+## 有状态发布与清单包
+
+在隔离的 Linux Docker 环境里准备 Kind、kubectl、Go、OpenSSL、Python 3 和 jsonschema。从源码目录运行以下命令，仓库程序使用本地 Distribution 可执行文件的绝对路径。
+
+```bash
+make e2e-stateful
+AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-bundle
+make e2e-replacement
+make e2e-rebaseline
+```
+
+前三组在一次性 Kind 集群中生成临时审阅者，通过 Kubernetes TokenReview 识别身份，不给该身份授予工作负载权限。请妥善保管证据目录。正常清理时会删除临时凭据和集群。
+
+`e2e-replacement` 在两个预授权命名空间分别创建两个应用。强制终止 MCP 客户端后，使用空目录和服务端任务标识恢复，逐个核对门禁、Service 选择器、工作负载就绪、归档、过期预览、卸载、解除接管和重新创建。随后检查独立审批的 Pod 模板变更、复用旧槽、历史回退和 HPA 共管。默认用测试 ScaledObject CRD 和外部扩缩容操作检查 KEDA 契约。如需运行真实 KEDA，将 `AGENTCD_KEDA_DIR` 设为绝对目录，放入可信的 `keda-kind.yaml` 和每行一个预加载镜像标签的 `images`。联调使用 KEDA 2.18.3、本地镜像、cron 触发器及其生成的 HPA。
+
+替代验收会加入与候选 Service 标签匹配的其他 Deployment，确认错误后端无法切入正式流量。固定副本和 HPA 两组都在回退前改变就绪热备的镜像，验证拒绝后的正式请求版本，恢复原镜像后重试。清单包验收覆盖未生效版本、过期的通用回退、清理后同名重建，以及确认漂移事件后重启控制器并由新客户端找回待办。
+
+清单包验收还会检查健康超时阻止晋级和清理、审批回退只移除新增受管对象，以及限定策略下 MCP 客户端连续完成两轮事件驱动修复。设置 `AGENTCD_HELM_BIN` 为本地 Helm 的绝对路径，可追加 Helm 模板渲染、Kustomize 环境配置、OCI 登记与应用，核对最终配置和 UID。
+
+发布验收在审批前替换同一归属下的运行中 Pod 镜像，分别验证蓝绿和多容器 StatefulSet 门禁拒绝混合版本，并在修正后继续原任务。回退验收还会同名重建接管槽的不可变配置，核实 HPA、Service 和实际响应仍指向健康版本。清单包测试验证 Deployment 正常修订后可以清理，审批后新增属主则停止清理。Go 回归另覆盖清理中断后的统计恢复、历史绑定分页释放、版本过期和归档后重登。
+
+分区发布时核对 StatefulSet 的 Pod 身份、镜像和 PVC UID。执行器测试使用真实 DaemonSet 和测试 CRD，模拟 Operator 写入状态，详情见 `kind.log`。清单包测试通过本地 OCI 仓库验证应用、手动清理、PVC 保护、所有权冲突与回退。基线测试逐副本核验运行中的二进制，覆盖托管共享版本变量和旧槽缩容后的冷回退。
+
 ## 1.1.6 仓库令牌与重定向、闲置槽缩容与安全加固
 
 1.1.6 新增 OCI 镜像仓库标准 `WWW-Authenticate: Bearer` 令牌交换与管理员显式声明的受控重定向（`authHosts`、`redirectHosts`、`useSystemRoots`，内置 SSRF 出站 IP 校验与跳转认证头剥离），新增转正后闲置槽位延迟缩容（`spec.idleSlot`）及 `warm`/`cold` 回退就绪契约与冷回退自动扩容就绪恢复，并包含控制器、通知、传输与策略层的安全加固。

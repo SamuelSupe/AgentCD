@@ -253,6 +253,21 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 			(a.Secret == "" || slices.Contains(r.Resources["Secret"], a.Secret))
 	}
 	switch at {
+	case "registerTemplate":
+		// A wildcard or a second, unrelated image rule cannot extend CI's grant.
+		if !slices.Contains(r.Actions, at) || !slices.Contains(r.Actions, "register") {
+			return false
+		}
+	case "bundleDetach", "bundleUninstall":
+		return slices.Contains(r.Actions, at) && slices.Contains(r.Namespaces, t.Namespace) &&
+			slices.Contains(r.Resources["ManifestBundle"], t.App)
+	case "provision", "detach", "uninstall":
+		return slices.Contains(r.Actions, at) && slices.Contains(r.Namespaces, t.Namespace) &&
+			(a.Name == "" || makeSet(r.Resources[a.ResourceKind]).has(a.Name))
+	case v.RetargetAutoscaler:
+		// A pre-existing wildcard grant must not authorize changing a scaler.
+		return slices.Contains(r.Actions, at) && c.OneOf(a.ResourceKind, v.HorizontalPodAutoscaler, v.ScaledObject) &&
+			slices.Contains(r.Resources[a.ResourceKind], a.Name) && r.res[kDep].has(a.ScaleTarget)
 	case "observe", "deploy", "ready", "scale", "image", "configure", "restart":
 		if !r.res[kDep].has(a.Name) {
 			return false
@@ -592,6 +607,11 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 		c.DoIf(a.Type != "", func() { c.Must(p.Check(ctx, actor, t, a)) })
 	}
 	need(true, c.Pick(ch.Created && res.Kind != "ConfigMap", v.Action{Type: "rollbackCreated"}, v.Action{}))
+	if c.OneOf(res.Kind, v.HorizontalPodAutoscaler, v.ScaledObject) && f["scaleTarget"] != nil {
+		target := c.As[string](f["scaleTarget"])
+		need(!ch.Created && len(f) == 1 && workflow.Name(target), v.Autoscaling{Kind: res.Kind, Name: res.Name}.Retarget(target))
+		return nil
+	}
 	switch res.Kind {
 	case "Deployment":
 		_, real := p.(*snapshot)

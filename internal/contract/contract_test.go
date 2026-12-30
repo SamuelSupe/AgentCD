@@ -12,6 +12,40 @@ import (
 	v "agentcd/api/v1alpha1"
 )
 
+func TestArtifactTemplateRegistrationContract(t *testing.T) {
+	op, _ := Lookup("artifact_register")
+	input := invPropResolveSchema(t, op.Schema())
+	for _, test := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"env":{"REGION":"east"},"remove":{"requests":["cpu"],"readinessProbe":true}}`, true},
+		{`{"startupProbe":{"path":"/health","port":8080}}`, true},
+		{`{"remove":{"startupProbe":false}}`, false},
+		{`{"remove":{"env":["LEVEL","LEVEL"]}}`, false},
+		{`{"env":{"REGION":null}}`, false},
+		{`{"resources":{"limits":{"gpu":"1"}}}`, false},
+		{`{"readinessProbe":{"exec":{"command":["echo"]}}}`, false},
+		{`null`, false},
+	} {
+		body := []byte(`{"target":{"namespace":"shop","app":"orders"},"image":"registry.example.org/orders@sha256:` + strings.Repeat("a", 64) + `","releaseVersion":"v3","podTemplate":` + test.body + `}`)
+		var object map[string]any
+		var args Args
+		if err := json.Unmarshal(body, &object); err != nil {
+			t.Fatal(err)
+		}
+		if err := input.Validate(object); (err == nil) != test.ok {
+			t.Fatalf("schema disagrees for %s: %v", test.body, err)
+		}
+		if err := op.Decode(body, &args); (err == nil) != test.ok {
+			t.Fatalf("decoder disagrees for %s: %v", test.body, err)
+		}
+		if test.ok && (args.PodTemplate == nil || op.Validate(args) != nil || ValidateCommand(op.Command(args)) != nil) {
+			t.Fatal("lost registration body", test.body)
+		}
+	}
+}
+
 func TestRebaselinePreviewAndApproval(t *testing.T) {
 	op, _ := Lookup("app_rebaseline")
 	if !slices.Contains(EligibleTools(map[string]bool{"rebaseline": true}), op.Name) || slices.Contains(EligibleTools(map[string]bool{"adopt": true, "repair": true}), op.Name) {
@@ -459,6 +493,27 @@ func TestStatefulApprovalRunAssessAndBundleContracts(t *testing.T) {
 	}
 	if err := planOp.ValidateReply(Must(json.Marshal(prev)), Args{Namespace: "shop", App: "infra", Input: v.Input{BundleVersion: "v1.0.0"}}, ""); err != nil {
 		t.Fatalf("bundle_plan ValidateReply failed: %v", err)
+	}
+
+	proposal := Args{Input: v.Input{Target: &prev.Target, Mode: "bundleRollback", BundleVersion: prev.BundleVersion,
+		PreviewDigest: hex64, Reason: "revert", EvidenceRefs: []string{"ci/revert"}}}
+	rollback, _ := Lookup("bundle_rollback")
+	cmd := Args{Input: v.Input{Target: &prev.Target, BundleVersion: prev.BundleVersion, PreviewDigest: hex64,
+		ApprovalDigest: hex64, Reason: "revert", Prune: true}}
+	if proposeOp.Validate(proposal) != nil || ValidateCommand(proposeOp.Command(proposal)) != nil ||
+		rollback.Validate(cmd) != nil || ValidateCommand(rollback.Command(cmd)) != nil {
+		t.Fatal("reviewed rollback cleanup rejected")
+	}
+	for _, clear := range []func(*Args){
+		func(a *Args) { a.ApprovalDigest = "" },
+		func(a *Args) { a.PreviewDigest = "" },
+		func(a *Args) { a.BundleVersion = "" },
+	} {
+		bad := cmd
+		clear(&bad)
+		if rollback.Validate(bad) == nil || ValidateCommand(rollback.Command(bad)) == nil {
+			t.Fatalf("unbound rollback cleanup accepted: %+v", bad)
+		}
 	}
 
 	// 4. identity_get reply with isHuman + principalClass validates.

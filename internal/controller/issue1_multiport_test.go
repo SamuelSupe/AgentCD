@@ -310,7 +310,8 @@ func (c *multiPortGatewayCluster) reconcileLocked() {
 				"spec": M{"nodeName": nodes[i%len(nodes)], "containers": runtime.DeepCopyJSONValue(ctrs)},
 				"status": M{
 					"phase": "Running", "podIP": fmt.Sprintf("10.244.%d.%d", i+1, len(depName)),
-					"conditions": []any{M{"type": "Ready", "status": "True"}},
+					"conditions":        []any{M{"type": "Ready", "status": "True"}},
+					"containerStatuses": runningContainerStatuses(ctrs),
 				},
 			}
 		}

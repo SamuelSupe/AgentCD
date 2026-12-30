@@ -1,5 +1,34 @@
 # AgentCD verification
 
+## Round trip with Argo CD
+
+In the isolated environment below, also install Git with `git http-backend`, curl, sha256sum and a C toolchain for Go race detection. Run `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-argocd`. The test pins the [upstream Argo CD installation](https://argo-cd.readthedocs.io/en/stable/getting_started/) to v3.6.7 and checks its digest. Set `AGENTCD_ARGO_MANIFEST` to use an identical local copy. Allow pulling the pinned Argo CD and Redis images or preload them. Dex and notifications are scaled down.
+
+The disposable Kind cluster uses a read-only Git origin, ApplicationSet, Application and an OCI registry. Checks cover Git sync, non-cascading transfer, leader replacement at a release gate, rollback, deferred cleanup, human uninstall and return to Argo CD with a new commit and self-healing. Service proxy samples record versions and failures. Two additional race-enabled passes in isolated namespaces check HPA version changes, concurrent creation after approval, irregular plurals and live inspection across namespaces. The focused tests use fixture artifacts and a real API server. The handoff uses the running controllers and registry.
+
+## Stateful delivery and manifest bundles
+
+Run these suites from the source tree in an isolated Linux Docker environment with Kind, kubectl, Go, OpenSSL and Python 3 with jsonschema. Use an absolute path to a local Distribution registry binary.
+
+```bash
+make e2e-stateful
+AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-bundle
+make e2e-replacement
+make e2e-rebaseline
+```
+
+The first three suites create a temporary reviewer in the disposable Kind API server. The reviewer uses Kubernetes TokenReview and has no workload RBAC grants. Keep the evidence directory private. Normal cleanup deletes the temporary credentials along with the cluster.
+
+`e2e-replacement` provisions two applications in each of two delegated namespaces. The test kills the MCP client and resumes from server-side task IDs using a fresh directory. It checks gates, service selectors, workload readiness, archive, stale previews, uninstall, detach and reprovision. It also verifies independently approved Pod changes, slot reuse, historical rollback and HPA ownership. By default a test ScaledObject CRD and external scale writes exercise the KEDA contract. For a real KEDA operator, set `AGENTCD_KEDA_DIR` to an absolute directory containing a trusted `keda-kind.yaml` and an `images` file with one preloaded image tag per line. The integration uses KEDA 2.18.3 with local image pulls, a cron trigger and its generated HPA.
+
+The replacement suite adds a second Deployment whose Pods match the candidate Service selector and verifies that traffic stays on the original version. It changes a ready standby slot before rollback with fixed replicas and with an HPA. It samples the production Service after rejection, corrects the slot and retries the same recovery. The bundle suite also rejects an unpromoted version, an outdated generic rollback and a same-name object created after cleanup. It restarts the controller after acknowledging drift, then checks that an authorized agent can find and resolve the outstanding work.
+
+The bundle suite checks that health timeouts block promotion and prune, that approved rollback removes only new managed objects, and that the MCP client completes two event-driven repair cycles under a limited policy. Set `AGENTCD_HELM_BIN` to the absolute path of Helm to also render a chart, apply a Kustomize overlay, publish the result to OCI and verify the live configuration and UID.
+
+Check StatefulSet Pod identities, images and PVC UIDs across partition changes. The executor tests in `kind.log` use a real DaemonSet and a test CRD with simulated Operator status. The bundle test uses a local OCI registry and checks apply, manual prune, protected PVCs, ownership conflicts and reverse apply. The rebaseline suite checks the executable served by each replica, including managed shared pins and cold rollback after scale-down.
+
+Release tests replace running Pod images without changing ownership before approval. They check that blue-green and multi-container StatefulSet gates reject the change and resume the original run after correction. Rollback tests recreate the adopted slot's immutable ConfigMap and check that the HPA, Service and actual responses stay on the healthy version. Bundle tests check that routine Deployment revisions allow cleanup while an owner added after approval stops it. Go tests cover prune counts after interruption, paged binding release, catalog expiry and re-registration after archival.
+
 ## 1.1.6 registry auth, idle-slot scale-down and hardening
 
 Version 1.1.6 adds standard OCI Registry `WWW-Authenticate: Bearer` token exchange and administrator-declared controlled redirects (`authHosts`, `redirectHosts`, `useSystemRoots`) with SSRF egress validation and credential stripping, post-promotion idle-slot delayed scale-down (`spec.idleSlot`) with explicit `warm`/`cold` rollback readiness and cold-rollback scale-up, and controller/notification/transport/policy security hardening.

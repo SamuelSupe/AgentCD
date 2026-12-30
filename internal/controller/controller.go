@@ -49,9 +49,9 @@ var (
 	staleWorker, errRescan, errTargetMismatch, errRunMismatch, errArchiveVerify, errArchivePage = errors.New("attempt is no longer active"), errors.New("target changed during retention scan"), errors.New("target identity mismatch"), errors.New("current run target mismatch"), errors.New("archive write verification failed"), errors.New("archive page integrity mismatch")
 	metaCache                                                                                   = boundCache[v.Target, *targetMeta]{cap: 512}
 	externalTaskPattern, keyPattern                                                             = regexp.MustCompile(ct.ExternalTaskPattern), regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9][a-zA-Z0-9._-]{0,95}$`)
-	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery", "bundleRegister": "bundleRegister", "bundleSubmit": "bundleApply", "bundleAdopt": "bundleAdopt", "bundleRepair": "bundleRepair", "bundleRollback": "bundleRollback"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "rebaseline": "app_rebaseline", reconcileTemplate: "app_reconcile_template", "repair": "app_repair", "operation": "operation_submit", "bundle": "bundle_submit", "bundleAdopt": "bundle_adopt", "bundleRepair": "bundle_repair"}
+	decPermMap, decHandoffMap, cmdActMap, scopeTool                                             = map[string]string{"rollback": "rollback", "takeover": "takeover", "stop": "cancel"}, map[string]string{"takeover": v.Delegated, "rollback": "rollback", "stop": "cancel"}, map[string]string{"inboxAck": "subscribe", "unsubscribe": "subscribe", "review": "approve", "vote": "approve", "notifyControl": "delivery", "bundleRegister": "bundleRegister", "bundleSubmit": "bundleApply", "bundleAdopt": "bundleAdopt", "bundleRepair": "bundleRepair", "bundleRollback": "bundleRollback"}, map[string]string{"release": "release_submit", "adopt": "app_adopt", "rebaseline": "app_rebaseline", reconcileTemplate: "app_reconcile_template", "repair": "app_repair", "operation": "operation_submit", "bundle": "bundle_submit", "bundleAdopt": "bundle_adopt", "bundleRepair": "bundle_repair", "bundleRollback": "bundle_rollback", "bundleUninstall": "app_environment"}
 	workPri, gateDiagMap                                                                        = map[string]int{"resolution": 0, "recovery": 0, "intervention": 1, "offer": 1, "drift": 3}, map[string][2]string{"Pending": {"APPROVAL_REQUIRED", "Inspect run_context.reviews and collect independent votes on this gate before continuing."}, "Rejected": {"APPROVAL_REJECTED", "Read the review reason. Keep traffic unchanged and consider rollback before the deadline."}}
-	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve assess coordinate delivery repair register adopt rebaseline reconcileTemplate manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation bundlePlan bundleRegister bundleApply bundleAdopt bundleRepair bundleRollback"), []string{"submit", "operation", "logs", "takeover", "rollback"}
+	allPermActions, targetPermActions                                                           = strings.Fields("read subscribe propose approve assess coordinate delivery repair register registerTemplate adopt rebaseline reconcileTemplate manage release submit decide control takeover handback pause resume cancel rollback rollbackCreated operation bundlePlan bundleRegister bundleApply bundleAdopt bundleRepair bundleRollback bundleDetach bundleUninstall"), []string{"submit", "operation", "logs", "takeover", "rollback"}
 	chClaim, chWithdrawRel, chOfferRenewRel, chAccept, reqModeReason, reqDecision, reqAction    = []string{"claim"}, []string{"withdraw", "release"}, []string{"offer", "renew", "release"}, []string{"accept"}, []string{"mode", "reason"}, []string{"decision"}, []string{"action"}
 	reqReview, chReview, reqResolve, chResolve, reqContRelease, reqEmpty                        = []string{"mode", "reason", "evidenceRefs"}, []string{"approve", "reject"}, []string{"resolution", "evidence"}, []string{v.Succeeded, v.Failed}, []string{"reason", "evidenceRefs"}, []string{}
 	offerInputs                                                                                 = map[string]choiceInput{"offer": {Required: []string{"assignee"}}}
@@ -153,6 +153,7 @@ type (
 		deadline        time.Time
 	}
 	workItem struct {
+		Inventory   []v.BundleManifestDigest
 		Release     *v.ReleaseRecord
 		Bundle      *v.BundleRecord
 		Approval    *v.Approval
@@ -833,7 +834,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	goEvery(cmp.Or(e.MaintenanceInterval, time.Hour), func() { logErr(ctx, e.Compact(ctx), "history maintenance deferred") })
 	ct.Call1(e.Registry != nil, e.workers.Go, func() { e.Registry.Run(ctx, e, e.Telemetry) })
-	if ct.As[patrolDriver](e.Driver) != nil || ct.As[idleSlotDriver](e.Driver) != nil {
+	if ct.As[patrolDriver](e.Driver) != nil || ct.As[idleSlotDriver](e.Driver) != nil || ct.As[bundleDriver](e.Driver) != nil {
 		goEvery(5*time.Second, func() {
 			now, next, slots, wg := e.now(), map[[3]string]time.Time{}, make(chan struct{}, 4), sync.WaitGroup{}
 			werr := store.Walk(pctx, e.DB, store.Applications, func(row store.Record) error {
@@ -874,7 +875,6 @@ func (e *Engine) Start(ctx context.Context) error {
 				return nil
 			})
 			wg.Wait()
-			ct.SetIf(&due, werr == nil, next)
 			logErr(pctx, werr, "application patrol inventory failed")
 			if ct.As[bundleDriver](e.Driver) != nil {
 				bwErr := store.Walk(pctx, e.DB, store.Bundles, func(row store.Record) error {
@@ -892,15 +892,16 @@ func (e *Engine) Start(ctx context.Context) error {
 					if hit {
 						return nil
 					}
-					c, cancel := context.WithTimeout(pctx, 20*time.Second)
-					logErr(pctx, e.PatrolBundle(c, b.Target), "bundle patrol deferred", "target", b.Target)
-					cancel()
+					logErr(pctx, e.PatrolBundle(pctx, b.Target), "bundle patrol deferred", "target", b.Target)
 					return nil
 				})
 				if bwErr != nil && !errors.Is(bwErr, store.NotFound) {
 					logErr(pctx, bwErr, "bundle patrol inventory failed")
+					return
 				}
 			}
+			// Both inventories must consult the previous tick's deadlines.
+			ct.SetIf(&due, werr == nil, next)
 		})
 	}
 	collect, ticker := time.NewTicker(time.Hour), time.NewTicker(e.Poll)
@@ -1036,6 +1037,14 @@ func (e *Engine) tick(ctx context.Context, id string) (err error) {
 						next.Type = "scale"
 					case "readyStable":
 						next.Type = "ready"
+						if r.Release != nil {
+							switch r.Release.WorkloadKind {
+							case v.WorkloadStatefulSet:
+								next.Type = "statefulReady"
+							case v.WorkloadCustomResource:
+								next.Type = "crReady"
+							}
+						}
 					}
 				}
 				r.Steps = append(r.Steps, next)
@@ -1271,7 +1280,7 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 			kres := v.Resource{Kind: res.GVK.Kind, Name: res.Name}
 			brow := ct.Must(store.Ensure(ctx, e.DB, store.Bindings, kres.BindingName(ns), v.Binding{Target: run.Target, Resource: kres}))
 			ct.Check(checkClaim(brow, run.Target, v.Baseline{Resource: kres, UID: res.UID}))
-			want := v.BindingState{UID: res.UID}
+			want := v.BindingState{UID: res.UID, BundleGVK: res.GVK, BundleNamespace: res.Namespace}
 			ct.DoIf(v.Digest(want) != v.Digest(decStat[v.BindingState](brow)), func() { ct.Must(e.DB.Update(ctx, store.Bindings, brow, want)) })
 		}
 	})
@@ -1311,6 +1320,9 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 		prior := decStat[v.RequestState](reqRow)
 		pend := ct.OneOf(prior.State, "", "Pending")
 		req(!pend && (prior.State != "Applied" || prior != receipt.Result), errors.New("inconsistent command receipt"))
+		if pend && receipt.RetireBundle {
+			e.finalizeBundleExit(ctx, decSpec[v.Request](reqRow))
+		}
 		ct.DoIf(pend, func() { ct.Must(e.DB.Update(ctx, store.Requests, reqRow, receipt.Result)) })
 		state.Pending = nil
 		out = ct.Must(e.DB.Update(ctx, store.Targets, rec, *state))
@@ -1323,7 +1335,7 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 	return out, nil
 }
 func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
-	if r == nil || len(r.History) != 0 || r.Approval != nil || r.Repair != nil || r.Restore != nil || r.Bundle != nil || len(r.Baselines) != 0 || r.Plan.Protect != nil || r.Control.Handoff != nil || r.Control.Assignment != nil || r.Release != nil && (r.Release.TemplateReconciliation != nil || r.Release.BaselineTemplateTransition != nil || r.Release.Rebaseline != nil || r.Release.WorkloadKind != "" || r.Release.DataCompatibility != "" || r.Release.RollbackScope != "" || r.Release.Candidate.Adopted != nil || r.Release.Candidate.Template != nil || r.Release.Stable != nil || r.Release.Approval != nil || r.Release.Incident != nil || r.Release.Protection != nil || r.Release.FinalOutcome != nil || r.Release.Hooks != nil || len(r.Release.RollbackLimits) != 0) {
+	if r == nil || len(r.History) != 0 || r.Approval != nil || r.Repair != nil || r.Restore != nil || r.Bundle != nil || len(r.Baselines) != 0 || r.Plan.Protect != nil || r.Control.Handoff != nil || r.Control.Assignment != nil || r.Release != nil && (r.Release.Autoscaling != nil || r.Release.TemplateReconciliation != nil || r.Release.BaselineTemplateTransition != nil || r.Release.Rebaseline != nil || r.Release.WorkloadKind != "" || r.Release.DataCompatibility != "" || r.Release.RollbackScope != "" || r.Release.Candidate.Adopted != nil || r.Release.Candidate.Template != nil || r.Release.Stable != nil || r.Release.Approval != nil || r.Release.Incident != nil || r.Release.Protection != nil || r.Release.FinalOutcome != nil || r.Release.Hooks != nil || len(r.Release.RollbackLimits) != 0) {
 		return nil
 	}
 	cp := *r
@@ -1334,7 +1346,7 @@ func snapshotProjEntry(row store.Record, owner v.RunRef, r *v.Run) *projEntry {
 	ps := ct.Pick[[]projPlanStep](r.Plan.Steps == nil, nil, make([]projPlanStep, len(r.Plan.Steps)))
 	for i := range r.Plan.Steps {
 		s, a := &r.Plan.Steps[i], &r.Plan.Steps[i].Action
-		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|len(a.Ports)|len(a.LocalTrafficMode)|len(a.VersionEnv)|len(a.VersionPin)|len(a.InitContainer)|len(a.APIVersion)|len(a.ResourceKind)|len(a.BundleVersion)|len(a.BundleDigest)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil || a.Partition != nil || a.Wave != nil || a.ManagedFields != nil || a.Readiness != nil || a.Prune {
+		if len(s.TemplateDigest)|len(s.OnFailure)|s.Timeout|s.Retries|s.Backoff|len(s.Needs)|len(s.RetryOn)|len(a.Image)|len(a.Container)|len(a.Track)|len(a.ConfigMap)|len(a.Secret)|len(a.Host)|len(a.Path)|len(a.Service)|len(a.Class)|len(a.Template)|len(a.SourceRunID)|len(a.Data)|len(a.Ports)|len(a.LocalTrafficMode)|len(a.VersionEnv)|len(a.VersionPin)|len(a.InitContainer)|len(a.APIVersion)|len(a.ResourceKind)|len(a.ScaleTarget)|len(a.BundleVersion)|len(a.BundleDigest)|a.Port|a.TargetPort|a.Seconds|a.MinReady|a.DrainSeconds != 0 || a.Traffic != nil || a.Replicas != nil || a.Partition != nil || a.Wave != nil || a.ManagedFields != nil || a.Readiness != nil || a.Prune {
 			return nil
 		}
 		ps[i] = projPlanStep{s.ID, s.Action.Type, s.Action.Name, s.Needs == nil}
@@ -1382,7 +1394,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 	}
 	if ra, rb := a.Release, b.Release; ra != nil {
 		ac, bc := &ra.Candidate, &rb.Candidate
-		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.VersionEnv, bc.VersionEnv) || !sameStr(ac.VersionPin, bc.VersionPin) || !sameStr(ac.InitContainer, bc.InitContainer) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.TemplateReconciliation != nil || ra.BaselineTemplateTransition != nil || ra.Rebaseline != nil || ra.WorkloadKind != "" || ra.DataCompatibility != "" || ra.RollbackScope != "" || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
+		if !sameStr(ra.Parent, rb.Parent) || !sameStr(ra.Result, rb.Result) || !sameStr(ra.Strategy, rb.Strategy) || !sameStr(ra.ApplicationDigest, rb.ApplicationDigest) || !sameStr(ra.TopologyDigest, rb.TopologyDigest) || ra.Generation != rb.Generation || ra.Risk != rb.Risk || ra.ApprovalPolicy != rb.ApprovalPolicy || ra.ArtifactPolicy != rb.ArtifactPolicy || !ptrEq(ra.PromotedAt, rb.PromotedAt) || !ptrEq(ra.RestoredAt, rb.RestoredAt) || ac.Adopted != nil || ac.Template != nil || ac.Replicas != bc.Replicas || !sameStr(ac.RunID, bc.RunID) || !sameStr(ac.Version, bc.Version) || !sameStr(ac.Image, bc.Image) || !sameStr(ac.ConfigMap, bc.ConfigMap) || !sameStr(ac.ArtifactDigest, bc.ArtifactDigest) || !sameStr(ac.ConfigDigest, bc.ConfigDigest) || !sameStr(ac.VersionEnv, bc.VersionEnv) || !sameStr(ac.VersionPin, bc.VersionPin) || !sameStr(ac.InitContainer, bc.InitContainer) || !sameStr(ac.Slot.Deployment, bc.Slot.Deployment) || !sameStr(ac.Slot.Track, bc.Slot.Track) || ra.Autoscaling != nil || ra.TemplateReconciliation != nil || ra.BaselineTemplateTransition != nil || ra.Rebaseline != nil || ra.WorkloadKind != "" || ra.DataCompatibility != "" || ra.RollbackScope != "" || ra.Stable != nil || ra.Approval != nil || ra.Incident != nil || ra.Protection != nil || ra.FinalOutcome != nil || ra.Hooks != nil || len(ra.RollbackLimits) != 0 {
 			return false
 		}
 	}
@@ -1395,7 +1407,7 @@ func runsJSONEqual(a *v.Run, c *projEntry) bool {
 				return false
 			}
 		}
-		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|len(ac.Ports)|len(ac.LocalTrafficMode)|len(ac.VersionEnv)|len(ac.VersionPin)|len(ac.InitContainer)|len(ac.APIVersion)|len(ac.ResourceKind)|len(ac.BundleVersion)|len(ac.BundleDigest)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas))|uintptr(unsafe.Pointer(ac.Partition))|uintptr(unsafe.Pointer(ac.Wave))|uintptr(unsafe.Pointer(ac.ManagedFields))|uintptr(unsafe.Pointer(ac.Readiness)) != 0 || ac.Prune {
+		if (sa.Needs == nil) != pb.needsNil || len(sa.TemplateDigest)|len(sa.OnFailure)|sa.Timeout|sa.Retries|sa.Backoff|len(sa.Needs)|len(sa.RetryOn)|len(ac.Image)|len(ac.Container)|len(ac.Track)|len(ac.ConfigMap)|len(ac.Secret)|len(ac.Host)|len(ac.Path)|len(ac.Service)|len(ac.Class)|len(ac.Template)|len(ac.SourceRunID)|len(ac.Data)|len(ac.Ports)|len(ac.LocalTrafficMode)|len(ac.VersionEnv)|len(ac.VersionPin)|len(ac.InitContainer)|len(ac.APIVersion)|len(ac.ResourceKind)|len(ac.ScaleTarget)|len(ac.BundleVersion)|len(ac.BundleDigest)|ac.Port|ac.TargetPort|ac.Seconds|ac.MinReady|ac.DrainSeconds != 0 || uintptr(unsafe.Pointer(ac.Traffic))|uintptr(unsafe.Pointer(ac.Replicas))|uintptr(unsafe.Pointer(ac.Partition))|uintptr(unsafe.Pointer(ac.Wave))|uintptr(unsafe.Pointer(ac.ManagedFields))|uintptr(unsafe.Pointer(ac.Readiness)) != 0 || ac.Prune {
 			return false
 		}
 	}
@@ -1485,7 +1497,16 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 			e.queuePolicyDeliveries(t, &s.Feed)
 		}
 		ct.DoIf(len(s.AdoptionClaims) > 0, func() { row = e.clearAdoption(ctx, row, &s) })
-		ct.DoIf(s.Run != nil || s.Pending != nil, func() { ct.Must(e.project(ctx, row, &s)) })
+		if s.Run != nil || s.Pending != nil {
+			_, perr := e.project(ctx, row, &s)
+			// A committed retirement cannot be rolled back. Keep the receipt
+			// fencing this target and let pending-request reconciliation retry it.
+			if f := errClient(perr); s.Pending != nil && s.Pending.RetireBundle && f != nil && f.Code == "PREVIEW_STALE" {
+				slog.Warn("bundle retirement needs intervention", "target", row.Name, "error", safe(perr))
+				return
+			}
+			ct.Check(perr)
+		}
 		req(s.Run == nil || s.Run.Finished(), nil)
 		wait := e.Telemetry.HasMetrics() && s.Run.State == v.WaitingDecision
 		e.withMu(func() { e.setActive(row.Name, targetSchedule{}, false) }, func() { ct.PutIf(e.waiting, wait, row.Name, true) })
@@ -1508,7 +1529,7 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 			changed := expireDelegation(r, now)
 			for i := range r.Steps {
 				if a := &r.Steps[i]; a.State == v.Started && a.Sent || recheckable(a) {
-					if w := ct.Must(e.item(ctx, r, a)); !w.Step.Action.ReadOnly() {
+					if w := ct.Must(e.item(ctx, r, a)); !w.Step.Action.ReadOnly() && !resumeInWorker(w.Step.Action.Type) {
 						op := e.probe(ctx, w)
 						ct.Check(ctx.Err())
 						changed = recordProbe(r, a, w.Step, op, now) || changed
@@ -1525,7 +1546,17 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 		req(grant.UID != "" || grant.RetiredUID != "" || !e.bindingNameMatches(ctx, row, b), nil)
 		_, s, terr := e.target(ctx, b.Target, false)
 		req(!noNF(terr) || s.Run == nil || slices.ContainsFunc(s.Run.Steps, func(a v.Attempt) bool {
-			return a.Sent && a.Change != nil && a.Change.Resource == b.Resource && ct.OneOf(a.State, v.Started, v.Unknown, v.Succeeded)
+			if !a.Sent || a.Change == nil || !ct.OneOf(a.State, v.Started, v.Unknown, v.Succeeded) {
+				return false
+			}
+			if br := s.Run.Bundle; br != nil && a.Change.Resource.Kind == "ManifestBundle" && !s.Run.Finished() {
+				// A single sent step can have a POST in flight for any item.
+				return slices.ContainsFunc(br.Candidate.Resources, func(item v.BundleManifestDigest) bool {
+					return item.GVK.Kind == b.Resource.Kind && item.Name == b.Resource.Name &&
+						row.Name == b.Resource.BindingName(bundleBindingNamespace(item.Namespace))
+				})
+			}
+			return a.Change.Resource == b.Resource
 		}), nil)
 		noNF(e.DB.Delete(ctx, store.Bindings, row))
 	}))
@@ -1546,6 +1577,13 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 	e.notify()
 	return nil
 }
+
+// Resuming a bundle or wave can issue more writes. Only a worker can reload
+// the inputs, check authorization and enforce the original deadline.
+func resumeInWorker(action string) bool {
+	return ct.OneOf(action, "bundleApply", "daemonWave")
+}
+
 func (e *Engine) worker(ctx context.Context, w workItem) bool {
 	id, task := w.Attempt.ID, &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Baselines: w.Baselines, Undo: w.Undo, InRestore: w.InRestore, Hook: w.Hook, Expected: w.Expected, Op: w.Attempt.Operation, Protect: w.Protect, DrainRoutes: w.DrainRoutes, DrainPorts: w.DrainPorts}
 	ctx, endOp := e.Telemetry.Operation(ctx, w.RunID, task.Action.Type, task.Op.Sent)
@@ -1575,11 +1613,11 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 	switch {
 	case w.PrepareErr != nil && (!recovering || task.Action.ReadOnly()):
 		executor.Fail(&task.Op, w.PrepareErr)
-	case recovering && task.Action.ReadOnly():
+	case recovering && (task.Action.ReadOnly() || resumeInWorker(task.Action.Type)):
 		err := e.authorizeWork(workCtx, w, task)
-		ct.Call2(err != nil, executor.Fail, &task.Op, err)
-	case recovering && task.Action.Type == "bundleApply":
-		err := e.prepareBundleTask(workCtx, w, task)
+		if err == nil && task.Action.Type == "bundleApply" {
+			err = e.prepareBundleTask(workCtx, w, task)
+		}
 		ct.Call2(err != nil, executor.Fail, &task.Op, err)
 	case !recovering && !stopExp(true):
 		if perr := ct.Try(func() {
@@ -1621,10 +1659,14 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 	}
 	ct.DoIf(task.Op.State == v.Started && ctx.Err() == nil, func() {
 		slog.Info("operation", "run", w.RunID, "step", w.Attempt.StepID, "operation", id, "revision", w.Attempt.Revision, "epoch", w.Attempt.Epoch, "recovering", recovering)
-		e.Driver.Execute(ct.Pick(recovering && task.Op.Change != nil, ctx, workCtx), task, recovering)
+		probing := recovering && task.Op.Change != nil && !resumeInWorker(task.Action.Type)
+		e.Driver.Execute(ct.Pick(probing, ctx, workCtx), task, recovering)
 	})
 	if ctx.Err() != nil || task.Op.State == v.Started {
 		return false
+	}
+	if len(task.AppliedBundle) > 0 && task.Undo == nil {
+		w.Inventory = task.AppliedBundle
 	}
 	ct.SetIf(&task.Op.Result, v.Size(task.Op.Result) > v.MaxResult, M{"omitted": true, "reason": "result exceeds structured output limit"})
 	for ctx.Err() == nil {
@@ -1687,6 +1729,10 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		fail(aerr != nil || digest != t.Release.ApplicationDigest, 409, "APP_STALE", "application definition changed during release")
 		t.ApplicationContainer = app.Container
 		ct.Check(checkTemplateDeployment(ctx, auth, t.Actor, t.Target, t.Release.Candidate))
+		if b := t.Release.Candidate.Template; b != nil && b.PodTemplate != nil {
+			fail(t.Release.ApprovalPolicy.Required() == 0 || t.Release.Approval == nil ||
+				!v.JSONEqual(t.Release.Approval.ReviewedTemplate, b), 409, "APPROVAL_STALE", "the proposed Pod template was not approved")
+		}
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, t.Release.ApprovalPolicy, t.Release.Approval)
 		ct.Must(auth.Check(ctx, t.Actor, t.Target, v.Action{Type: "release"}))
 	}
@@ -1704,6 +1750,11 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		}
 	}
 	checkAct := ct.Pick(t.Undo != nil, v.Action{Type: "rollback"}, t.Action)
+	if t.InRestore && t.Action.Type == "ready" && t.Action.ResourceKind == "DaemonSet" {
+		// The public ready grant is scoped to Deployments. This internal
+		// read follows a rollback already authorized for this DaemonSet.
+		checkAct = v.Action{Type: "daemonPatch", Name: t.Action.Name}
+	}
 	grant := ct.Must(auth.Check(ctx, t.Actor, t.Target, checkAct))
 	fail(t.Action.Type == "job" && (grant.Job == nil || v.Digest(grant.Job) != t.Op.TemplateDigest || t.Hook != nil && !policy.HookTemplateEligible(grant.Job)), 409, "TEMPLATE_CHANGED", "registered Job changed since admission; inspect and submit a new request")
 	ct.Check(e.trafficGate(ctx, t, grant.TrafficGate))
@@ -1727,6 +1778,11 @@ func (e *Engine) persist(ctx context.Context, w workItem, op v.Operation, final 
 		ct.DoIf(!final && !a.Sent && !a.Manual && a.UndoOf == "", func() { ct.Check(executor.CheckPreimage(r, op.Change)) })
 		initial := !a.Sent
 		a.Operation = op
+		if final && r.Bundle != nil && op.State == v.Succeeded && len(w.Inventory) != 0 {
+			// Operation results may omit diffs to fit MaxResult. Persist the
+			// authoritative UIDs atomically with the completed operation.
+			r.Bundle.Candidate.Resources = w.Inventory
+		}
 		retIf(final, func() { ct.SetIf(&a.OnFailure, op.Code == "RESOURCE_DRIFT" && !a.Manual && a.UndoOf == "", "pause") }, func() { resolveHookOnFailure(r, a) }, func() { workflow.Finish(a, w.Step, now) }, func() { ct.DoIf(a.State == v.Unknown, func() { r.Event(now, a.Actor, "unknown", "", a.ID) }) }, func() { e.commit(ctx, rec, state) })
 		ct.DoIf(initial, func() { e.checkCapacity(ctx, *state) })
 		ct.Must(e.save(ctx, rec, state))
@@ -1836,11 +1892,11 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 		}
 		if kind, name, cut := strings.Cut(w.Attempt.UndoOf, ":"); cut && (kind == "scaleStable" || kind == "readyStable") {
 			req(r.Release == nil || r.Release.Stable == nil || r.Release.Stable.Slot.Deployment != name, errors.New("missing rollback stable slot"))
-			w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Restore: &v.Restore{State: v.Running}}
+			w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Plan: source.Plan, Restore: &v.Restore{State: v.Running}}
 			if kind == "scaleStable" {
 				w.Step = v.Step{ID: a.StepID, Action: v.Action{Type: "scale", Name: name, Replicas: new(r.Release.Stable.Replicas)}, Timeout: 300}
 			} else {
-				w.Step = v.Step{ID: a.StepID, Action: v.Action{Type: "ready", Name: name}, Timeout: 300}
+				w.Step.Action = stableReadiness(source.Plan, r.Release, name)
 			}
 			ct.Each(r.Steps, func(prev v.Attempt) {
 				ct.AddIf(&w.Expected.Steps, prev.UndoOf != "" && prev.UndoOf != "hook:postRollback" && prev.State == v.Succeeded, prev)
@@ -1851,7 +1907,7 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 		ct.SetIf2(&kind, &opID, !cut, "", w.Attempt.UndoOf)
 		orig := source.Operation(opID)
 		req(orig == nil || orig.Change == nil, errors.New("missing rollback source"))
-		w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Restore: &v.Restore{State: v.Running}}
+		w.Protect, w.Expected = cmp.Or(source.Plan.Protect, w.Protect), &v.Run{Target: r.Target, Plan: source.Plan, Restore: &v.Restore{State: v.Running}}
 		switch {
 		case kind == "endpoints" && w.Protect != nil:
 			epAct := v.Action{Type: "endpoints", Name: orig.Change.Resource.Name, MinReady: w.Protect.MinReady}
@@ -1888,8 +1944,16 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 			}
 		default:
 			w.Undo = clone(orig.Change)
+			if ct.OneOf(orig.Type, v.RetargetAutoscaler, "service") && source.Release != nil && source.Release.Stable != nil {
+				// Validate the original Service identities and selectors before restoring the scaler.
+				for _, prev := range source.Steps {
+					if prev.UndoOf == "" && prev.State == v.Succeeded && prev.Change != nil && prev.Change.Resource.Kind == "Service" {
+						w.DrainRoutes = append(w.DrainRoutes, clone(prev.Change))
+					}
+				}
+			}
 			ct.DoIf(w.Undo.Resource.Kind == "HTTPRoute", func() { w.Undo, w.PrepareErr = workflow.RouteUndo(source, orig) })
-			if ct.OneOf(orig.Type, "crPatch", "daemonWave", "bundleApply") {
+			if ct.OneOf(orig.Type, "crPatch", "daemonWave", "bundleApply", v.RetargetAutoscaler) {
 				if sa := source.Find(orig.ID); sa != nil {
 					if idx := workflow.Index(source.Plan, sa.StepID); idx >= 0 {
 						w.Step.Action = clone(source.Plan.Steps[idx].Action)
@@ -1911,13 +1975,18 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 		if stage, ok := hookStageOfStep(a.StepID); ok {
 			w.Hook = e.buildHookContext(r, r, a, stage)
 		}
-		ct.SetIf(&w.Expected, ct.OneOf(a.Type, "ready", "routeReady"), &v.Run{Target: r.Target, Steps: r.Steps})
+		if ct.OneOf(a.Type, "ready", "routeReady", v.RetargetAutoscaler, "statefulReady", "statefulPartition", "daemonWave", "crReady") {
+			w.Expected = &v.Run{Target: r.Target, Plan: r.Plan, Steps: r.Steps}
+		}
 		if ct.OneOf(a.Type, "service", "ingress", "traffic") {
 			g := workflow.RouteReadiness(r, a.StepID)
-			ct.SetIf(&w.Expected, len(g) > 0, &v.Run{Target: r.Target, Steps: g})
+			ct.SetIf(&w.Expected, len(g) > 0, &v.Run{Target: r.Target, Plan: r.Plan, Steps: g})
 			if a.Type == "service" && w.Protect != nil && len(w.Protect.AllServices()) > 1 {
 				w.DrainPorts = planServicePorts(r.Plan)
 			}
+		}
+		if r.Release != nil && ct.OneOf(step.Action.Type, "endpoints", "drain") {
+			w.Expected = &v.Run{Target: r.Target, Plan: r.Plan}
 		}
 		if step.Action.Type == "drain" {
 			seenRes := map[v.Resource]bool{}
@@ -2020,7 +2089,7 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	ct.Check(validateCommand(c))
 	var existingRun *v.Run
 	if inp.RunID == "" {
-		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "adopt", "rebaseline", reconcileTemplate, "repair", "bundleRegister", "bundleSubmit", "bundleAdopt", "bundleRepair", "bundleRollback"), "target or runId required")
+		inv(inp.Target == nil || !ct.OneOf(c.Kind, "register", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe", "operation", "release", "manage", "environment", "adopt", "rebaseline", reconcileTemplate, "repair", "bundleRegister", "bundleSubmit", "bundleAdopt", "bundleRepair", "bundleRollback"), "target or runId required")
 		req.Target, req.RunID = *inp.Target, "run-"+name[4:]
 		ct.Check(tMeta(req.Target).err)
 	} else {
@@ -2033,6 +2102,11 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	fail(isJob && grant.Job == nil, 403, "FORBIDDEN", "missing Job template")
 	ct.DoIf(isJob, func() { req.TemplateDigest = v.Digest(grant.Job) })
 	e.enforceHumanCommand(ctx, req, grant, existingRun)
+	if c.Kind == "environment" {
+		plan := ct.Must(e.EnvironmentPlan(ctx, who, inp))
+		fail(plan.PreviewDigest != inp.PreviewDigest, 409, "PREVIEW_STALE", "preview the environment again")
+		req.Environment = &plan
+	}
 	if ct.OneOf(c.Kind, "release", "repair", "adopt", "rebaseline", reconcileTemplate) {
 		if spec, _, aerr := e.appSpec(ctx, req.Target); aerr == nil && spec.ArtifactPolicy.Mode == "enforce" {
 			a := ct.Must(e.application(ctx, who, req.Target))
@@ -2129,6 +2203,8 @@ func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (action
 	auth, inp, act := ct.Must(e.readAccess(ctx, reqRow.Subject, reqRow.Target)), reqRow.Command.Input, v.Action{Type: reqRow.Command.Kind}
 	m := cmdActMap[act.Type]
 	switch {
+	case act.Type == "environment":
+		act.Type = inp.EnvironmentAction
 	case act.Type == "vote" && inp.Mode == "assess":
 		act.Type = "assess"
 	case act.Type == "review" && inp.Mode == "withdraw":
@@ -2137,6 +2213,9 @@ func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (action
 		act.Type, act.Image = m, ""
 	case act.Type == "register":
 		act.Image = inp.Image
+		if inp.PodTemplate != nil {
+			act.Type = "registerTemplate"
+		}
 	}
 	if reqRow.Command.Kind == "operation" && inp.Action != nil && inp.Action.Type == "job" {
 		ct.Check(workflow.Action(*inp.Action))
@@ -2150,6 +2229,12 @@ func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (action
 		return actionGrant, grant.Version
 	}
 	grant := ct.Must(auth.Check(ctx, reqRow.Subject, reqRow.Target, act))
+	if act.Type == "registerTemplate" {
+		// Validate before persisting the ChangeRequest as well as on recovery.
+		app, _ := ct.Must2(e.appSpec(ctx, reqRow.Target))
+		fail(app.Approval.Required() == 0, 409, "APPROVAL_REQUIRED", "CI Pod templates require independent or dual approval")
+		ct.Check(workflow.ValidateArtifactPodTemplate(app, inp.PodTemplate))
+	}
 	ct.DoIf(inp.Action != nil, func() { ct.Check(workflow.Action(*inp.Action)) }, func() {
 		if reqRow.Command.Kind != "propose" {
 			actionGrant = ct.Must(auth.Check(ctx, reqRow.Subject, reqRow.Target, *inp.Action))
@@ -2200,7 +2285,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 			app, digest := ct.Must2(e.appSpec(ctx, reqRow.Target))
 			now, first := e.now(), len(state.Catalog)
 			ix, reg := e.pinRegistrar(ctx, reqRow.Target, app, &state, now)
-			added := reg(inp.ReleaseVersion, inp.Image, "ci", reqRow.RunID)
+			added := reg(inp.ReleaseVersion, inp.Image, "ci", reqRow.RunID, inp.PodTemplate)
 			e.catalogChanges(ctx, app, digest, &state, ix, first)
 			catalogRun = e.auditRun(reqRow, false)
 			catalogRun.Event(now, reqRow.Subject, ct.Pick(added, "artifactRegistered", "alreadyRegistered"), reqRow.ID, inp.Image)
@@ -2279,9 +2364,14 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 		}
 		fail(inp.Decision != "" && v.Size(state) > maxState-(8<<10), 422, "STATE_LIMIT", "not enough room for additional recovery records")
 		ct.DoIf(inp.Decision == "", func() { e.checkCapacity(ctx, state) })
+		if kind == "environment" {
+			e.commitEnvironment(ctx, reqRow, decStat[v.TargetState](rec))
+		}
 		if kind == "adopt" {
 			prior, res := decStat[v.TargetState](rec), state.Run.Release.Candidate.Adopted.Resources
-			ct.Each(res, func(b v.Baseline) { prior.AdoptionClaims = append(prior.AdoptionClaims, b.Resource) })
+			ct.Each(res, func(b v.Baseline) {
+				prior.AdoptionClaims = append(prior.AdoptionClaims, v.AdoptionClaim{Resource: b.Resource})
+			})
 			rec = ct.Must(e.DB.Update(ctx, store.Targets, rec, prior))
 			for _, b := range res {
 				row, cerr := store.Ensure(ctx, e.DB, store.Bindings, b.Resource.BindingName(state.Run.Target.Namespace), v.Binding{Target: state.Run.Target, Resource: b.Resource})
@@ -2293,31 +2383,16 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 			for _, res := range state.Run.Bundle.Candidate.Resources {
 				ns := bundleBindingNamespace(res.Namespace)
 				kres := v.Resource{Kind: res.GVK.Kind, Name: res.Name}
-				if ns == state.Run.Target.Namespace {
-					prior.AdoptionClaims = append(prior.AdoptionClaims, kres)
-				}
+				prior.AdoptionClaims = append(prior.AdoptionClaims, v.AdoptionClaim{Resource: kres, BindingNamespace: ns})
 			}
 			rec = ct.Must(e.DB.Update(ctx, store.Targets, rec, prior))
-			var createdClaims []string
 			for _, res := range state.Run.Bundle.Candidate.Resources {
 				ns := bundleBindingNamespace(res.Namespace)
 				kres := v.Resource{Kind: res.GVK.Kind, Name: res.Name}
 				bindName := kres.BindingName(ns)
-				_, existed := ct.Must2(e.getOpt(ctx, store.Bindings, bindName))
 				row, cerr := store.Ensure(ctx, e.DB, store.Bindings, bindName, v.Binding{Target: state.Run.Target, Resource: kres})
-				if cerr == nil && !existed {
-					createdClaims = append(createdClaims, bindName)
-				}
 				cerr = cmp.Or(cerr, checkClaim(row, state.Run.Target, v.Baseline{Resource: kres, UID: res.UID}))
 				if cerr != nil {
-					for _, name := range createdClaims {
-						if claim, found, gerr := e.getOpt(ctx, store.Bindings, name); gerr == nil && found {
-							b, g := dec[v.Binding, v.BindingState](claim)
-							if b.Target == state.Run.Target && g.UID == "" && g.RetiredUID == "" {
-								noNF(e.DB.Delete(ctx, store.Bindings, claim))
-							}
-						}
-					}
 					ct.Check(cmp.Or(ct.Try(func() { e.clearAdoption(ctx, rec, &prior) }), cerr))
 				}
 			}
@@ -2335,6 +2410,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	r.Event(e.now(), reqRow.Subject, reqRow.Command.Kind, reqRow.ID, ct.Pick(reqRow.Command.Kind == "coordinate", strings.TrimSpace(inp.Mode+" "+inp.Assignee), ct.Pick(reqRow.Command.Kind == "delivery", strings.Join([]string{inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), ct.Pick(reqRow.Command.Kind == "notifyControl", strings.Join([]string{inp.Policy + "/" + inp.Destination, inp.Mode, inp.EventID, inp.FromRoute, inp.ToRoute}, " "), inp.Control+inp.Decision+inp.Mode+inp.ReleaseVersion+inp.BundleVersion+inp.Subscription))))
 	ev := &r.History[len(r.History)-1]
 	ev.PolicyVersion, ev.Reason, ev.EvidenceRefs, state.Pending = policyVersion, inp.Reason, inp.EvidenceRefs, &v.Receipt{Name: row.Name, Result: result, CatalogRun: catalogRun}
+	state.Pending.RetireBundle = reqRow.Command.Kind == "environment" && ct.OneOf(inp.EnvironmentAction, "bundleDetach", "bundleUninstall")
 	ifElse(catalogRun != nil, func() { rec = ct.Must(e.updateTarget(ctx, rec, state, prior)) }, func() { rec = ct.Must(e.save(ctx, rec, &state)) })
 	ct.DoIf(catalogRun != nil, func() { e.Telemetry.Committed(ctx, nil, catalogRun) })
 	ct.Must(e.project(ctx, rec, &state))
@@ -2418,6 +2494,8 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			a.state.Generation, a.state.Stable, a.state.TopologyDigest, a.state.LastRelease, state.Application, r.Plan.Steps, state.Run = a.state.Generation+1, &p.Stable, r.Release.TopologyDigest, r.ID, &a.state, []v.Step{}, r
 			r.Event(now, actor, "adopted", reqRow.ID, p.Stable.Version)
 			workflow.End(r, v.Completed, now)
+		case "environment":
+			e.transitionEnvironment(ctx, state, reqRow, r)
 		case "manage":
 			a := ct.Must(e.application(ctx, actor, reqRow.Target))
 			failAny(inp.AppDigest != a.appDigest(), 409, "APP_STALE", "read the current appDigest before changing lifecycle", a.state.RecoveryRun != "", 409, "RECOVERY_REQUIRED", "finish recovery before changing lifecycle", a.state.Mode == inp.Mode, 409, "MODE_UNCHANGED", "application is already "+inp.Mode)
@@ -2432,6 +2510,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				source, rerr := e.readRun(ctx, inp.Action.SourceRunID)
 				checkNF(rerr, 404, "NOT_FOUND", "rollback source not found")
 				fail(source.Target != r.Target, 403, "FORBIDDEN", "rollback source belongs to a different application")
+				fail(source.Bundle != nil, 409, "BUNDLE_ROLLBACK_REQUIRED", "use bundle_rollback for a ManifestBundle")
 				enforceForwardOnlyNoRollback(source)
 				conf(!source.Finished() || source.Restore != nil || len(source.Blockers()) > 0, source, "NO_ROLLBACK", "source run has pending effects or has already entered rollback")
 				if managed || source.Release != nil {
@@ -2487,6 +2566,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 	}
 	directDecide := c.Kind == "decide" && e.humanCanDirectDecide(ctx, r, actor)
 	requireClaim, ctrl, rollback := prior.Assignment != nil && canCoordinateFast(r, len(r.Blockers()) == 0) && !directDecide && !ct.OneOf(inp.Control, "resolve", "takeover", "rollback") && inp.Decision != "rollback" && (inp.Action == nil || inp.Action.Type != "rollback"), &r.Control, inp.Control == "rollback" || inp.Action != nil && inp.Action.Type == "rollback"
+	fail(r.Bundle != nil && (rollback || inp.Decision == "rollback"), 409, "BUNDLE_ROLLBACK_REQUIRED", "use bundle_rollback for a ManifestBundle")
 	conf(requireClaim && (!assigned(prior, now) || prior.Assignment.Owner != actor), r, "ASSIGNMENT_CHANGED", "claim this run first or request an authorized takeover")
 	ct.DoIf(requireClaim, func() { ct.Must(e.authorize(ctx, actor, r.Target, "coordinate")) })
 	switch {
@@ -2840,7 +2920,16 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 	auth := ct.Must(e.readAccess(ctx, p.Subject, p.Target))
 	g := ct.Must(auth.Check(ctx, p.Subject, p.Target, v.Action{Type: "propose"}))
 	p.PolicyVersion, p.SubjectIsHuman, p.Changes = g.Version, e.isHuman(ctx, p.Subject), []v.ChangeSummary{}
-	if ct.OneOf(p.Scope, "bundle", "bundleAdopt", "bundleRepair") {
+	if p.Scope == "bundleUninstall" {
+		exit := ct.Must(e.EnvironmentPlan(ctx, p.Subject, v.Input{Target: &p.Target, Mode: "preview", EnvironmentAction: p.Scope}))
+		fail(exit.PreviewDigest != p.PreviewDigest, 409, "PREVIEW_STALE", "review the current bundle inventory")
+		p.Policy = *exit.BundleApproval
+		for _, item := range exit.Resources {
+			p.Changes = append(p.Changes, v.ChangeSummary{Resource: item.BundleGVK.String() + "/" + item.Namespace + "/" + item.Resource.Name, Effect: item.Operation, UID: item.UID})
+		}
+		return
+	}
+	if ct.OneOf(p.Scope, "bundle", "bundleAdopt", "bundleRepair", "bundleRollback") {
 		preview, _ := e.describeBundleProposal(ctx, p, s)
 		fail(preview == "" || preview != p.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current bundle change and submit a new proposal")
 		return
@@ -2873,6 +2962,9 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 		preview, p.Image, p.ConfigDigest = plan.PreviewDigest, plan.Release.Candidate.Image, plan.Release.Candidate.ConfigDigest
 		p.BaselineTemplateTransition = plan.Release.BaselineTemplateTransition
 		if tmpl := plan.Release.Candidate.Template; tmpl != nil {
+			if tmpl.PodTemplate != nil {
+				p.ReviewedTemplate = tmpl
+			}
 			p.ExecStartupProbeDigest = ct.Deref(tmpl.Policy.ExecStartupProbe).Digest
 			if p.ExecStartupProbeDigest == "" && tmpl.HasExecStartupProbe {
 				p.ExecStartupProbeDigest = tmpl.ReviewedDigest
@@ -2895,6 +2987,11 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 				}
 			}
 			var fields []string
+			if x.StepID == "candidate" && p.ReviewedTemplate != nil {
+				for _, field := range slices.Sorted(maps.Keys(ct.As[M](x.After["podTemplate"]))) {
+					fields = append(fields, "podTemplate."+field)
+				}
+			}
 			if x.StepID == "candidate" && p.VersionEnv != "" {
 				fields = append(fields, "env["+p.VersionEnv+"]="+p.PreviousVersionPin+"->"+p.VersionPin)
 				if p.InitContainer != "" {
@@ -2986,6 +3083,9 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	e.requireHuman(ctx, reqRow.Subject, p.RequireHuman, "human identity required to execute this approved change")
 	a = s.Approval
 	expectedScope := approvalScopeForCommand(reqRow.Command.Kind)
+	if reqRow.Command.Kind == "environment" {
+		expectedScope = inp.EnvironmentAction
+	}
 	if p.RequireHuman && isAIDraftedProposal(a) {
 		fail(inp.ApprovalDigest == "", 409, "APPROVAL_REQUIRED", "supply approvalDigest to consume the AI-drafted proposal")
 		e.consumeHumanProposal(ctx, p, reqRow, a, now, expectedScope)
@@ -2994,10 +3094,10 @@ func (e *Engine) consumeApproval(ctx context.Context, p v.ApprovalPolicy, reqRow
 	fail(inp.ApprovalDigest == "" || a == nil || a.Status != "Approved", 409, "APPROVAL_REQUIRED", "obtain independent review using approval_request")
 	fail(approvalStatus(a, now) != "Approved" || a.Digest != inp.ApprovalDigest || a.Digest != v.Digest(a.Proposal) || a.Subject != reqRow.Subject || a.Target != reqRow.Target || a.Policy != p || a.Scope != expectedScope, 409, "APPROVAL_STALE", "approval does not cover this exact live change and identity")
 	switch expectedScope {
-	case "bundle", "bundleAdopt":
+	case "bundle", "bundleAdopt", "bundleRollback":
 		fail(a.BundleVersion != inp.BundleVersion || a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle preview")
-	case "bundleRepair":
-		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle repair preview")
+	case "bundleRepair", "bundleUninstall":
+		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle preview")
 	case "operation":
 		fail(inp.Action == nil || a.Operation == nil || v.Digest(*a.Operation) != v.Digest(*inp.Action) || inp.PreviewDigest != "" && a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this operation")
 	default:
@@ -3261,22 +3361,30 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	if a.managedPin() {
 		candidatePin = a.resolveManagedPin(*art, artDigest)
 	}
-	fail(a.needsExecReleaseReview(), 409, "APPROVAL_REQUIRED", execReleaseReview)
+	fail(a.needsTemplateReleaseReview(), 409, "APPROVAL_REQUIRED", templateReleaseReview)
 	reuse, slot := ct.Must(d.ReuseConfig(ctx, t, *art)), a.idleSlot()
 	plan := ct.Must(workflow.ApplicationPlan(app, *art, slot, effectiveStable == nil, reuse))
 	wlKind := app.EffectiveWorkloadKind()
 	dataCompat := app.EffectiveDataCompatibility()
 	rbScope := app.EffectiveRollbackScope()
 	candidate := v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: slot, ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}
+	if effectiveStable != nil {
+		candidate.InheritedEnvFromDigest = effectiveStable.InheritedEnvFromDigest
+	}
 	if a.managedPin() {
 		candidate.VersionEnv, candidate.VersionPin, candidate.InitContainer = app.Rebaseline.VersionEnv, candidatePin, app.Rebaseline.InitContainer
 	}
 	rel := &v.ReleaseRecord{RollbackLimits: a.limits, ApprovalPolicy: app.Approval, ArtifactPolicy: app.ArtifactPolicy, Hooks: buildHooksSnapshot(app, effectiveStable == nil), Parent: a.state.LastRelease, Strategy: app.Strategy, WorkloadKind: ct.Pick(wlKind != v.WorkloadDeployment, wlKind, ""), DataCompatibility: dataCompat, RollbackScope: ct.Pick(rbScope != v.RollbackScope, rbScope, ""), ApplicationDigest: a.digest, TopologyDigest: topology, Generation: a.state.Generation, Stable: effectiveStable, Candidate: candidate, Risk: app.Risk, BaselineTemplateTransition: baselineTransition}
+	rel.Autoscaling = app.Autoscaling
 	if rel.Stable != nil && rel.Stable.Template != nil {
 		rel.Candidate.Template = rel.Stable.Template
 		ct.Check(checkTemplateDeployment(ctx, a.auth, who, t, rel.Candidate))
 	}
+	rel.Candidate.Template = ct.Must(workflow.ArtifactTemplateBinding(app, rel.Candidate.Template, art.PodTemplate))
 	p := ct.Must(e.previewWithMode(ctx, who, t, plan, rel, &a, zeroWrite))
+	if p.Allowed && rel.Candidate.Template != nil && rel.Candidate.Template.PodTemplate != nil {
+		fail(!workflow.SHA256Digest(rel.Candidate.Template.ReviewedDigest), 409, "TEMPLATE_CONFLICT", "executor did not verify the proposed Pod template")
+	}
 	if baselineTransition != nil {
 		p.Add("", "info", "BASELINE_TEMPLATE_CONVERGENCE", fmt.Sprintf("Approved release will atomically converge the adopted baseline template (%s -> %s).", baselineTransition.PreviousDigest, baselineTransition.ProposedDigest))
 	}
@@ -3330,7 +3438,11 @@ func checkImpact(p *v.Preview, app v.Application) {
 	ct.Each(p.Impacts, func(im v.Impact) {
 		mut := ct.OneOf(im.Effect, "update", "create")
 		ct.PutIf(changed, mut, im.Resource, true)
-		addFindings(p, mut && rel.Stable == nil && im.Effect != "create" && !app.IsStateful() && !app.IsDaemonSet(), im.StepID, "block", "BOOTSTRAP_CONFLICT", "first release cannot overwrite existing resources", mut && !fwdOnly && im.Recovery == "additionalPermission" && (risk.OnBreach == "rollback" || risk.OnDecisionTimeout == "rollback" || hookAutoRollback), im.StepID, "block", "AUTO_ROLLBACK_DENIED", "automatic rollback requires all restore permissions")
+		// A pre-existing scaler may be bound on bootstrap only when its
+		// declared target is already the first slot. Count it in the blast radius.
+		bindScaler := im.Type == v.RetargetAutoscaler && app.Autoscaling != nil && im.Resource == app.Autoscaling.Resource().String() &&
+			im.Before["scaleTarget"] == rel.Candidate.Slot.Deployment && im.After["scaleTarget"] == rel.Candidate.Slot.Deployment
+		addFindings(p, im.Effect == "update" && rel.Stable == nil && !bindScaler && !app.IsStateful() && !app.IsDaemonSet(), im.StepID, "block", "BOOTSTRAP_CONFLICT", "first release cannot overwrite existing resources", mut && !fwdOnly && im.Recovery == "additionalPermission" && (risk.OnBreach == "rollback" || risk.OnDecisionTimeout == "rollback" || hookAutoRollback), im.StepID, "block", "AUTO_ROLLBACK_DENIED", "automatic rollback requires all restore permissions")
 	})
 	addFindings(p, len(changed) > risk.MaxChangedResources, "", "block", "BLAST_RADIUS", "too many distinct resources would be changed")
 }
@@ -3567,8 +3679,9 @@ func (e *Engine) checkBaselineResourcesMode(ctx context.Context, who string, a a
 func (e *Engine) clearAdoption(ctx context.Context, rec store.Record, state *v.TargetState) store.Record {
 	t := decSpec[v.Target](rec)
 	req(state.Pending != nil || state.Run != nil && !state.Run.Finished() || tMeta(t).id != rec.Name, errors.New("inconsistent adoption intent"))
-	ct.Each(state.AdoptionClaims, func(resource v.Resource) {
-		if claim, found := ct.Must2(e.getOpt(ctx, store.Bindings, resource.BindingName(t.Namespace))); found {
+	ct.Each(state.AdoptionClaims, func(item v.AdoptionClaim) {
+		resource := item.Resource
+		if claim, found := ct.Must2(e.getOpt(ctx, store.Bindings, resource.BindingName(cmp.Or(item.BindingNamespace, t.Namespace)))); found {
 			b, g := dec[v.Binding, v.BindingState](claim)
 			ct.DoIf(b.Target == t && b.Resource == resource && g.UID == "" && g.RetiredUID == "", func() { noNF(e.DB.Delete(ctx, store.Bindings, claim)) })
 		}
@@ -3807,6 +3920,15 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	// Image and config alone cannot restore a version that failed its
 	// runtime proof, even if only an admitted Pod's probe changed.
 	unverified := slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
+		if d.Field == "runningPodRuntime" || d.Field == "extraConfiguration" {
+			return true
+		}
+		if d.Field == "managedConfig" {
+			return obs.ObservedVersion == "" || obs.ObservedVersion == ref.Version
+		}
+		if ref.ConfigMap != "" && d.Resource.Kind == "ConfigMap" && d.Resource.Name == ref.ConfigMap {
+			return true
+		}
 		if d.Field == "runningTemplate" {
 			return ref.Template != nil && (ref.Template.Policy.ExecStartupProbe != nil || ref.Template.HasExecStartupProbe || ref.Template.ReviewedDigest != "")
 		}
@@ -3828,7 +3950,9 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 				ct.Each(a.spec.Versions, func(x v.Artifact) {
 					k := [2]string{x.Image, x.ConfigMap}
 					_, seen := catalog[k]
-					catalog[k] = ct.Pick(seen, "", x.Version)
+					// A CustomResource's inline settings are not part of the image/ConfigMap key.
+					needsConfig := app.EffectiveWorkloadKind() == v.WorkloadCustomResource && len(x.Config) > 0 && x.Version != obs.ObservedVersion
+					catalog[k] = ct.Pick(seen || needsConfig, "", x.Version)
 				})
 			}
 		}
@@ -5427,6 +5551,14 @@ func (e *Engine) reconcileGap(ctx context.Context, t v.Target, s *v.TargetState,
 	app, dig := ct.Must2(e.maintenanceApp(ctx, t))
 	head, ap := M{"target": t, "missed": s.Feed.Floor - sub.Ack, "through": s.Feed.FloorID, "availableVersions": len(app.Versions) + len(s.Catalog), "catalogDigest": v.Digest([]any{dig, s.Catalog}), "recentRegistrations": s.Catalog[max(0, len(s.Catalog)-5):], "archivedIdentities": s.PinHistory.Count, "nextActions": []string{"artifact_list", "release_history", "app_inspect"}}, ct.Deref(s.Approval)
 	put(head, s.Approval != nil, "approval", M{"status": approvalStatus(s.Approval, e.now()), "digest": ap.Digest, "deadline": ap.Deadline, "votes": ap.Votes})
+	if bs := s.Bundle; bs != nil {
+		ref := ct.Deref(bs.Stable)
+		head["bundle"] = M{"mode": bs.Mode, "generation": bs.Generation, "version": ref.Version, "digest": ref.Digest, "runId": ref.RunID, "openDrift": s.OpenDrift}
+		head["nextActions"] = []string{"bundle_inspect"}
+		if s.OpenDrift != "" {
+			head["nextActions"] = []string{"bundle_inspect", "bundle_repair"}
+		}
+	}
 	if as := s.Application; as != nil {
 		head["application"] = as
 		if id := as.LastRelease; id != "" {
@@ -5533,7 +5665,7 @@ func (a *application) attachCatalog(records []v.Registration) error {
 			if id, ok := seen[item.Version]; ok {
 				failAny(id == "", 422, "INVALID_PLAN", fmt.Sprintf("invalid or duplicate artifact %q", item.Version), id != item.ArtifactDigest, 409, "ARTIFACT_CONFLICT", fmt.Sprintf("version %s has conflicting definitions", item.Version))
 			} else if a.spec.ArtifactSource != nil {
-				if art, eerr := tmpl.Expand(item.Version, item.Digest); eerr == nil && vArtifactDigest(art) == item.ArtifactDigest {
+				if art, eerr := expandRegistration(tmpl, item); eerr == nil && vArtifactDigest(art) == item.ArtifactDigest {
 					inv(art.ConfigMap != "" && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version")
 					seen[art.Version], a.spec.Versions, added = "", append(a.spec.Versions, art), added+1
 					mark(configs, art.ConfigMap)
@@ -5547,7 +5679,14 @@ func (a *application) attachCatalog(records []v.Registration) error {
 		})
 	})
 }
-func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application, state *v.TargetState, now time.Time) (*pinIndex, func(version, image, origin, run string) bool) {
+func expandRegistration(tmpl workflow.ArtifactTemplate, item v.Registration) (v.Artifact, error) {
+	art, err := tmpl.Expand(item.Version, item.Digest)
+	art.PodTemplate = item.PodTemplate
+	return art, err
+}
+
+func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application, state *v.TargetState, now time.Time) (*pinIndex, func(version, image, origin, run string, pod *v.ArtifactPodTemplate) bool) {
+	e.checkApplicationTarget(ctx, t, state.Bundle != nil)
 	tmpl, ix := ct.Must(workflow.Template(app.ArtifactSource)), e.pinIndex(ctx, t, state.PinHistory)
 	ix.validate(app)
 	cfg, ver := make(map[string]string, len(ix.configs)+len(app.Versions)+len(state.Catalog)+8), make(map[string][2]string, len(app.Versions)+len(state.Catalog)+8)
@@ -5558,11 +5697,11 @@ func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application
 	ct.Each(state.Catalog, func(x v.Registration) {
 		do(func() { ver[x.Version] = [2]string{x.ArtifactDigest, x.Digest} }, func() { setStr(cfg, x.ConfigMap, x.Version) })
 	})
-	return ix, func(version, image, origin, run string) bool {
+	return ix, func(version, image, origin, run string, pod *v.ArtifactPodTemplate) bool {
 		fail(state.Application != nil && state.Application.Mode != "active", 409, "APP_INACTIVE", "registration is disabled while the application is inactive")
 		digest, ok := strings.CutPrefix(image, app.ArtifactSource.Repository+"@")
 		fail(!ok, 422, "ARTIFACT_REJECTED", "image must be pinned to the configured repository")
-		art := ct.Must(tmpl.Expand(version, digest))
+		art := ct.Must(expandRegistration(tmpl, v.Registration{Version: version, Digest: digest, PodTemplate: pod}))
 		id := vArtifactDigest(art)
 		if old, exists := ix.pins[version]; exists {
 			fail(old.ArtifactDigest != id || old.Digest != digest, 409, "ARTIFACT_CONFLICT", "version %s differs from its archived pin", version)
@@ -5575,7 +5714,7 @@ func (e *Engine) pinRegistrar(ctx context.Context, t v.Target, app v.Application
 			fail(old[0] != id || old[1] != "" && old[1] != digest, 409, "ARTIFACT_CONFLICT", "version %s is already pinned to another artifact", version)
 			return false
 		}
-		state.Catalog, ver[version] = append(state.Catalog, v.Registration{Version: version, ConfigMap: art.ConfigMap, Digest: digest, Origin: origin, At: now, RunID: run, ArtifactDigest: id}), [2]string{id, digest}
+		state.Catalog, ver[version] = append(state.Catalog, v.Registration{Version: version, ConfigMap: art.ConfigMap, Digest: digest, Origin: origin, At: now, RunID: run, ArtifactDigest: id, PodTemplate: pod}), [2]string{id, digest}
 		setStr(cfg, art.ConfigMap, version)
 		return true
 	}
@@ -5609,7 +5748,7 @@ func (e *Engine) SyncArtifacts(ctx context.Context, t v.Target, src v.ArtifactSo
 	ix, reg := e.pinRegistrar(ctx, t, app, &state, e.now())
 	ct.Each(slices.Sorted(maps.Keys(pins)), func(tag string) {
 		ok := false
-		ifElse(ct.Try(func() { ok = reg(tag, src.Repository+"@"+pins[tag], "registry", "") }) != nil, func() { rejected++ }, func() { added += ct.Pick(ok, 1, 0) })
+		ifElse(ct.Try(func() { ok = reg(tag, src.Repository+"@"+pins[tag], "registry", "", nil) }) != nil, func() { rejected++ }, func() { added += ct.Pick(ok, 1, 0) })
 	})
 	retIf(added == 0, func() {
 		if rev := (catRev{appDigest, rec.UID, rec.Version}); rejected == 0 && rev[0] != "" && rev[1] != "" && rev[2] != "" && (state.Run == nil || state.Run.EndedAt != nil) {
@@ -5670,6 +5809,9 @@ func (e *Engine) Artifacts(ctx context.Context, who string, t v.Target, after st
 			inactive := len(byName)
 			ct.Each(a.spec.Versions, func(art v.Artifact) {
 				m := M{"version": art.Version, "image": art.Image, "replicas": art.Replicas, "origin": "declaration"}
+				if art.PodTemplate != nil {
+					m["podTemplate"] = art.PodTemplate
+				}
 				if item, ok := byName[art.Version]; ok {
 					inactive, m["artifactDigest"] = inactive-1, item.ArtifactDigest
 					ct.DoIf(item.Origin != "", func() { m["origin"], m["registeredAt"] = item.Origin, item.At }, func() { putStr(m, "runId", item.RunID) })
@@ -5764,7 +5906,11 @@ func (e *Engine) refs(ctx context.Context, t v.Target, s *v.TargetState) refSet 
 			ifElse(s.Run != nil && s.Run.ID == id, func() { addRun(s.Run) }, func() { addRun(ct.Must(e.archivedRun(ctx, t, id))) })
 		})
 	}
-	ct.DoIf(s.Approval != nil && ct.OneOf(s.Approval.Status, "Pending", "Approved") && e.now().Before(s.Approval.Deadline), func() { p.runs[s.Approval.ID] = true }, func() { mark(p.versions, s.Approval.ReleaseVersion) })
+	if a := s.Approval; a != nil && ct.OneOf(a.Status, "Pending", "Approved") && e.now().Before(a.Deadline) {
+		p.runs[a.ID] = true
+		mark(p.versions, a.ReleaseVersion)
+		mark(p.versions, a.BundleVersion)
+	}
 	ct.DoIf(s.Run != nil, func() { p.runs[s.Run.ID] = true }, func() {
 		ct.DoIf(!s.Run.Finished() || s.Run.Control.Mode == v.Draining || len(s.Run.Blockers()) != 0, func() { addRun(s.Run) })
 	})
@@ -5775,8 +5921,11 @@ func (e *Engine) refs(ctx context.Context, t v.Target, s *v.TargetState) refSet 
 	protectBundleRefs(s, &p)
 	return p
 }
-func (e *Engine) trimReferenced(ctx context.Context, app v.Application, state *v.TargetState, ix *pinIndex, protected refSet) bool {
+func (e *Engine) trimReferenced(ctx context.Context, app v.Application, bundle *v.ManifestBundle, state *v.TargetState, ix *pinIndex, protected refSet) bool {
 	p, tmpl := workflow.EffectiveRetention(app.Retention), workflow.ArtifactTemplate{}
+	if bundle != nil {
+		p = workflow.EffectiveRetention(bundle.Retention)
+	}
 	ct.DoIf(app.ArtifactSource != nil, func() { tmpl = ct.Must(workflow.Template(app.ArtifactSource)) })
 	budget, now := p.KeepVersions, e.now()
 	ct.Each(state.Catalog, func(item v.Registration) { budget -= ct.Pick(protected.versions[item.Version], 1, 0) })
@@ -5784,8 +5933,12 @@ func (e *Engine) trimReferenced(ctx context.Context, app v.Application, state *v
 	for i := len(state.Catalog) - 1; i >= 0; i-- {
 		item, ok := state.Catalog[i], protected.versions[state.Catalog[i].Version]
 		if !ok && (p.VersionDays == 0 || item.At.AddDate(0, 0, p.VersionDays).After(now)) && budget > 0 {
-			a, eerr := tmpl.Expand(item.Version, item.Digest)
-			ok = eerr == nil && vArtifactDigest(a) == item.ArtifactDigest
+			if bundle != nil {
+				ok = item.ArtifactDigest == bundlePinDigest(*bundle, item.Version, item.Digest)
+			} else {
+				a, eerr := expandRegistration(tmpl, item)
+				ok = eerr == nil && vArtifactDigest(a) == item.ArtifactDigest
+			}
 			budget -= ct.Pick(ok, 1, 0)
 		}
 		if ok {
@@ -5810,21 +5963,33 @@ func (e *Engine) trimReferenced(ctx context.Context, app v.Application, state *v
 	return changed
 }
 func (e *Engine) catalogChanges(ctx context.Context, app v.Application, digest string, s *v.TargetState, ix *pinIndex, first int) {
+	// A catalog can exist before the first release. Keep its owner until
+	// an explicit handoff, even if the declaration is removed out of band.
+	if s.Application == nil && len(s.Catalog) > first {
+		s.Application = &v.ApplicationState{Mode: "active"}
+	}
 	ct.Each(s.Catalog[first:], func(x v.Registration) {
 		ct.Check(e.emit(ctx, app.Target, &s.Feed, v.DeliveryEvent{Type: "artifact.registered", At: x.At, RunID: x.RunID, Version: x.Version, Digest: x.Digest, Status: x.Origin}))
 	})
-	protected, pending := e.refs(ctx, app.Target, s), []string(nil)
+	e.trimReferenced(ctx, app, nil, s, ix, e.catalogRefs(ctx, app.Target, s))
+	ct.Check((&application{spec: app, digest: digest}).attachCatalog(s.Catalog))
+}
+
+func (e *Engine) catalogRefs(ctx context.Context, t v.Target, s *v.TargetState) refSet {
+	protected, pending := e.refs(ctx, t, s), []string(nil)
 	e.withMu(func() { pending = slices.Collect(maps.Keys(e.pending)) })
 	ct.Each(pending, func(name string) {
 		if row, gerr := e.DB.Get(ctx, store.Requests, name); noNF(gerr) {
-			if reqRow := decSpec[v.Request](row); reqRow.Target == app.Target {
+			if reqRow := decSpec[v.Request](row); reqRow.Target == t {
 				protected.runs[reqRow.RunID] = true
 				mark(protected.versions, ct.Pick(reqRow.Command.Kind != "register", reqRow.Command.Input.ReleaseVersion, ""))
+				if reqRow.Command.Kind != "bundleRegister" {
+					mark(protected.versions, reqRow.Command.Input.BundleVersion)
+				}
 			}
 		}
 	})
-	e.trimReferenced(ctx, app, s, ix, protected)
-	ct.Check((&application{spec: app, digest: digest}).attachCatalog(s.Catalog))
+	return protected
 }
 
 func (c configConsumers) reserve(t v.Target, name string) {
@@ -5880,7 +6045,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 			case store.Archives:
 				a := decSpecOK[v.Archive](row, bad)
 				x := targetOf(a.Target)
-				retIf(ct.OneOf(a.Kind, "pins", "events", "dead"), func() { ct.Ensure(pageName(a) == row.Name, bad) }, func() { x.pages = append(x.pages, metaRec(row)) })
+				retIf(ct.OneOf(a.Kind, "pins", "events", "dead", "retired"), func() { ct.Ensure(pageName(a) == row.Name, bad) }, func() { x.pages = append(x.pages, metaRec(row)) })
 				ct.Ensure(a.Kind == "run" && a.Run != nil && summaryName(a.Run.ID) == row.Name && !a.Run.Ended.IsZero() && ct.IsHex64(a.Run.Digest), bad)
 				ct.PutIf(x.parents, a.Run.Release != nil, a.Run.ID, ct.Deref(a.Run.Release).Parent)
 				x.summaries[a.Run.ID] = historyItem{row: metaRec(row), ended: a.Run.Ended}
@@ -5934,13 +6099,18 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 			rec, state = ct.Must2(e.target(ctx, t, false))
 			ct.Ensure(sameRecord(rec, snapshot) && state.Pending == nil && len(state.AdoptionClaims) == 0, errRescan)
 			app, digest := ct.Must2(e.maintenanceApp(ctx, t))
-			bundleSpec, _, berr := e.bundleSpec(ctx, t)
+			bundleSpec, bundleDigest, berr := e.bundleSpec(ctx, t)
 			hasBundle := berr == nil
 			ct.Ensure(berr == nil || errors.Is(berr, store.NotFound), berr)
+			// Both types share the target catalog and archive chain. Do not
+			// compact either kind using the other declaration's retention rules.
+			ct.Ensure(!(digest != "" && (hasBundle || state.Bundle != nil) || hasBundle && state.Application != nil), errRescan)
 			ct.Ensure(digest != "" || hasBundle || state.Application == nil && state.Bundle == nil && len(state.Catalog) == 0, errRescan)
 			retPol := app.Retention
+			var bundle *v.ManifestBundle
 			if digest == "" && hasBundle {
 				retPol = bundleSpec.Retention
+				bundle = &bundleSpec
 			}
 			pol, protected, used, ix := workflow.EffectiveRetention(retPol), e.refs(ctx, t, &state), map[v.Resource]bool{}, e.pinIndex(ctx, t, state.PinHistory)
 			maps.Copy(protected.runs, x.requests)
@@ -6084,10 +6254,19 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 					}
 				}
 			}
-			ct.DoIf(digest != "" && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted || pinsPruned || pinsLagValve, func() {
+			hasCatalog := digest != "" || bundle != nil
+			ct.DoIf(hasCatalog && (len(state.Catalog) > 0 || state.CapacityWarning != (len(app.Versions)*100 >= workflow.MaxVersions*pol.WarnPercent)) || floor != state.HistoryFloor || deadEvicted || pinsPruned || pinsLagValve, func() {
 				mutate(func() {
 					prior, changed := state.Feed.Sequence, false
-					ct.DoIf(digest != "", func() { changed = e.trimReferenced(ctx, app, &state, ix, protected) })
+					if bundle != nil {
+						current, err := e.bundleSpecEnt(ctx, t)
+						ct.Ensure(err == nil && current.digest == bundleDigest, errRescan)
+					} else if digest != "" {
+						e.checkApplicationTarget(ctx, t, state.Bundle != nil)
+					}
+					if hasCatalog {
+						changed = e.trimReferenced(ctx, app, bundle, &state, ix, protected)
+					}
 					for lane := range laneCount {
 						if drop[lane][0] > 0 {
 							q := lane.state(&state.Feed)
@@ -6155,6 +6334,11 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				bs, res := b.state, b.spec.Resource
 				u, hasOwner := configUsers[app.Target.Namespace+"/"+res.Name]
 				retired, prot := bs.RetiredUID != "" && bs.UID == "", used[res] || res.Kind == "ConfigMap" && (protected.configs[res.Name] || hasOwner && u != app.Target)
+				// A bundle may restore an omitted object many versions later.
+				// Only explicit handoff releases its previous UID reservation.
+				if retired && (bs.BundleGVK.Kind != "" || hasBundle || state.Bundle != nil) {
+					return
+				}
 				if bs.Original != nil || retired && prot || !retired && (res.Kind != "ConfigMap" || bs.Config == nil || bs.UID == "" || bs.RetiredUID != "") {
 					return
 				}
@@ -6205,7 +6389,17 @@ func (e *Engine) maintenanceApp(ctx context.Context, t v.Target) (v.Application,
 func (e *Engine) RetentionStatus(ctx context.Context, who string, t v.Target) (out M, err error) {
 	defer ct.Catch(&err)
 	_, s := e.targetRead(ctx, who, t)
-	app, _ := ct.Must2(e.maintenanceApp(ctx, t))
+	app, digest := ct.Must2(e.maintenanceApp(ctx, t))
+	if digest != "" {
+		e.checkApplicationTarget(ctx, t, s.Bundle != nil)
+	}
+	if digest == "" {
+		b, _, err := e.bundleSpec(ctx, t)
+		if !errors.Is(err, store.NotFound) {
+			ct.Check(err)
+			app.Retention = b.Retention
+		}
+	}
 	p, refs, occ, size, runs, summaries := workflow.EffectiveRetention(app.Retention), e.refs(ctx, t, &s), len(s.Catalog), v.Size(s), 0, 0
 	warning := occ*100 >= p.KeepVersions*p.WarnPercent || len(app.Versions)*100 >= workflow.MaxVersions*p.WarnPercent || size*100 >= maxState*p.WarnPercent
 	ct.Check(e.walk(ctx, store.Runs, func(row store.Record) { runs += ct.Pick(decSpec[v.RunRef](row).Target == t, 1, 0) }))
@@ -6576,6 +6770,11 @@ func (e *Engine) buildBaseCtx(r *v.Run, blockers, remIDs []string, attempts []at
 	ct.DoIf(staticOutcome, func() { ctx["outcome"] = deliveryOutcome(r, time.Time{}) })
 	return ctx
 }
+func (e *Engine) checkApplicationTarget(ctx context.Context, t v.Target, hasBundleState bool) {
+	_, declared := ct.Must2(e.getOpt(ctx, store.Bundles, bundleName(t)))
+	fail(declared || hasBundleState, 409, v.CodeOwnershipConflict, "target %s already belongs to a ManifestBundle", t)
+}
+
 func (e *Engine) application(ctx context.Context, who string, t v.Target) (a application, err error) {
 	defer ct.Catch(&err)
 	ct.Check(tMeta(t).err)
@@ -6584,6 +6783,7 @@ func (e *Engine) application(ctx context.Context, who string, t v.Target) (a app
 	checkNF(aerr, 404, "APP_NOT_FOUND", "no application is registered for %s", t)
 	a.ent, a.spec, a.digest, a.cachedDigest, a.sumTmpl = ent, ent.spec, ent.digest, ent.activeDigest, ent.activeSum
 	e.loadAppState(ctx, &a, store.TargetIndex{})
+	e.checkApplicationTarget(ctx, t, a.snap != nil && a.snap.state.Bundle != nil)
 	return a, a.attachCatalog(a.catalog)
 }
 func (e *Engine) applyTargetRec(ctx context.Context, a *application, rec store.Record) {
@@ -6726,13 +6926,14 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 		}
 		out["rules"], out["patrol"], out["retention"] = rules, workflow.EffectivePatrol(app.Patrol), workflow.EffectiveRetention(app.Retention)
 		out["canRegister"] = a.state.Mode == "active" && app.ArtifactSource != nil && has("register")
+		out["canRegisterTemplate"] = a.state.Mode == "active" && app.ArtifactSource != nil && app.EffectiveWorkloadKind() == v.WorkloadDeployment && app.Approval.Required() > 0 && has("registerTemplate")
 		out["canAdoptPlan"] = a.canAdopt() && has("adopt")
 		out["canRebaselinePlan"] = has("rebaseline") && a.rebaselineBlock() == "" && app.Rebaseline.PreservesBinding(*a.state.Stable)
 		out["canReconcileTemplatePlan"] = has(reconcileTemplate) && a.canReconcileTemplate(ctx, who)
 		shared := a.usesSharedPin()
 		managedNeedsAdopt := a.managedPin() && a.state.Stable == nil
 		bindingLost := a.managedBindingLost()
-		out["canPlan"] = !shared && !managedNeedsAdopt && !bindingLost && !a.needsExecReleaseReview() && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
+		out["canPlan"] = !shared && !managedNeedsAdopt && !bindingLost && !a.needsTemplateReleaseReview() && a.state.Mode == "active" && a.state.RecoveryRun == "" && !a.busy() && has("submit") && has("release")
 		out["constraints"] = ct.Pick(shared,
 			"Keep the confirmed init container binding. Verify both pins on every backend and use app_rebaseline. Normal releases would inherit the loader.",
 			"Use release_plan and release_submit. No direct workload writes, gate skipping or plan replacement. Exact resource and restore permissions are checked by release_plan.")
@@ -6740,13 +6941,13 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 			out["constraints"] = "Adopt the existing live baseline before running managed artifact pin releases."
 		} else if !shared && bindingLost {
 			out["constraints"] = "Keep the confirmed version variable and init container binding in spec.rebaseline."
-		} else if !shared && a.needsExecReleaseReview() {
-			out["constraints"] = execReleaseReview
+		} else if !shared && a.needsTemplateReleaseReview() {
+			out["constraints"] = templateReleaseReview
 		}
 		req(!all, nil)
 	}
 	st := ct.Deref(a.snap).state
-	live, insp := e.liveTarget(ctx, t, st.Run)
+	live, insp := e.liveTarget(ctx, t, st.Run, nil)
 	cands, d := []v.AdoptionCandidate(nil), driverAs[applicationDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "application inspection requires a lifecycle executor")
 	if ad := ct.As[interface {
 		AdoptionCandidate(context.Context, v.Application, v.Slot) (*v.AdoptionCandidate, error)
@@ -6760,7 +6961,7 @@ func (e *Engine) ApplicationView(ctx context.Context, who string, t v.Target, vi
 			if row, found := ct.Must2(e.getOpt(ctx, store.Bindings, r.BindingName(t.Namespace))); item != nil && (!found || checkClaim(row, t, v.Baseline{Resource: r, UID: item.UID}) == nil) {
 				item.MatchingVersions = []string{}
 				ct.Each(a.spec.Versions, func(x v.Artifact) {
-					ct.AddIf(&item.MatchingVersions, x.Image == item.Image && x.Replicas == item.Replicas, x.Version)
+					ct.AddIf(&item.MatchingVersions, x.PodTemplate == nil && x.Image == item.Image && (app.Autoscaling != nil || x.Replicas == item.Replicas), x.Version)
 				})
 				cands = append(cands, *item)
 			}
@@ -6818,7 +7019,7 @@ func (e *Engine) Revision(ctx context.Context, who, id string, n int) (rev v.Rev
 func (e *Engine) Target(ctx context.Context, who string, t v.Target) (out M, err error) {
 	defer ct.Catch(&err)
 	auth, st := e.targetRead(ctx, who, t)
-	out, _ = e.liveTarget(ctx, t, st.Run)
+	out, _ = e.liveTarget(ctx, t, st.Run, st.Bundle)
 	if st.Run != nil {
 		var desc v.Response
 		e.describe(ctx, auth, who, st.Run, &desc)
@@ -6832,13 +7033,22 @@ func (e *Engine) Target(ctx context.Context, who string, t v.Target) (out M, err
 	out["notifications"] = cov
 	return out, nil
 }
-func (e *Engine) liveTarget(ctx context.Context, t v.Target, run *v.Run) (M, executor.Inspection) {
+func (e *Engine) liveTarget(ctx context.Context, t v.Target, run *v.Run, bundle *v.BundleState) (M, executor.Inspection) {
 	var bindings []executor.BoundResource
-	ct.Check(e.walk(ctx, store.Bindings, func(row store.Record) {
-		b := decSpec[v.Binding](row)
-		reqAny(b.Target != t, nil, !e.bindingNameMatches(ctx, row, b), errors.New("binding identity mismatch"))
-		bindings = append(bindings, executor.BoundResource{Binding: b, UID: decStat[v.BindingState](row).UID})
-	}))
+	if bundle != nil {
+		ent := ct.Must(e.bundleSpecEnt(ctx, t))
+		for _, item := range e.bundleInventory(ctx, t, bundle) {
+			ct.Check(workflow.ValidateBundleObject(ent.spec, item.GVK, item.Namespace, item.Name))
+			b := v.Binding{Target: t, Resource: v.Resource{Kind: item.GVK.Kind, Name: item.Name}}
+			bindings = append(bindings, executor.BoundResource{Binding: b, UID: item.UID, GVK: item.GVK, Namespace: item.Namespace})
+		}
+	} else {
+		ct.Check(e.walk(ctx, store.Bindings, func(row store.Record) {
+			b := decSpec[v.Binding](row)
+			reqAny(b.Target != t, nil, !e.bindingNameMatches(ctx, row, b), errors.New("binding identity mismatch"))
+			bindings = append(bindings, executor.BoundResource{Binding: b, UID: decStat[v.BindingState](row).UID})
+		}))
+	}
 	insp := ct.Must(e.Driver.Observe(ctx, t, bindings))
 	out := M{"target": t, "live": insp.Live()}
 	if run != nil {
@@ -7043,13 +7253,13 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 		ct.Each(r.Plan.Steps, func(s v.Step) { addPos(s.ID, 1) })
 		addPos("$end", 1)
 	}
-	if r.Release != nil && isForwardOnly(r.Release) {
+	if r.Bundle != nil || r.Release != nil && isForwardOnly(r.Release) {
 		restorable = false
 	}
 	reqHuman := r.Release != nil && r.Release.ApprovalPolicy.RequireHuman || r.Bundle != nil && r.Bundle.ApprovalPolicy.RequireHuman || r.Approval != nil && r.Approval.Policy.RequireHuman
 	humanCaller := !reqHuman || e.isHuman(ctx, who)
 	addRB := func(ok bool, perm string, arg M) {
-		ct.AddIf(&inv, add(ok && humanCaller && (r.Release == nil || !isForwardOnly(r.Release)), "release_rollback", perm, "rollback") && wantInv, makeInv("release_rollback", arg, nil, nil))
+		ct.AddIf(&inv, add(ok && humanCaller && r.Bundle == nil && (r.Release == nil || !isForwardOnly(r.Release)), "release_rollback", perm, "rollback") && wantInv, makeInv("release_rollback", arg, nil, nil))
 	}
 	if r.Finished() {
 		if r.Release != nil && r.Release.PromotedAt != nil && r.Restore == nil {
@@ -7515,10 +7725,16 @@ func (e *Engine) workQuery(ctx context.Context, who string, t *v.Target, after s
 }
 func (e *Engine) pendingWork(s *v.TargetState) (out []v.PendingWork) {
 	now := e.now()
+	if s.Pending != nil && s.Pending.RetireBundle {
+		return []v.PendingWork{{Type: "recovery", Status: "RecoveryRequired", Code: "BUNDLE_RETIREMENT_PENDING", RunID: ct.Deref(s.Run).ID}}
+	}
 	ct.DoIf(s.Run == nil || s.Run.Repair == nil || !s.Run.Finished() || s.FailedRepair != "", func() { out = runWork(s.Run, now) }, func() { ct.EachPtr(out, func(w *v.PendingWork) { w.ExternalTaskID = s.Run.ExternalTaskID }) })
 	if a := s.Approval; a != nil {
 		st := approvalStatus(a, now)
 		ct.AddIf(&out, ct.OneOf(st, "Pending", "Approved"), v.PendingWork{Type: "approval", Status: st, Digest: a.Digest, Deadline: &a.Deadline})
+	}
+	if bs := s.Bundle; bs != nil && bs.Mode == "active" && bs.Stable != nil && s.OpenDrift != "" && (s.Run == nil || s.Run.Finished()) {
+		out = append(out, v.PendingWork{Type: "drift", Status: "Drifted", RunID: bs.Stable.RunID, Digest: s.OpenDrift})
 	}
 	if app := s.Application; app != nil {
 		ct.AddIf(&out, app.RecoveryRun != "" && (s.Run == nil || app.RecoveryRun != s.Run.ID), v.PendingWork{Type: "recovery", RunID: app.RecoveryRun, Status: "RecoveryRequired"})
@@ -7570,6 +7786,12 @@ func (e *Engine) actionable(ctx context.Context, auth policy.Access, who string,
 		}
 	}
 	ct.Each(e.pendingWork(s), func(w v.PendingWork) {
+		if w.Type == "drift" && s.Bundle != nil {
+			if ent, err := e.bundleSpecEnt(ctx, t); err == nil {
+				add(can("bundleRepair") || e.isZeroWriteProposer(ctx, auth, who, t, ent.spec.Approval), w, "bundle_repair", "preview")
+			}
+			return
+		}
 		if w.Type == "approval" {
 			a, tool := s.Approval, scopeTool[s.Approval.Scope]
 			humanOK := !a.Policy.RequireHuman || e.isHuman(ctx, who)

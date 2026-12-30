@@ -167,10 +167,58 @@ func statefulPodOrdinal(stsName, podName string) (int64, bool) {
 	return n, true
 }
 
-// checkStatefulPartitionReady evaluates StatefulSet partition readiness and
-// enforces strict partition isolation:
-//   - Every ordinal >= p Pod must be Ready on updateRevision (and target image if set).
-//   - Every ordinal < p Pod must be Ready and remain on currentRevision (never updateRevision when distinct).
+func podMatchesVersion(pod *obj, name, image, config string) bool {
+	ct := podContainer(pod, name, "spec", "containers")
+	return ct != nil && at[string](ct, "image") == image && (config == "" || unprefixedConfig(ct) == config) && verifyPodRuntimeImage(pod, name, image)
+}
+
+// Workload status can lag a Pod deletion or restart. Count each expected
+// ordinal or scheduled node once, using the Pods owned by this workload UID.
+func workloadPodIssue(workload *obj, pods []obj) string {
+	daemon := workload.GetKind() == "DaemonSet"
+	want, revision := stsReplicas(workload), textAt(workload, "status", "currentRevision")
+	if daemon {
+		want, revision = integer(workload, "status", "desiredNumberScheduled"), textAt(workload, "status", "updateRevision")
+	}
+	if int64(len(pods)) != want {
+		return fmt.Sprintf("expected %d Pods, found %d", want, len(pods))
+	}
+	start := integer(workload, "spec", "ordinals", "start")
+	seen := make(map[string]bool, len(pods))
+	for i := range pods {
+		pod := &pods[i]
+		key := pod.GetName()
+		if daemon {
+			key = textAt(pod, "spec", "nodeName")
+		} else if ordinal, ok := statefulPodOrdinal(workload.GetName(), key); !ok || ordinal < start || ordinal >= start+want {
+			return "unexpected StatefulSet ordinal for Pod " + key
+		}
+		if key == "" || seen[key] || !podReady(pod) {
+			return "missing, duplicate or unready Pod placement: " + pod.GetName()
+		}
+		seen[key] = true
+		if revision != "" && pod.GetLabels()["controller-revision-hash"] != revision {
+			return "unexpected revision on Pod " + pod.GetName()
+		}
+	}
+	return ""
+}
+
+func stablePodIssue(workload *obj, pods []obj, app v.Application, ref v.VersionRef) string {
+	if issue := workloadPodIssue(workload, pods); issue != "" {
+		return issue
+	}
+	for i := range pods {
+		if !podMatchesVersion(&pods[i], app.Container, ref.Image, ref.ConfigMap) {
+			return "image or configuration mismatch on Pod " + pods[i].GetName()
+		}
+	}
+	return ""
+}
+
+// checkStatefulPartitionReady verifies both sides of the partition.
+// Kubernetes partitions count positions relative to spec.ordinals.start.
+// Pod names and PVC names use absolute ordinals.
 func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o *obj) (M, bool) {
 	r := res("StatefulSet", o.GetName())
 	c.Ensure(!del(o), drift(r, "StatefulSet is being deleted"))
@@ -197,42 +245,50 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 	}
 
 	contName := cmp.Or(t.Action.Container, t.ApplicationContainer)
-	if contName == "" {
-		if ct := container(o, "", false); ct != nil {
-			contName = at[string](ct, "name")
+	// The persisted statefulReady action does not include the container.
+	// Recover it from the approved patch, including for pre-upgrade plans.
+	if contName == "" && t.Expected != nil {
+		for _, step := range t.Expected.Plan.Steps {
+			if step.Action.Type == "statefulPatch" && step.Action.Name == o.GetName() {
+				contName = step.Action.Container
+				break
+			}
+		}
+	}
+	ct := container(o, contName, true)
+	contName = at[string](ct, "name")
+	wantImg, wantCfg := cmp.Or(t.Action.Image, at[string](ct, "image")), t.Action.ConfigMap
+	if t.Release != nil {
+		wantCfg = t.Release.Candidate.ConfigMap
+		if t.InRestore && t.Release.Stable != nil {
+			wantCfg = t.Release.Stable.ConfigMap
 		}
 	}
 
 	var updatedReady, untouchedReady int64
-	for ord := int64(0); ord < replicas; ord++ {
-		pod := byOrdinal[ord]
+	start := integer(o, "spec", "ordinals", "start")
+	for index := range replicas {
+		pod := byOrdinal[start+index]
 		if pod == nil || del(pod) {
 			continue
 		}
 		rev := pod.GetLabels()["controller-revision-hash"]
-		if ord < p {
+		if index < p {
 			// Hard partition isolation check: untouched ordinals MUST NOT receive updateRevision.
 			if currentRev != "" && updateRev != "" && currentRev != updateRev && rev == updateRev {
-				c.Check(drift(r, fmt.Sprintf("partition isolation violated: pod %s (ordinal %d < partition %d) moved to updateRevision %s", pod.GetName(), ord, p, updateRev)))
+				c.Check(drift(r, fmt.Sprintf("partition isolation violated: pod %s (index %d < partition %d) moved to updateRevision %s", pod.GetName(), index, p, updateRev)))
 			}
 			revOK := currentRev == "" || rev == currentRev
+			if t.Release != nil && t.Release.Stable != nil {
+				stable := t.Release.Stable
+				revOK = revOK && podMatchesVersion(pod, contName, stable.Image, stable.ConfigMap)
+			}
 			if podReady(pod) && revOK {
 				untouchedReady++
 			}
 		} else {
 			revOK := updateRev != "" && rev == updateRev
-			imgOK := true
-			wantImg := t.Action.Image
-			if wantImg == "" && contName != "" {
-				if ct := container(o, contName, false); ct != nil {
-					wantImg = at[string](ct, "image")
-				}
-			}
-			if wantImg != "" && contName != "" {
-				ct := podContainer(pod, contName, "spec", "containers")
-				imgOK = ct != nil && at[string](ct, "image") == wantImg
-			}
-			if podReady(pod) && revOK && imgOK {
+			if podReady(pod) && revOK && podMatchesVersion(pod, contName, wantImg, wantCfg) {
 				updatedReady++
 			}
 		}
@@ -245,7 +301,7 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 	if p == 0 && updateRev != "" && currentRev != "" && currentRev != updateRev {
 		statusUpdatedOK = false
 	}
-	ready := genOK && updateRev != "" && statusReplicasOK && statusUpdatedOK && updatedReady == expectedUpdated && untouchedReady == expectedUntouched
+	ready := genOK && updateRev != "" && statusReplicasOK && statusUpdatedOK && int64(len(pods)) == replicas && updatedReady == expectedUpdated && untouchedReady == expectedUntouched
 
 	facts := M{
 		"name":               o.GetName(),
@@ -263,6 +319,32 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 		"ready":              ready,
 	}
 	return facts, ready
+}
+
+// An approval may outlive the Pod evidence it was based on. Recheck the
+// previous partition before changing which ordinals Kubernetes can restart.
+func (k *Kubernetes) verifyStatefulAdvance(ctx context.Context, t *Task, o *obj) {
+	r := t.Action.Resource()
+	verifyExpected(o, r, t.Expected)
+	if t.Release == nil || t.Expected == nil {
+		return
+	}
+	partition := int(effectivePartition(o))
+	if partition == int(stsReplicas(o)) {
+		// The initial template lock does not roll any Pods. Its generation
+		// need not have reached status yet, but the original Pods must be ready.
+		if ref := t.Release.Stable; ref != nil {
+			app := v.Application{Container: t.ApplicationContainer}
+			issue := stablePodIssue(o, k.statefulPods(ctx, t.Target, o), app, *ref)
+			c.Ensure(issue == "", drift(r, issue))
+		}
+		return
+	}
+	candidate := t.Release.Candidate
+	check := *t
+	check.Action = v.Action{Type: "statefulReady", Name: r.Name, Image: candidate.Image, Replicas: &candidate.Replicas, Partition: &partition}
+	_, ok := k.checkStatefulPartitionReady(ctx, &check, o)
+	c.Ensure(ok, v.Err(409, "NOT_READY", "previous StatefulSet partition is no longer ready"))
 }
 
 func (k *Kubernetes) execStatefulReady(ctx context.Context, t *Task) {
@@ -283,12 +365,13 @@ func (k *Kubernetes) execStatefulReady(ctx context.Context, t *Task) {
 func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj, pods []obj) []string {
 	expected := map[string]bool{}
 	replicas := stsReplicas(sts)
+	start := integer(sts, "spec", "ordinals", "start")
 	stsName := sts.GetName()
 	for _, raw := range sliceAt(sts, "spec", "volumeClaimTemplates") {
 		if tpl := c.As[M](raw); tpl != nil {
 			if tplName := at[string](at[M](tpl, "metadata"), "name"); tplName != "" {
-				for ord := int64(0); ord < replicas; ord++ {
-					expected[fmt.Sprintf("%s-%s-%d", tplName, stsName, ord)] = true
+				for index := range replicas {
+					expected[fmt.Sprintf("%s-%s-%d", tplName, stsName, start+index)] = true
 				}
 			}
 		}
@@ -390,17 +473,8 @@ func (k *Kubernetes) inspectStatefulAdoption(ctx context.Context, app v.Applicat
 	}
 
 	pods := k.statefulPods(ctx, t, sts)
-	c.Ensure(int64(len(pods)) == replicas, adoptErr(r, "expected all StatefulSet Pods to be present"))
-	curRev := textAt(sts, "status", "currentRevision")
-	for i := range pods {
-		pod := &pods[i]
-		c.Ensure(podReady(pod), adoptErr(r, fmt.Sprintf("Pod %s is not ready", pod.GetName())))
-		if curRev != "" {
-			c.Ensure(pod.GetLabels()["controller-revision-hash"] == curRev, adoptErr(r, fmt.Sprintf("Pod %s revision does not match currentRevision", pod.GetName())))
-		}
-		pct := podContainer(pod, app.Container, "spec", "containers")
-		c.Ensure(pct != nil && at[string](pct, "image") == ref.Image && (ref.ConfigMap == "" || unprefixedConfig(pct) == ref.ConfigMap), adoptErr(r, fmt.Sprintf("Pod %s container image or config does not match version", pod.GetName())))
-	}
+	issue := stablePodIssue(sts, pods, app, ref)
+	c.Ensure(issue == "", adoptErr(r, issue))
 
 	// Strictly read-only PVC inventory (never mutated or deleted).
 	state.ReadOnlyPVCs = k.listStatefulPVCs(ctx, t, sts, pods)
@@ -435,6 +509,8 @@ func (k *workloadView) checkStatefulStable(ctx context.Context, app v.Applicatio
 		c.Ensure(textAt(o, "spec", "serviceName") == app.Workload.ServiceName, drift(r, "StatefulSet serviceName drifted"))
 	}
 	c.Ensure(stsStableReady(o), drift(r, "stable StatefulSet is not ready"))
+	issue := stablePodIssue(o, k.statefulPods(ctx, t, o), app, ref)
+	c.Ensure(issue == "", drift(r, issue))
 }
 
 func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Application, ref v.VersionRef) stableCheck {
@@ -462,22 +538,20 @@ func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Applicatio
 	x.diff(effectiveUpdateStrategyType(o) != "RollingUpdate", r, o, "updateStrategyType", "RollingUpdate", effectiveUpdateStrategyType(o), false, false)
 	x.diff(effectivePartition(o) != 0, r, o, "partition", 0, effectivePartition(o), false, false)
 	x.diff(!stsStableReady(o), r, o, "readiness", "ready", "not ready", false, true)
+	x.observeConfig(ctx)
 
-	pods := k.statefulPods(ctx, app.Target, o)
-	readyMap := map[string]string{}
-	for i := range pods {
-		if podReady(&pods[i]) {
-			readyMap[uid(&pods[i])] = textAt(&pods[i], "spec", "nodeName")
-		}
-	}
-	x.runningStatefulPods(r, o, readyMap, pods)
+	x.runningStatefulPods(r, o, k.statefulPods(ctx, app.Target, o))
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
 }
 
-func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, ready map[string]string, pods []obj) {
+func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, pods []obj) {
+	if issue := workloadPodIssue(workload, pods); issue != "" {
+		x.diff(true, r, workload, "runningPodReadiness", "all expected Pods ready", issue, false, true)
+		x.ready = false
+	}
 	type rev struct{ image, config string }
-	counts, mismatched := map[rev]v.PodVersion{}, 0
+	counts, mismatched, runtimeMismatch := map[rev]v.PodVersion{}, 0, 0
 	for i := range pods {
 		if p := &pods[i]; !del(p) {
 			var g rev
@@ -485,9 +559,13 @@ func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, ready map
 				g.image, g.config = at[string](ct, "image"), unprefixedConfig(ct)
 			}
 			mismatched += c.Pick(g.image != x.ref.Image || (x.ref.ConfigMap != "" && g.config != x.ref.ConfigMap), 1, 0)
+			ready := podReady(p)
+			if ready && !verifyPodRuntimeImage(p, x.app.Container, g.image) {
+				runtimeMismatch++
+				ready = false
+			}
 			pv := counts[g]
-			_, isReady := ready[uid(p)]
-			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(isReady, 1, 0)
+			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(ready, 1, 0)
 			counts[g] = pv
 		}
 	}
@@ -505,6 +583,10 @@ func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, ready map
 		x.diff(true, r, workload, "runningPodMismatch", 0, mismatched, false, !x.ready || x.ObservedImage != x.ref.Image)
 		x.Health, x.ready = "Unhealthy", false
 	})
+	if runtimeMismatch > 0 {
+		x.diff(true, r, workload, "runningPodRuntime", 0, runtimeMismatch, false, true)
+		x.ObservedVersion, x.ready = "", false
+	}
 }
 
 func (k *Kubernetes) verifyStatefulGate(ctx context.Context, r *v.Run) {
@@ -527,6 +609,6 @@ func (k *Kubernetes) verifyStatefulGate(ctx context.Context, r *v.Run) {
 	o := k.mustGet(ctx, r.Target, act.Resource())
 	wantUID := at[string](latestReady.Result, "uid")
 	c.Ensure(wantUID == "" || uid(o) == wantUID, drift(act.Resource(), "StatefulSet UID changed while waiting at gate"))
-	_, ok := k.checkStatefulPartitionReady(ctx, &Task{Target: r.Target, Action: act, Release: r.Release}, o)
+	_, ok := k.checkStatefulPartitionReady(ctx, &Task{Target: r.Target, Action: act, Release: r.Release, Expected: r}, o)
 	c.Ensure(ok, v.Err(409, "NOT_READY", "StatefulSet partition readiness changed while waiting"))
 }

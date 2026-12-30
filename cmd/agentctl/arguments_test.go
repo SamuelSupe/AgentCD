@@ -13,6 +13,20 @@ import (
 	"agentcd/internal/contract"
 )
 
+func TestArtifactRegisterPodTemplateFile(t *testing.T) {
+	op, _ := contract.Lookup("artifact register")
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"env":{"LEVEL":"debug"},"remove":{"env":["OBSOLETE"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{"shop/orders", "--release-version", "v3", "--image", "registry.example.org/orders@sha256:" + strings.Repeat("a", 64), "--pod-template", path}
+	args, err := parseArgs(op, argv, &client.Config{})
+	if err != nil || op.Validate(args) != nil || args.PodTemplate == nil || args.PodTemplate.Env["LEVEL"] != "debug" ||
+		args.PodTemplate.Remove == nil || !slices.Equal(args.PodTemplate.Remove.Env, []string{"OBSOLETE"}) {
+		t.Fatal(args, err)
+	}
+}
+
 func TestRebaselineEvidenceAcrossPreviewAndApply(t *testing.T) {
 	op, _ := contract.Lookup("app rebaseline")
 	argv := []string{"shop/orders", "--release-version", "v2", "--evidence-refs", "incident/42,build/2"}
@@ -178,6 +192,7 @@ func TestBundleApprovalOperationAndRunAssessCLIArguments(t *testing.T) {
 		{"bundle list", []string{"--limit", "20"}, ""},
 		{"bundle inspect", []string{"shop/infra", "--view", "live"}, ""},
 		{"bundle plan", []string{"shop/infra", "--bundle-version", "v1.0.0"}, ""},
+		{"bundle plan", []string{"shop/infra", "--bundle-version", "v0.9.0", "--mode", "rollback"}, ""},
 		{"bundle register", []string{"shop/infra", "--bundle-version", "v1.0.0", "--bundle-digest", bundleDigest}, "bundleRegister"},
 		{"bundle submit", []string{"shop/infra", "--bundle-version", "v1.0.0", "--preview-digest", hex64, "--prune", "--approval-digest", hex64, "--reason", "apply infra", "--evidence-refs", "ci/123"}, "bundleSubmit"},
 		{"bundle adopt", []string{"shop/infra", "--mode", "preview", "--bundle-version", "v1.0.0"}, "bundleAdopt"},
@@ -185,6 +200,7 @@ func TestBundleApprovalOperationAndRunAssessCLIArguments(t *testing.T) {
 		{"bundle repair", []string{"shop/infra", "--mode", "preview"}, "bundleRepair"},
 		{"bundle repair", []string{"shop/infra", "--mode", "apply", "--preview-digest", hex64, "--reason", "fix pdb drift"}, "bundleRepair"},
 		{"bundle rollback", []string{"shop/infra", "--reason", "revert config", "--bundle-version", "v0.9.0", "--bundle-digest", bundleDigest}, "bundleRollback"},
+		{"bundle rollback", []string{"shop/infra", "--reason", "revert config", "--bundle-version", "v0.9.0", "--prune", "--preview-digest", hex64, "--approval-digest", hex64}, "bundleRollback"},
 	}
 	for _, tc := range bundleCases {
 		op, ok := contract.Lookup(tc.cmd)
@@ -203,8 +219,8 @@ func TestBundleApprovalOperationAndRunAssessCLIArguments(t *testing.T) {
 				t.Fatalf("%s ValidateCommand: %v", tc.cmd, err)
 			}
 		}
-		if tc.cmd == "bundle submit" && !args.Prune {
-			t.Fatalf("bundle submit lost --prune flag: %+v", args)
+		if args.Prune != slices.Contains(tc.argv, "--prune") {
+			t.Fatalf("%s changed --prune flag: %+v", tc.cmd, args)
 		}
 	}
 

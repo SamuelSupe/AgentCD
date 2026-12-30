@@ -16,6 +16,10 @@ import (
 	"agentcd/internal/executor"
 	"agentcd/internal/policy"
 	"agentcd/internal/store"
+	"agentcd/internal/workflow"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -37,6 +41,7 @@ type statefulKubeCluster struct {
 	onHookJob     func(stage string, call int, env map[string]string) hookJobOutcome
 	deletedKinds  []string
 	secretTouches int
+	staleStatus   bool
 
 	srv    *httptest.Server
 	client dynamic.Interface
@@ -57,6 +62,12 @@ func newStatefulKubeCluster(t *testing.T) *statefulKubeCluster {
 	}
 	c.client = cl
 	return c
+}
+
+func (c *statefulKubeCluster) delayGenerationOnce() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.staleStatus = true
 }
 
 func (c *statefulKubeCluster) putObj(ns, plural, name string, obj M) {
@@ -230,6 +241,14 @@ func (c *statefulKubeCluster) handle(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`))
 			return
 		}
+		if c.staleStatus && (plural == "statefulsets" || plural == "daemonsets" || plural == "clusters") {
+			// The first observation after a restore can still reflect the
+			// preceding generation even though the PUT or PATCH succeeded.
+			st := o["status"].(M)
+			generation := st["observedGeneration"]
+			st["observedGeneration"] = 0
+			defer func() { st["observedGeneration"], c.staleStatus = generation, false }()
+		}
 		_ = json.NewEncoder(w).Encode(o)
 	case http.MethodPut:
 		var body M
@@ -266,6 +285,26 @@ func (c *statefulKubeCluster) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(body)
 	case http.MethodPatch:
+		if r.Header.Get("Content-Type") == "application/json-patch+json" {
+			// Kubernetes converts the POST manager's ownership to Apply via JSON Patch.
+			var patch jsonpatch.Patch
+			old, err := json.Marshal(c.objs[ns][plural][name])
+			if err != nil || json.NewDecoder(r.Body).Decode(&patch) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			data, err := patch.Apply(old)
+			var obj M
+			if err != nil || json.Unmarshal(data, &obj) != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if !dryRun {
+				c.objs[ns][plural][name] = obj
+			}
+			_ = json.NewEncoder(w).Encode(obj)
+			return
+		}
 		var patch M
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -568,8 +607,9 @@ func makeStsPod(ns, pname, stsName, stsUID, rev, img string, ready bool) M {
 		},
 		"spec": M{"containers": []any{M{"name": "db", "image": img}}},
 		"status": M{
-			"phase":      "Running",
-			"conditions": []any{M{"type": "Ready", "status": condStatus}},
+			"phase":             "Running",
+			"conditions":        []any{M{"type": "Ready", "status": condStatus}},
+			"containerStatuses": []any{M{"name": "db", "ready": ready, "image": img, "imageID": img, "state": M{"running": M{}}}},
 		},
 	}
 }
@@ -613,8 +653,9 @@ func makeDsPod(ns, pname, dsName, dsUID, node, rev, img string, ready bool) M {
 		},
 		"spec": M{"nodeName": node, "containers": []any{M{"name": "agent", "image": img}}},
 		"status": M{
-			"phase":      "Running",
-			"conditions": []any{M{"type": "Ready", "status": condStatus}},
+			"phase":             "Running",
+			"conditions":        []any{M{"type": "Ready", "status": condStatus}},
+			"containerStatuses": []any{M{"name": "agent", "ready": ready, "image": img, "imageID": img, "state": M{"running": M{}}}},
 		},
 	}
 }
@@ -671,6 +712,37 @@ func seedStatefulSetCluster(c *statefulKubeCluster, ns, name, uidStr, img string
 	}
 }
 
+func TestStatefulSetImpactHonorsExplicitLimits(t *testing.T) {
+	app := v.Application{
+		Workload: &v.WorkloadSpec{Kind: v.WorkloadStatefulSet},
+		Strategy: v.StrategyPartition,
+		Versions: []v.Artifact{{ConfigMap: "config-v2"}},
+	}
+	preview := func() v.Preview {
+		p := v.Preview{
+			Allowed: true,
+			Release: &v.ReleaseRecord{Candidate: v.VersionRef{Replicas: 3}, Risk: workflow.EffectiveRisk(app)},
+			Impacts: []v.Impact{
+				{Resource: "StatefulSet/redis", Effect: "update"},
+				{Resource: "StatefulSet/redis", Effect: "update"},
+				{Resource: "ConfigMap/config-v2", Effect: "create"},
+			},
+		}
+		checkImpact(&p, app)
+		return p
+	}
+	if p := preview(); !p.Allowed {
+		t.Fatalf("default limits blocked a workload and its versioned ConfigMap: %+v", p.Findings)
+	}
+	app.Risk.MaxChangedResources, app.Risk.MaxReplicas = 1, 2
+	p := preview()
+	for _, code := range []string{"BLAST_RADIUS", "REPLICA_LIMIT"} {
+		if p.Allowed || !slices.ContainsFunc(p.Findings, func(f v.Finding) bool { return f.Code == code }) {
+			t.Fatalf("explicit limit %s ignored: %+v", code, p.Findings)
+		}
+	}
+}
+
 func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *testing.T) {
 	imgV1 := "registry.example.org/db/pg@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	imgV2 := "registry.example.org/db/pg@sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -686,6 +758,10 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 		db := memory()
 		kc := newStatefulKubeCluster(t)
 		seedStatefulSetCluster(kc, "data", "pg-main", "sts-uid-1", imgV1, 4)
+		sts := kc.getObj("data", "statefulsets", "pg-main")
+		template := sts["spec"].(M)["template"].(M)["spec"].(M)
+		template["containers"] = append(template["containers"].([]any), M{"name": "logging", "image": "logging:v1"})
+		kc.putObj("data", "statefulsets", "pg-main", sts)
 
 		app := v.Application{
 			Target: tgt,
@@ -702,7 +778,7 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			Hooks: &v.ReleaseHooks{
 				PostPartition: &v.HookSpec{Template: "check-lag", TimeoutSeconds: 60, OnFailure: "pause"},
 			},
-			Risk: v.RiskPolicy{MaxReplicas: 10, MaxScaleDelta: 4, MaxChangedResources: 8, DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
+			Risk: v.RiskPolicy{DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
 			Versions: []v.Artifact{
 				{Version: "v16.1", Image: imgV1, Replicas: 4},
 				{Version: "v16.2", Image: imgV2, Replicas: 4},
@@ -774,11 +850,22 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 		return started
 	}
 
-	t.Run("full-partition-rollout-postPartition-hooks-and-forwardOnly-historical-rollback-block", func(t *testing.T) {
+	rollout := func(t *testing.T, fault string) {
 		e, kc, now, _ := setup(t)
 		ctx := t.Context()
 		hctx := humanCtx(ctx, alice, "dba")
 		started := launchV2(t, e, now)
+		changePodImage := func(image string) {
+			pod := kc.getObj("data", "pods", "pg-main-0")
+			pod["spec"].(M)["containers"].([]any)[0].(M)["image"] = image
+			kc.putObj("data", "pods", "pg-main-0", pod)
+		}
+		changeRuntime := func(image string) {
+			pod := kc.getObj("data", "pods", "pg-main-0")
+			status := pod["status"].(M)["containerStatuses"].([]any)[0].(M)
+			status["image"], status["imageID"] = image, image
+			kc.putObj("data", "pods", "pg-main-0", pod)
+		}
 
 		for _, part := range []int{3, 1, 0} {
 			ticks(t, e, 12)
@@ -790,6 +877,19 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			g := e.gateReviews(cur.Run)[0]
 			if g.StepID != wantStep {
 				t.Fatalf("expected gate %s, got %s", wantStep, g.StepID)
+			}
+			// A Ready Pod may keep its revision label even if its image changes.
+			if part == 3 || part == 0 {
+				want, wrong := imgV1, imgV2
+				if part == 0 {
+					want, wrong = imgV2, imgV1
+				}
+				changePodImage(wrong)
+				checkError(t, e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run), "NOT_READY")
+				changePodImage(want)
+				changeRuntime(wrong)
+				checkError(t, e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run), "NOT_READY")
+				changeRuntime(want)
 			}
 			// Verify postPartition hook evidence is bound in run_context.hooks!
 			rc, err := e.Context(hctx, alice, cur.RunID, "full")
@@ -828,12 +928,42 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			}); err != nil {
 				t.Fatalf("decide partition %d failed: %v", part, err)
 			}
+			if part == 3 && (fault == "template" || fault == "not-ready") {
+				if fault == "template" {
+					sts := kc.getObj("data", "statefulsets", "pg-main")
+					sts["spec"].(M)["template"].(M)["spec"].(M)["containers"].([]any)[0].(M)["image"] = imgV1
+					kc.putObj("data", "statefulsets", "pg-main", sts)
+				} else {
+					pod := kc.getObj("data", "pods", "pg-main-3")
+					pod["status"].(M)["conditions"].([]any)[0].(M)["status"] = "False"
+					kc.putObj("data", "pods", "pg-main-3", pod)
+				}
+				ticks(t, e, 4)
+				sts := kc.getObj("data", "statefulsets", "pg-main")
+				partition := sts["spec"].(M)["updateStrategy"].(M)["rollingUpdate"].(M)["partition"]
+				cur, err := e.Run(hctx, alice, started.RunID)
+				if err != nil || cur.RunState != v.Paused || partition != float64(3) {
+					t.Fatalf("expanded after gate evidence changed: partition=%v state=%v err=%v", partition, cur.RunState, err)
+				}
+				return
+			}
 		}
 
+		if fault == "spec" {
+			changePodImage(imgV1)
+		} else if fault == "runtime" {
+			changeRuntime(imgV1)
+		}
 		ticks(t, e, 10)
 		final, err := e.Context(hctx, alice, started.RunID, "full")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if fault != "" {
+			if out := final["outcome"].(v.DeliveryOutcome); out.Circuit != "PROMOTION_BLOCKED" || out.StableVersion != "v16.1" {
+				t.Fatalf("promoted with a stale StatefulSet Pod: %+v", out)
+			}
+			return
 		}
 		if out := final["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Promoted" || out.StableVersion != "v16.2" {
 			t.Fatalf("expected Promoted v16.2, got %+v", out)
@@ -851,7 +981,11 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			Input: v.Input{Target: &tgt, Action: &v.Action{Type: "rollback", SourceRunID: started.RunID}},
 		})
 		checkError(t, err, v.CodeForwardOnlyRollback)
-	})
+	}
+	t.Run("full-partition-rollout-postPartition-hooks-and-forwardOnly-historical-rollback-block", func(t *testing.T) { rollout(t, "") })
+	for _, fault := range []string{"spec", "runtime", "template", "not-ready"} {
+		t.Run("drift-after-vote-"+fault, func(t *testing.T) { rollout(t, fault) })
+	}
 
 	t.Run("forwardOnly-timeout-always-freezes-never-rollbacks", func(t *testing.T) {
 		e, kc, now, notices := setup(t)
@@ -918,6 +1052,11 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 }
 
 func TestStatefulSetBackwardCompatibleTimeoutPauseAndExplicitRollback(t *testing.T) {
+	t.Run("resume-rollback", func(t *testing.T) { statefulRollback(t, false) })
+	t.Run("expired-rollback", func(t *testing.T) { statefulRollback(t, true) })
+}
+
+func statefulRollback(t *testing.T, expired bool) {
 	ctx, now, db := t.Context(), origin, memory()
 	kc := newStatefulKubeCluster(t)
 	imgV1 := "registry.example.org/cache/redis@sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -1000,11 +1139,23 @@ func TestStatefulSetBackwardCompatibleTimeoutPauseAndExplicitRollback(t *testing
 	}); err != nil {
 		t.Fatalf("explicit human rollback failed: %v", err)
 	}
+	e = restartAtDispatch(t, e, "statefulReady")
+	kc.delayGenerationOnce()
+	if expired {
+		now = now.Add(301 * time.Second)
+	}
 	ticks(t, e, 15)
 
 	final, err := e.Context(hctx, alice, started.RunID, "full")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if expired {
+		res, err := e.Run(hctx, alice, started.RunID)
+		if err != nil || res.Run.Restore == nil || res.Run.Restore.State != v.Failed || final["outcome"].(v.DeliveryOutcome).DeliveryOutcome != "RecoveryRequired" {
+			t.Fatalf("expired restore lost its original deadline: %v, %+v", err, final["outcome"])
+		}
+		return
 	}
 	if out := final["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Restored" || out.StableVersion != "v7.1" {
 		t.Fatalf("expected Restored v7.1, got %+v (run=%+v)", out, final["run"])
@@ -1021,7 +1172,81 @@ func TestStatefulSetBackwardCompatibleTimeoutPauseAndExplicitRollback(t *testing
 	}
 }
 
+func TestVersionedConfigPatrolMatchesStableCheck(t *testing.T) {
+	for _, kind := range []string{v.WorkloadStatefulSet, v.WorkloadDaemonSet} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, db, kc := t.Context(), memory(), newStatefulKubeCluster(t)
+			drv := &executor.Kubernetes{Client: kc.client, DB: db}
+			e := New(db, &policy.Engine{DB: db}, drv)
+			tgt := v.Target{Namespace: "ops", App: "test"}
+			app := v.Application{Target: tgt, Workload: &v.WorkloadSpec{Kind: kind, Name: tgt.App}, Patrol: v.PatrolPolicy{Mode: "notify"}}
+			ref := v.VersionRef{Version: "v1", Image: "example:v1", Replicas: 1, ConfigMap: "settings", ConfigDigest: v.Digest(M{"mode": "on"})}
+			var workload, pod M
+			if kind == v.WorkloadStatefulSet {
+				app.Container = "db"
+				workload = makeStsObj(tgt.Namespace, tgt.App, "workload-1", ref.Image, 1, 0)
+				pod = makeStsPod(tgt.Namespace, "test-0", tgt.App, "workload-1", workload["status"].(M)["currentRevision"].(string), ref.Image, true)
+			} else {
+				app.Container = "agent"
+				workload = makeDsObj(tgt.Namespace, tgt.App, "workload-1", ref.Image, "OnDelete", 1)
+				pod = makeDsPod(tgt.Namespace, "test-0", tgt.App, "workload-1", "node-1", workload["status"].(M)["updateRevision"].(string), ref.Image, true)
+			}
+			for _, obj := range []M{workload["spec"].(M)["template"].(M), pod} {
+				obj["spec"].(M)["containers"].([]any)[0].(M)["envFrom"] = []any{M{"configMapRef": M{"name": ref.ConfigMap}}}
+			}
+			kc.putObj(tgt.Namespace, strings.ToLower(kind)+"s", tgt.App, workload)
+			kc.putObj(tgt.Namespace, "pods", "test-0", pod)
+			cm := v.Resource{Kind: "ConfigMap", Name: ref.ConfigMap}
+			for r, uid := range map[v.Resource]string{{Kind: kind, Name: tgt.App}: "workload-1", cm: "cm-1"} {
+				fixtureRecord(t, db, store.Bindings, r.BindingName(tgt.Namespace), v.Binding{Target: tgt, Resource: r}, v.BindingState{UID: uid})
+			}
+			st := &v.TargetState{Application: &v.ApplicationState{Mode: "active", Stable: &ref, TopologyDigest: workflow.Topology(app)}}
+			for _, tc := range []struct {
+				name, uid, mode, drift string
+				immutable              bool
+			}{
+				{"missing", "", "", "presence", true},
+				{"healthy", "cm-1", "on", "", true},
+				{"replaced", "cm-2", "on", "ownership", true},
+				{"changed", "cm-1", "off", "configDigest", true},
+				{"mutable", "cm-1", "on", "immutable", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if tc.uid != "" {
+						kc.putObj(tgt.Namespace, "configmaps", cm.Name, M{
+							"apiVersion": "v1", "kind": cm.Kind,
+							"metadata":  M{"namespace": tgt.Namespace, "name": cm.Name, "uid": tc.uid},
+							"immutable": tc.immutable, "data": M{"mode": tc.mode},
+						})
+					}
+					stableErr := drv.CheckStable(ctx, app, ref)
+					obs, _, err := e.inspect(ctx, "observer", app, "digest", st)
+					if err != nil || len(obs.Running) != 1 {
+						t.Fatalf("inspect failed: %+v, %v", obs, err)
+					}
+					if tc.drift == "" {
+						if stableErr != nil || obs.Status != "Healthy" || obs.ObservedVersion != ref.Version || obs.Running[0].Version != ref.Version {
+							t.Fatalf("valid ConfigMap not accepted: %+v, %v", obs, stableErr)
+						}
+						return
+					}
+					checkError(t, stableErr, "RESOURCE_DRIFT")
+					if obs.Status != "Drifted" || obs.ObservedVersion != "" || obs.Running[0].Version != "" || len(obs.Differences) != 1 || obs.Differences[0].Resource != cm || obs.Differences[0].Field != tc.drift || obs.Differences[0].Repairable {
+						t.Fatalf("expected manual ConfigMap drift %s: %+v", tc.drift, obs)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
+	t.Run("promote-and-patrol", func(t *testing.T) { operatorLifecycle(t, "promote") })
+	t.Run("drift-during-readiness-recovery", func(t *testing.T) { operatorLifecycle(t, "drift") })
+	t.Run("automatic-rollback", func(t *testing.T) { operatorLifecycle(t, "rollback") })
+}
+
+func operatorLifecycle(t *testing.T, scenario string) {
 	ctx, now, db := t.Context(), origin, memory()
 	kc := newStatefulKubeCluster(t)
 	imgV1 := "ghcr.io/cloudnative-pg/postgresql@sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -1034,9 +1259,10 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 		"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster",
 		"metadata": M{"name": "orders-cnpg", "namespace": "data", "uid": "cr-uid-1", "resourceVersion": "1", "generation": int64(1)},
 		"spec": M{
-			"instances": int64(3),
-			"imageName": imgV1,
-			"storage":   M{"size": "500Gi"}, // Operator-owned field MUST be preserved by SSA!
+			"instances":  int64(3),
+			"imageName":  imgV1,
+			"storage":    M{"size": "500Gi"}, // Operator-owned field MUST be preserved by SSA!
+			"postgresql": M{"parameters": M{"max_connections": "200", "unmanaged": "keep"}},
 		},
 		"status": M{
 			"observedGeneration": int64(1),
@@ -1053,7 +1279,7 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 			Name:          "orders-cnpg",
 			APIVersion:    "postgresql.cnpg.io/v1",
 			ResourceKind:  "Cluster",
-			ManagedFields: &v.ManagedFieldsSpec{ImagePath: ".spec.imageName"},
+			ManagedFields: &v.ManagedFieldsSpec{ImagePath: ".spec.imageName", ConfigPath: ".spec.postgresql.parameters"},
 			Readiness: &v.CRReadinessSpec{
 				ImagePath:  ".status.image",
 				Conditions: []v.CRCondition{{Path: ".status.phase", Equals: "Cluster in healthy state"}},
@@ -1063,15 +1289,22 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 		DataCompatibility: v.DataCompatibilityForwardOnly,
 		Approval:          v.ApprovalPolicy{Mode: "independent", RequireHuman: true, TTLSeconds: 600, StartUTC: "00:00", EndUTC: "23:59"},
 		Patrol:            v.PatrolPolicy{Mode: "auto", IntervalSeconds: 60, GraceSeconds: 30},
-		Risk:              v.RiskPolicy{MaxReplicas: 10, MaxScaleDelta: 3, MaxChangedResources: 8, DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
+		Risk:              v.RiskPolicy{DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
 		Versions: []v.Artifact{
-			{Version: "v16.1", Image: imgV1, Replicas: 1},
-			{Version: "v16.2", Image: imgV2, Replicas: 1},
+			{Version: "v16.1", Image: imgV1, Replicas: 1, Config: map[string]string{"max_connections": "200"}},
+			{Version: "v16.2", Image: imgV2, Replicas: 1, Config: map[string]string{"max_connections": "400"}},
 		},
+	}
+	if scenario == "rollback" {
+		app.DataCompatibility = v.DataCompatibilityBackwardCompatible
+		app.Risk.OnDecisionTimeout = "rollback"
 	}
 	fixtureRecord(t, db, store.Applications, applicationName(tgt), app, nil)
 	pol := statefulPolicy(t, db, tgt, ai, []string{alice}, map[string][]string{"Cluster": {"orders-cnpg"}}, nil)
-	drv := &executor.Kubernetes{Client: kc.client, DB: db, PollInterval: 5 * time.Millisecond}
+	gv := schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{gv})
+	mapper.Add(gv.WithKind("Cluster"), meta.RESTScopeNamespace)
+	drv := &executor.Kubernetes{Client: kc.client, DB: db, Mapper: mapper, PollInterval: 5 * time.Millisecond}
 	e := New(db, pol, drv)
 	e.Clock = func() time.Time { return now }
 	e.Human = v.HumanPolicy{Prefixes: []string{"oidc:"}}
@@ -1082,6 +1315,14 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 
 	hctx := humanCtx(ctx, alice, "dba")
 	// 1. Adopt live CR zero-downtime.
+	params := func(o M) M { return o["spec"].(M)["postgresql"].(M)["parameters"].(M) }
+	before := kc.getObj("data", "clusters", "orders-cnpg")
+	params(before)["max_connections"] = "300"
+	kc.putObj("data", "clusters", "orders-cnpg", before)
+	_, err := e.AdoptionPlan(hctx, alice, tgt, "v16.1")
+	checkError(t, err, "ARTIFACT_MISMATCH")
+	params(before)["max_connections"] = "200"
+	kc.putObj("data", "clusters", "orders-cnpg", before)
 	ap, err := e.AdoptionPlan(hctx, alice, tgt, "v16.1")
 	if err != nil || !ap.Allowed {
 		t.Fatalf("CR AdoptionPlan failed: %v", err)
@@ -1115,10 +1356,43 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if scenario == "drift" {
+		e = restartAtDispatch(t, e, "crReady")
+		changed := kc.getObj("data", "clusters", "orders-cnpg")
+		params(changed)["max_connections"] = "999"
+		kc.putObj("data", "clusters", "orders-cnpg", changed)
+		ticks(t, e, 6)
+		cur, err := e.Run(hctx, alice, started.RunID)
+		if err != nil || cur.RunState != v.Paused {
+			t.Fatalf("expected a pause before the Operator gate: %s, %v", cur.RunState, err)
+		}
+		if step := workflow.Latest(cur.Run, "crReady"); step == nil || step.Code != "RESOURCE_DRIFT" {
+			t.Fatalf("readiness did not verify managed fields after recovery: %+v", step)
+		}
+		return
+	}
 	ticks(t, e, 10)
 	cur, _ := e.Run(hctx, alice, started.RunID)
 	if cur.RunState != v.WaitingDecision {
 		t.Fatalf("expected CR WaitingDecision, got %s", cur.RunState)
+	}
+	if scenario == "rollback" {
+		now = now.Add(605 * time.Second)
+		e = restartAtDispatch(t, e, "crReady")
+		kc.delayGenerationOnce()
+		ticks(t, e, 12)
+		final, err := e.Context(hctx, alice, started.RunID, "full")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := final["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Restored" || out.StableVersion != "v16.1" {
+			t.Fatalf("automatic Operator rollback failed: %+v", out)
+		}
+		cr := kc.getObj("data", "clusters", "orders-cnpg")
+		if cr["spec"].(M)["imageName"] != imgV1 || params(cr)["max_connections"] != "200" || params(cr)["unmanaged"] != "keep" {
+			t.Fatalf("unexpected Operator spec after rollback: %+v", cr["spec"])
+		}
+		return
 	}
 	g := e.gateReviews(cur.Run)[0]
 	if _, err := e.Submit(hctx, alice, key(now, "cr-decide"), v.Command{
@@ -1142,6 +1416,29 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 	if liveCR["spec"].(M)["storage"].(M)["size"] != "500Gi" || liveCR["spec"].(M)["imageName"] != imgV2 {
 		t.Fatalf("SSA corrupted sibling CR fields: %+v", liveCR["spec"])
 	}
+	if params(liveCR)["max_connections"] != "400" || params(liveCR)["unmanaged"] != "keep" {
+		t.Fatalf("unexpected parameters after release: %+v", params(liveCR))
+	}
+	params(liveCR)["unmanaged"] = "external"
+	kc.putObj("data", "clusters", "orders-cnpg", liveCR)
+	if err := e.Patrol(ctx, tgt); err != nil {
+		t.Fatal(err)
+	}
+	if _, st, _ := e.target(ctx, tgt, false); st.Inspection == nil || st.Inspection.Status != "Healthy" {
+		t.Fatalf("unmanaged key caused drift: %+v", st.Inspection)
+	}
+	params(liveCR)["max_connections"] = "999"
+	kc.putObj("data", "clusters", "orders-cnpg", liveCR)
+	if err := e.Patrol(ctx, tgt); err != nil {
+		t.Fatal(err)
+	}
+	_, st, _ := e.target(ctx, tgt, false)
+	if got := st.Inspection; got == nil || got.Status != "Drifted" || got.ObservedVersion != "" || len(got.Differences) != 1 || got.Differences[0].Field != "managedConfig" || got.Differences[0].Repairable {
+		t.Fatalf("managed config drift not reported for manual intervention: %+v", got)
+	}
+	_, err = e.ReleasePlan(ctx, ai, tgt, "v16.1")
+	checkError(t, err, "RESOURCE_DRIFT")
+	params(liveCR)["max_connections"] = "400"
 
 	// 3. Patrol on drifted CR MUST NOT auto-repair when approval.requireHuman=true!
 	liveCR["spec"].(M)["imageName"] = imgV1
@@ -1156,10 +1453,43 @@ func TestOperatorCustomResourceLifecycleAdoptionAndPatrol(t *testing.T) {
 	}
 	if _, st, _ := e.target(ctx, tgt, false); st.Inspection == nil || st.Inspection.Blocked != "APPROVAL_REQUIRED" || st.Run != nil && st.Run.Repair != nil {
 		t.Fatalf("Patrol must block auto-repair when requireHuman=true; inspection=%+v run=%+v", st.Inspection, st.Run)
+	} else if st.Inspection.ObservedVersion != "" {
+		t.Fatalf("reported v16.1 from its image despite v16.2 parameters: %+v", st.Inspection)
+	}
+	params(liveCR)["max_connections"] = "200"
+	kc.putObj("data", "clusters", "orders-cnpg", liveCR)
+	if obs, err := e.Inspect(hctx, alice, tgt); err != nil || obs.Status != "Drifted" || obs.ObservedVersion != "v16.1" {
+		t.Fatalf("failed to identify the other matching version: %+v, %v", obs, err)
+	}
+
+	// An image-only Operator source remains valid. A source that expands
+	// into an unsupported ConfigMap must not create an unusable CI pin.
+	updateAppSpec(t, e, tgt, func(a *v.Application) {
+		a.Versions = nil
+		a.ArtifactSource = &v.ArtifactSource{Repository: "ghcr.io/cloudnative-pg/postgresql", TagPattern: "^v[0-9]+$", ConfigMap: "settings-{version}", Config: map[string]string{"max_connections": "200"}}
+	})
+	cmd := v.Command{Kind: "register", Input: v.Input{Target: &tgt, ReleaseVersion: "v17", Image: imgV1}}
+	_, err = e.Submit(ctx, alice, key(now, "cr-config-source"), cmd)
+	checkError(t, err, "INVALID_PLAN")
+	if _, state, err := e.target(ctx, tgt, false); err != nil || len(state.Catalog) != 0 {
+		t.Fatalf("invalid source left a CI pin: %+v, %v", state.Catalog, err)
+	}
+	updateAppSpec(t, e, tgt, func(a *v.Application) {
+		a.ArtifactSource.ConfigMap, a.ArtifactSource.Config = "", nil
+	})
+	if _, err := e.Submit(ctx, alice, key(now, "cr-image-source"), cmd); err != nil {
+		t.Fatalf("image-only CI registration failed: %v", err)
 	}
 }
 
 func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
+	for _, scenario := range []string{"promote-and-rollback", "drift-after-final-vote", "lost-canary", "empty-canary"} {
+		t.Run(scenario, func(t *testing.T) { daemonSetLifecycle(t, scenario) })
+	}
+}
+
+func daemonSetLifecycle(t *testing.T, scenario string) {
+	driftAfterVote := scenario == "drift-after-final-vote"
 	ctx, now, db := t.Context(), origin, memory()
 	kc := newStatefulKubeCluster(t)
 	imgV1 := "registry.example.org/ops/node-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -1169,12 +1499,14 @@ func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
 	alice := "oidc:alice@corp.io"
 
 	ds := makeDsObj("ops", "node-agent", "ds-uid-1", imgV1, "OnDelete", 4)
+	podSpec := ds["spec"].(M)["template"].(M)["spec"].(M)
+	podSpec["containers"] = append(podSpec["containers"].([]any), M{"name": "sidecar", "image": imgV1})
 	rev1 := ds["status"].(M)["updateRevision"].(string)
 	kc.putObj("ops", "daemonsets", "node-agent", ds)
 	for i := range 4 {
 		n := fmt.Sprintf("worker-%d", i)
 		role := "general"
-		if i == 0 {
+		if i == 0 && scenario != "empty-canary" {
 			role = "canary"
 		}
 		kc.putObj("_cluster", "nodes", n, M{"apiVersion": "v1", "kind": "Node", "metadata": M{"name": n, "labels": M{"role": role}}})
@@ -1191,7 +1523,7 @@ func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
 			{Name: "rest", Percent: 100, MaxUnavailable: 2},
 		},
 		Approval: v.ApprovalPolicy{Mode: "independent", RequireHuman: true, TTLSeconds: 600, StartUTC: "00:00", EndUTC: "23:59"},
-		Risk:     v.RiskPolicy{MaxReplicas: 10, MaxScaleDelta: 4, MaxChangedResources: 8, DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
+		Risk:     v.RiskPolicy{DecisionTimeoutSeconds: 600, OnBreach: "pause", OnDecisionTimeout: "pause"},
 		Versions: []v.Artifact{
 			{Version: "v1.0.0", Image: imgV1},
 			{Version: "v2.0.0", Image: imgV2},
@@ -1238,9 +1570,30 @@ func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	e = restartAtDispatch(t, e, "daemonWave")
+	if kc.getObj("ops", "pods", "node-agent-worker-0") == nil {
+		t.Fatal("startup probe replaced a Pod before worker recovery")
+	}
 	for i, wave := range []string{"canary", "rest"} {
+		if i == 1 && scenario == "lost-canary" {
+			e = restartAtDispatch(t, e, "daemonWave")
+			kc.mu.Lock()
+			for _, pod := range kc.objs[tgt.Namespace]["pods"] {
+				if pod["spec"].(M)["nodeName"] == "worker-0" {
+					pod["spec"].(M)["containers"].([]any)[0].(M)["image"] = imgV1
+					pod["status"].(M)["containerStatuses"].([]any)[0].(M)["image"] = imgV1
+				}
+			}
+			kc.mu.Unlock()
+		}
 		ticks(t, e, 12)
 		cur, err := e.Run(hctx, alice, started.RunID)
+		if scenario == "empty-canary" || i == 1 && scenario == "lost-canary" {
+			if err != nil || cur.RunState != v.Paused || len(kc.deletedKinds) != i {
+				t.Fatalf("expanded without a healthy canary: state=%s err=%v deletions=%v", cur.RunState, err, kc.deletedKinds)
+			}
+			return
+		}
 		if err != nil || cur.RunState != v.WaitingDecision {
 			t.Fatalf("wave %s expected WaitingDecision, got err=%v state=%s", wave, err, cur.RunState)
 		}
@@ -1260,8 +1613,22 @@ func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
 			t.Fatalf("wave %s decide failed: %v", wave, err)
 		}
 	}
+	if driftAfterVote {
+		kc.mu.Lock()
+		for _, pod := range kc.objs[tgt.Namespace]["pods"] {
+			pod["spec"].(M)["containers"].([]any)[0].(M)["image"] = imgV1
+			break
+		}
+		kc.mu.Unlock()
+	}
 	ticks(t, e, 10)
 	final, _ := e.Context(hctx, alice, started.RunID, "full")
+	if driftAfterVote {
+		if out := final["outcome"].(v.DeliveryOutcome); out.Circuit != "PROMOTION_BLOCKED" || out.StableVersion != "v1.0.0" {
+			t.Fatalf("promoted with a stale DaemonSet Pod: %+v", out)
+		}
+		return
+	}
 	if out := final["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Promoted" || out.StableVersion != "v2.0.0" {
 		t.Fatalf("expected Promoted v2.0.0, got %+v", out)
 	}
@@ -1280,6 +1647,8 @@ func TestDaemonSetWaveLifecycleAdoptionRollbackAndStateBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DaemonSet historical rollback failed: %v", err)
 	}
+	e = restartAtDispatch(t, e, "ready")
+	kc.delayGenerationOnce()
 	ticks(t, e, 15)
 	rbFinal, err := e.Context(hctx, alice, rbRes.RunID, "full")
 	if err != nil {

@@ -7,6 +7,35 @@ import (
 	v "agentcd/api/v1alpha1"
 )
 
+func TestAutoscalingBlueGreenPlanIsOptIn(t *testing.T) {
+	app := hookTestBGApp(nil)
+	base := Topology(app)
+	want := app.Slots[1]
+	build := func() v.Plan {
+		p, err := ApplicationPlan(app, app.Versions[0], want, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if Index(build(), "autoscaling") != -1 {
+		t.Fatal("default plan unexpectedly manages a scaler")
+	}
+	app.Autoscaling = &v.Autoscaling{Kind: v.HorizontalPodAutoscaler, Name: "shipping"}
+	p := build()
+	i := Index(p, "autoscaling")
+	if i <= Index(p, "routed") || i >= Index(p, "review100") || p.Steps[i].Action.ScaleTarget != want.Deployment || Topology(app) == base {
+		t.Fatalf("scaler identity or switch order missing: %+v", p.Steps)
+	}
+	if Action(p.Steps[i].Action) == nil {
+		t.Fatal("a manual operation can change autoscaling")
+	}
+	app.IdleSlot = &v.IdleSlotPolicy{ScaleDownDelaySeconds: 30}
+	if Application(app) == nil {
+		t.Fatal("competing idle slot writer accepted")
+	}
+}
+
 func TestRebaselinePinsMustIdentifyOneLiteralArtifact(t *testing.T) {
 	app := hookTestBGApp(nil)
 	app.Rebaseline = &v.RebaselinePolicy{VersionEnv: "ARTIFACT_ID", InitContainer: "fetch", Pins: map[string]string{"v1": "build-1", "v2": "build-2"}}
@@ -25,6 +54,32 @@ func TestRebaselinePinsMustIdentifyOneLiteralArtifact(t *testing.T) {
 		if Application(app) == nil {
 			t.Errorf("accepted ambiguous or non-literal pin %q", value)
 		}
+	}
+}
+
+func TestBlueGreenRetainedConfigDoesNotBlockRouteRecovery(t *testing.T) {
+	r := &v.Run{
+		Release: &v.ReleaseRecord{Strategy: v.StrategyBlueGreen},
+		Plan:    v.Plan{Protect: &v.Availability{Service: "public"}},
+	}
+	for _, step := range []struct {
+		id, kind string
+		created  bool
+	}{
+		{"updated", "ConfigMap", false},
+		{"retained", "ConfigMap", true},
+		{"candidate", "Deployment", true},
+		{"public", "Service", false},
+	} {
+		ch := &v.Change{UID: step.id, Resource: v.Resource{Kind: step.kind, Name: step.id}, Created: step.created}
+		r.Steps = append(r.Steps, v.Attempt{Operation: v.Operation{ID: step.id, State: v.Succeeded, Change: ch}})
+	}
+	if got, want := RestoreOrder(r), []string{"updated", "public", "endpoints:public", "candidate", "retained"}; !slices.Equal(got, want) {
+		t.Fatalf("blue/green restoration order %v, want %v", got, want)
+	}
+	r.Release = nil
+	if got, want := RestoreOrder(r), []string{"retained", "updated", "public", "endpoints:public", "candidate"}; !slices.Equal(got, want) {
+		t.Fatalf("ordinary restoration order %v, want %v", got, want)
 	}
 }
 

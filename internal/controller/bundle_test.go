@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	v "agentcd/api/v1alpha1"
+	"agentcd/internal/contract"
 	"agentcd/internal/executor"
 	"agentcd/internal/policy"
 	"agentcd/internal/registry"
@@ -82,6 +84,11 @@ func bundlePolicy(t *testing.T, db store.Store, tgt v.Target, ai string, humans 
 }
 
 func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *testing.T) {
+	t.Run("retain by default", func(t *testing.T) { exerciseBundleLifecycle(t, false) })
+	t.Run("approved rollback cleanup", func(t *testing.T) { exerciseBundleLifecycle(t, true) })
+}
+
+func exerciseBundleLifecycle(t *testing.T, cleanup bool) {
 	ctx, now, db := t.Context(), origin, memory()
 	kc := newStatefulKubeCluster(t)
 	tgt := v.Target{Namespace: "platform", App: "net-infra"}
@@ -146,6 +153,14 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 		},
 	}
 
+	if cleanup {
+		// Exceed the compact operation result limit. Rollback still needs
+		// all authoritative UIDs, including objects untouched by repair.
+		for i := range 18 {
+			ref := bundlesByRef[repo+"@"+digV2]
+			ref.Objects = append(ref.Objects, bundleObj("v1", "ConfigMap", "platform", fmt.Sprintf("new-%02d", i), M{"data": M{"key": "value"}}))
+		}
+	}
 	pol := bundlePolicy(t, db, tgt, ai, []string{alice})
 	drv := &executor.Kubernetes{Client: kc.client, DB: db, PollInterval: 5 * time.Millisecond}
 	e := New(db, pol, drv)
@@ -220,10 +235,17 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 	}); err != nil {
 		t.Fatalf("bundleAdopt failed: %v", err)
 	}
+	// Registration alone must not turn a new release into a rollback.
+	_, err = e.BundleRollbackPlan(ctx, ai, tgt, "v2.0.0")
+	checkError(t, err, "NO_PREVIOUS_VERSION")
+	_, err = e.Submit(hctx, alice, key(now, "b-never-promoted"), v.Command{
+		Kind: "bundleRollback", Input: v.Input{Target: &tgt, BundleVersion: "v2.0.0", Reason: "not a predecessor"},
+	})
+	checkError(t, err, "NO_PREVIOUS_VERSION")
 
 	// 4. bundle_plan (AI) -> approval_request(mode="bundle") -> single-step human bundle_submit (v2.0.0)!
 	planV2, err := e.BundlePlan(ctx, ai, tgt, "v2.0.0")
-	if err != nil || !planV2.Allowed || len(planV2.Diffs) != 4 {
+	if err != nil || !planV2.Allowed || len(planV2.Diffs) != len(bundlesByRef[repo+"@"+digV2].Objects) {
 		t.Fatalf("BundlePlan v2.0.0 failed: %v %+v", err, planV2)
 	}
 	propV2, err := e.Submit(ctx, ai, key(now, "b-v2-prop"), v.Command{
@@ -232,19 +254,51 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 	if err != nil {
 		t.Fatalf("bundle propose failed: %v", err)
 	}
-	applyV2, err := e.Submit(hctx, alice, key(now, "b-v2-submit"), v.Command{
+	applyCmd := v.Command{
 		Kind: "bundleSubmit", Input: v.Input{Target: &tgt, BundleVersion: "v2.0.0", PreviewDigest: planV2.PreviewDigest, ApprovalDigest: propV2.Run.Approval.Digest, Reason: "approved"},
-	})
+	}
+	applyID := key(now, "b-v2-submit")
+	applyV2, err := e.Submit(hctx, alice, applyID, applyCmd)
 	if err != nil {
 		t.Fatalf("bundleSubmit v2.0.0 failed: %v", err)
 	}
+	e = restartAtDispatch(t, e, "bundleApply")
+	if kc.getObj("platform", "configmaps", "extra-cfg") != nil {
+		t.Fatal("startup probe applied the bundle before worker recovery")
+	}
 	ticks(t, e, 8)
+	replayed, err := e.Submit(hctx, alice, applyID, applyCmd)
+	if err != nil || !replayed.Replayed || replayed.RunID != applyV2.RunID {
+		t.Fatalf("could not replay completed bundle request: %v %+v", err, replayed)
+	}
+	submitOp, _ := contract.Lookup("bundle_submit")
+	if err := submitOp.ValidateReply(contract.Must(json.Marshal(e.CompactReceipt(replayed))), contract.Args{Input: applyCmd.Input}, applyID); err != nil {
+		t.Errorf("client rejected completed bundle receipt: %v", err)
+	}
 	v2Ctx, err := e.Context(hctx, alice, applyV2.RunID, "full")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out := v2Ctx["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Applied" || out.StableVersion != "v2.0.0" {
 		t.Fatalf("expected Applied v2.0.0, got %+v (run=%+v)", out, v2Ctx["run"])
+	}
+	if slices.ContainsFunc(v2Ctx["actions"].([]invocation), func(a invocation) bool { return a.Tool == "release_rollback" }) {
+		t.Fatal("generic rollback advertised for a promoted bundle")
+	}
+	generic, _ := contract.Lookup("release_rollback")
+	head, err := e.Run(hctx, alice, applyV2.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, args := range []contract.Args{
+		{Input: v.Input{Target: &tgt}, SourceRunID: applyV2.RunID},
+		{Input: v.Input{RunID: applyV2.RunID, BaseRevision: head.Run.Revision, Epoch: head.Run.Control.Epoch}},
+	} {
+		if err := generic.Validate(args); err != nil {
+			t.Fatal(err)
+		}
+		_, err := e.Submit(hctx, alice, key(now, fmt.Sprintf("b-generic-%d", i)), generic.Command(args))
+		checkError(t, err, "BUNDLE_ROLLBACK_REQUIRED")
 	}
 	if liveCM := kc.getObj("platform", "configmaps", "base-cfg"); liveCM["data"].(M)["mode"] != "v2" {
 		t.Fatalf("expected live base-cfg updated to v2, got %+v", liveCM)
@@ -258,14 +312,19 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 		t.Fatalf("Compact failed on ManifestBundle target: %v", err)
 	}
 	_, st, _ = e.target(ctx, tgt, false)
-	if st.Bundle == nil || st.Bundle.Stable == nil || len(st.Bundle.Stable.Resources) != 4 {
-		t.Fatalf("expected 4 tracked bundle resources after apply, got %+v", st.Bundle)
+	if st.Bundle == nil || st.Bundle.Stable == nil || len(st.Bundle.Stable.Resources) != len(bundlesByRef[repo+"@"+digV2].Objects) {
+		t.Fatalf("incomplete bundle inventory after apply: %+v", st.Bundle)
 	}
 
 	// 5. Inject live drift -> PatrolBundle emits bundle.drift (zero auto-mutation!) -> BundleRepairPlan + bundleRepair fixes it!
 	drifted := kc.getObj("platform", "configmaps", "base-cfg")
 	drifted["data"].(M)["mode"] = "tampered"
 	kc.putObj("platform", "configmaps", "base-cfg", drifted)
+	// A missing managed object must be recreated with its new UID registered.
+	oldUID := kc.getObj("platform", "configmaps", "extra-cfg")["metadata"].(M)["uid"]
+	kc.mu.Lock()
+	delete(kc.objs["platform"]["configmaps"], "extra-cfg")
+	kc.mu.Unlock()
 	if err := e.PatrolBundle(ctx, tgt); err != nil {
 		t.Fatalf("PatrolBundle failed: %v", err)
 	}
@@ -293,6 +352,10 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 	if err != nil {
 		t.Fatalf("bundleRepair failed: %v", err)
 	}
+	repairOp, _ := contract.Lookup("bundle_repair")
+	if err := repairOp.ValidateReply(contract.Must(json.Marshal(e.CompactReceipt(repRun))), contract.Args{Input: v.Input{Mode: "apply"}}, key(now, "b-rep-apply")); err != nil {
+		t.Errorf("client rejected in-progress repair receipt: %v", err)
+	}
 	ticks(t, e, 8)
 	if repDone, _ := e.Context(hctx, alice, repRun.RunID, "full"); repDone["outcome"].(v.DeliveryOutcome).DeliveryOutcome != "Repaired" {
 		t.Fatalf("expected Repaired, got %+v", repDone["outcome"])
@@ -300,11 +363,40 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 	if kc.getObj("platform", "configmaps", "base-cfg")["data"].(M)["mode"] != "v2" {
 		t.Fatal("expected base-cfg repaired back to v2")
 	}
+	repaired := kc.getObj("platform", "configmaps", "extra-cfg")
+	if repaired == nil || repaired["metadata"].(M)["uid"] == oldUID {
+		t.Fatal("expected missing extra-cfg to be restored with a new UID")
+	}
+	if next, err := e.BundleRepairPlan(ctx, ai, tgt); err != nil || !next.Allowed {
+		t.Fatalf("restored object was not rebound: %v %+v", err, next)
+	}
 
 	// 6. bundle_rollback restores v1.0.0 via SSA and emits bundle.rolled_back!
-	rbRun, err := e.Submit(hctx, alice, key(now, "b-rollback"), v.Command{
-		Kind: "bundleRollback", Input: v.Input{Target: &tgt, Reason: "revert net-infra to v1.0.0"},
-	})
+	rb := v.Command{Kind: "bundleRollback", Input: v.Input{Target: &tgt, Reason: "revert net-infra to v1.0.0"}}
+	if cleanup {
+		preview, err := e.BundleRollbackPlan(ctx, ai, tgt, "v1.0.0")
+		if err != nil || !preview.Allowed || len(preview.PruneList) != 19 {
+			t.Fatalf("rollback preview missing newly created objects: %v %+v", err, preview)
+		}
+		forward, err := e.BundlePlan(ctx, ai, tgt, "v1.0.0")
+		if err != nil || forward.PreviewDigest == preview.PreviewDigest {
+			t.Fatalf("forward preview also authorizes cleanup: %v", err)
+		}
+		prop, err := e.Submit(ctx, ai, key(now, "b-rollback-prop"), v.Command{Kind: "propose", Input: v.Input{
+			Target: &tgt, BundleVersion: "v1.0.0", Mode: "bundleRollback", PreviewDigest: preview.PreviewDigest,
+			Reason: rb.Input.Reason, EvidenceRefs: []string{"ci/back"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rb.Input.Prune, rb.Input.BundleVersion = true, "v1.0.0"
+		rb.Input.PreviewDigest, rb.Input.ApprovalDigest = preview.PreviewDigest, prop.Run.Approval.Digest
+		bad := rb
+		bad.Input.PreviewDigest = forward.PreviewDigest
+		_, err = e.Submit(hctx, alice, key(now, "b-stale"), bad)
+		checkError(t, err, "PREVIEW_STALE")
+	}
+	rbRun, err := e.Submit(hctx, alice, key(now, "b-rollback"), rb)
 	if err != nil {
 		t.Fatalf("bundleRollback failed: %v", err)
 	}
@@ -315,6 +407,9 @@ func TestManifestBundleFullLifecycleAdoptPlanSubmitRepairRollbackAndPatrol(t *te
 	}
 	if kc.getObj("platform", "configmaps", "base-cfg")["data"].(M)["mode"] != "v1" {
 		t.Fatal("expected base-cfg restored to v1")
+	}
+	if (kc.getObj("platform", "configmaps", "extra-cfg") == nil) != cleanup {
+		t.Fatalf("unexpected removal of extra-cfg with cleanup=%t", cleanup)
 	}
 	_, st, _ = e.target(ctx, tgt, false)
 	for _, wantEv := range []string{"bundle.applied", "bundle.repaired", "bundle.rolled_back"} {
@@ -517,6 +612,35 @@ func TestManifestBundleOwnershipConflictAndSecurityBans(t *testing.T) {
 	if kc.getObj("prod", "configmaps", "keep-cfg")["data"].(M)["k"] != "2" {
 		t.Fatal("expected keep-cfg updated to 2")
 	}
+
+	// A later release can reintroduce a previously pruned object if the name
+	// is still free. A replacement created by someone else must remain blocked.
+	recreate, err := e.BundlePlan(ctx, ai, bndTgt, "v1")
+	if err != nil || !recreate.Allowed || !slices.ContainsFunc(recreate.Diffs, func(d v.BundleResourceDiff) bool {
+		return d.Name == "temp-cfg" && d.Op == v.BundleOpCreate && d.UID == ""
+	}) {
+		t.Fatalf("expected a create preview for pruned temp-cfg: %v %+v", err, recreate)
+	}
+	kc.putObj("prod", "configmaps", "temp-cfg", M{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": M{"name": "temp-cfg", "namespace": "prod", "uid": "another-config"},
+	})
+	replaced, err := e.BundlePlan(ctx, ai, bndTgt, "v1")
+	if err != nil || replaced.Allowed || !slices.ContainsFunc(replaced.Findings, func(f v.Finding) bool {
+		return f.Code == v.CodeOwnershipConflict
+	}) {
+		t.Fatalf("expected a conflict for replaced temp-cfg: %v %+v", err, replaced)
+	}
+
+	// A declaration at the identical namespace/app must not make shared
+	// binding keys look safe for bundle cleanup.
+	fixtureRecord(t, db, store.Applications, applicationName(bndTgt), v.Application{Target: bndTgt}, nil)
+	_, err = e.BundleRollbackPlan(ctx, ai, bndTgt, "v1")
+	checkError(t, err, v.CodeOwnershipConflict)
+	_, err = e.Submit(hctx, alice, key(now, "shared-target"), v.Command{
+		Kind: "bundleRollback", Input: v.Input{Target: &bndTgt, Reason: "refuse shared target"},
+	})
+	checkError(t, err, v.CodeOwnershipConflict)
 }
 
 func TestRegressionHumanGroupsBundlePruneAndBackgroundReplay(t *testing.T) {

@@ -11,7 +11,7 @@ from harness import (run, Stdio, TARGET, command, control, decide, emit, get, gu
 from lifecycle import describe, gate, promote, stable, submit, verify
 from leadership import await_replacement, leader
 
-KINDS = ("releasepolicies", "notificationpolicies", "deliveryapplications", "workflowrevisions",
+KINDS = ("releasepolicies", "notificationpolicies", "deliveryapplications", "manifestbundles", "workflowrevisions",
          "resourcebindings", "changerequests", "workflowruns", "incidentnotifications",
          "deliveryarchives", "notificationdeliveries", "releasetargets")
 
@@ -64,6 +64,16 @@ def exercise(folder):
          "-p", json.dumps({"spec": {"risk": {"decisionTimeoutSeconds": 600}}}))
     managed = managed_review()
     old_app = get("deliveryapplication", "shop.catalog")["metadata"]["uid"]
+    # Exercise the bundle collection with a real record in both logical and etcd restores.
+    kube("create", "-f", "-", data=json.dumps({
+        "apiVersion": "agentcd.io/v1alpha1", "kind": "ManifestBundle",
+        "metadata": {"name": "shop.restore", "namespace": "agentcd"},
+        "spec": {"target": {"namespace": "shop", "app": "restore"},
+                 "source": {"repository": "registry.example.org/shop/restore", "tagPattern": "^v[0-9]+$"},
+                 "scope": {"namespaces": ["shop"], "allowedGVKs": [
+                     {"group": "", "version": "v1", "kind": "ConfigMap"}]},
+                 "approval": {"mode": "independent", "requireHuman": True}},
+    }))
     path = folder / "snapshot.json"
     admin = management(cluster, path)
     assert admin("backup", fail=False).returncode and not path.exists()

@@ -119,7 +119,10 @@ type reviewApprovalDoc struct {
 		Reason            string   `json:"reason"`
 		EvidenceRefs      []string `json:"evidenceRefs"`
 		Deadline          string   `json:"deadline"`
-		Changes           []struct {
+
+		ReviewedTemplate *v.TemplateBinding `json:"reviewedTemplate"`
+
+		Changes []struct {
 			Resource string   `json:"resource"`
 			Effect   string   `json:"effect"`
 			UID      string   `json:"uid"`
@@ -724,6 +727,13 @@ func renderDualPanelReview(snap reviewSnapshot) string {
 		}
 		if p.ConfigDigest != "" {
 			fmt.Fprintf(&b, "Config Digest:     %s\n", sanitizeTerminal(p.ConfigDigest, 80))
+		}
+		if tmpl := p.ReviewedTemplate; tmpl != nil && tmpl.PodTemplate != nil {
+			fmt.Fprintf(&b, "Pod template:      %s\n", sanitizeTerminal(tmpl.ReviewedDigest, 80))
+			if remove := tmpl.PodTemplate.Remove; remove != nil {
+				fields, _ := json.Marshal(remove)
+				fmt.Fprintf(&b, "Remove settings:   %s\n", sanitizeTerminal(string(fields), len(fields)))
+			}
 		}
 		if p.Deadline != "" {
 			if dl, err := time.Parse(time.RFC3339Nano, p.Deadline); err == nil {

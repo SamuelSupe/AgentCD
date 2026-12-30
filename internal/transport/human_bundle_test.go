@@ -45,6 +45,13 @@ func (b *stubBundleEngine) BundlePlan(ctx context.Context, _ string, target v.Ta
 	}, nil
 }
 
+func (b *stubBundleEngine) BundleRollbackPlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error) {
+	preview, err := b.BundlePlan(ctx, actor, target, version)
+	preview.Mode = "rollback"
+	b.capture(ctx, "rollback")
+	return preview, err
+}
+
 func (b *stubBundleEngine) BundleAdoptPlan(ctx context.Context, _ string, target v.Target, version string) (v.BundlePreview, error) {
 	b.capture(ctx, "adopt")
 	return v.BundlePreview{
@@ -225,6 +232,14 @@ func TestBundleHTTPRoutesAndContextPropagation(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || bundleStub.lastAction != "plan" || !strings.Contains(rec.Body.String(), `"previewDigest"`) {
 		t.Fatalf("bundle_plan failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/v1/bundles/shop/infra/plan?bundleVersion=v1.0.0&mode=rollback", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || bundleStub.lastAction != "rollback" {
+		t.Fatalf("rollback preview failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 4. POST /v1/bundles/adopt (preview requires NO Idempotency-Key; apply requires Idempotency-Key)

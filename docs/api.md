@@ -1,6 +1,6 @@
 # Agent API reference
 
-In AgentCD 1.1.6, `agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 27 role extensions for 42 tools and 84 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 41 HTTP operations. `request_local` reads a private client directory.
+`agentctl schema` lists 15 default MCP tools. `agentctl schema --all` adds 36 role extensions for 51 tools and 102 input and output schemas. Use `agentctl schema app_reconcile_template` to inspect one pair. `agentctl openapi` covers 50 HTTP operations. `request_local` reads a private client directory.
 
 The `onboarding` role has included `app_rebaseline` since 1.1.2. Version 1.1.3 added [shared pin checks](onboarding.md#share-a-pin-with-an-init-container) with the same request fields. [Upgrade the CRDs, controller and CLI](operations.md#failover-and-maintenance) before granting the separate `rebaseline` permission.
 
@@ -29,12 +29,13 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
+| `app_environment` | `app environment` | `POST /v1/apps/environment` | `management` | `target`, `mode`, `environmentAction` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
 | `approval_get` | `approval get` | `GET /v1/apps/{namespace}/{app}/approval` | `approval` | `namespace`, `app` |
-| `approval_request` | `approval request` | `POST /v1/approvals` | `approval` | `target`, `mode`, `previewDigest`, `reason`, `evidenceRefs` |
+| `approval_request` | `approval request` | `POST /v1/approvals` | `approval` | `target`, `mode`, `reason`, `evidenceRefs` |
 | `approval_review` | `approval review` | `POST /v1/approvals/reviews` | `approval` | `target`, `mode`, `approvalDigest`, `reason` |
-| `run_review` | `run review` | `POST /v1/runs/{runId}/reviews` | `approval` | `runId`, `baseRevision`, `controlEpoch`, `stepId`, `iteration`, `approvalDigest`, `mode`, `reason`, `evidenceRefs` |
+| `run_review` | `run review` | `POST /v1/runs/{runId}/reviews` | `approval` | `runId`, `baseRevision`, `controlEpoch`, `stepId`, `iteration`, `mode`, `reason`, `evidenceRefs` |
 | `run_coordinate` | `run coordinate` | `POST /v1/runs/{runId}/coordination` | `collaboration` | `runId`, `baseRevision`, `controlEpoch`, `mode`, `reason` |
 | `webhook_status` | `webhook status` | `GET /v1/apps/{namespace}/{app}/webhook` | `operations` | `namespace`, `app` |
 | `webhook_control` | `webhook control` | `POST /v1/webhooks/control` | `operations` | `target`, `mode`, `reason` |
@@ -52,6 +53,24 @@ The table lists unconditional requirements. Check the schema for alternatives, c
 | `run_list` | `run list` | `GET /v1/runs` | `diagnostics` | — |
 | `request_list` | `request list` | `GET /v1/requests` | `diagnostics` | — |
 | `request_local` | `request local` | `LOCAL` | `diagnostics` | — |
+| `bundle_list` | `bundle list` | `GET /v1/bundles` | `bundle` | — |
+| `bundle_inspect` | `bundle inspect` | `GET /v1/bundles/{namespace}/{app}` | `bundle` | `namespace`, `app` |
+| `bundle_plan` | `bundle plan` | `GET /v1/bundles/{namespace}/{app}/plan` | `bundle` | `namespace`, `app`, `bundleVersion` |
+| `bundle_register` | `bundle register` | `POST /v1/bundles/artifacts` | `bundle` | `target`, `bundleVersion`, `bundleDigest` |
+| `bundle_submit` | `bundle submit` | `POST /v1/bundles/apply` | `bundle` | `target`, `bundleVersion`, `previewDigest` |
+| `bundle_adopt` | `bundle adopt` | `POST /v1/bundles/adopt` | `bundle` | `target`, `mode` |
+| `bundle_repair` | `bundle repair` | `POST /v1/bundles/repair` | `bundle` | `target`, `mode` |
+| `bundle_rollback` | `bundle rollback` | `POST /v1/bundles/rollback` | `bundle` | `target`, `reason` |
+
+For [delegated environments](applications.md#delegated-environments), provide `environmentTemplate` only for `provision`. Preview `provision`, `detach` or `uninstall` with `mode=preview`. Review the application digest and each resource operation. With `mode=apply`, send the same selection, `previewDigest`, `reason` and an idempotency key. The last two actions require an archived target and a human principal. Archive alone keeps all resources.
+
+Use `bundle_rollback` for a previous, verifiable promotion. `release_rollback` with a bundle run returns `BUNDLE_ROLLBACK_REQUIRED`. Registration alone cannot authorize rollback. `NO_PREVIOUS_VERSION` indicates no matching prior promotion and `ROLLBACK_EXPIRED` indicates missing retained history. On `OWNERSHIP_CONFLICT`, verify the object UID and binding before proceeding.
+
+For rollback cleanup, call `bundle_plan` with `mode=rollback` and the previous `bundleVersion`. Review `pruneList` and the health checks. Submit `bundle_rollback` with the reviewed version, `previewDigest`, `approvalDigest` and `prune=true` only after human approval. Extras are retained by default.
+
+Enable manifest bundle tools with `agentctl mcp --roles bundle`. Register an immutable OCI digest and check the changes with `bundle_plan`. Submit `prune=true` only after reviewing the deletion list with `prunePolicy=manual`. When human approval is required, a service account can propose the change but cannot approve it.
+
+For custom Kubernetes roles, grant `create` for resources that AgentCD may create, in addition to `get` and `patch` for inspection and apply. If another controller creates a missing object first, AgentCD reports a conflict. Check the object's ownership and preview the bundle again.
 
 `core` is the default set. Use `request_get` with a single `requestId` or search via `GET /v1/requests` with `view=unresolved` or `view=recent`. Choose one of the three [rollback](#rollback) input shapes.
 
@@ -74,8 +93,19 @@ Use `cluster`, `target`, `release.stable` and `release.candidate` to select the 
 For a managed gate, retain `actions[].arguments` and add `decision="continue"`, a nonempty `reason` (up to 512 bytes) and 1–8 `evidenceRefs`. Use single-line durable IDs of at most 256 bytes each, up to 1,024 bytes for the JSON array. Exclude credentials and raw data. AgentCD validates the format and length without fetching the evidence. Optionally declare `businessVerdict="Passed"` when advancing, or `Failed` or `Inconclusive` when rolling back or stopping.
 
 - `outcome.deliveryOutcome` distinguishes `InProgress`, `Promoted`, `Restored` and `RecoveryRequired`, among other states. Inspect `previousVersion`, `requestedVersion`, `stableVersion` and `durationSeconds`.
+- For ManifestBundle, `commandState=Applied` confirms the command was processed. Check `outcome.deliveryOutcome=Applied` for successful delivery. During repair, follow the run from `Repairing` to `Repaired`.
 - Read `resourceVerification` separately from `businessVerdict` and `verdictSource`. Only an external statement sets the business result. An earlier stage or an independent vote cannot imply final success. Without a final verdict expect `NotEvaluated`. Restoration preserves the rejection.
 - Check `recovery`, `requiresAction`, `circuit` and `rollbackScope`. Review `rollbackLimits` and `externalReviewRequired` before assuming a database or other external effect was undone.
+
+See [ManifestBundle readiness and rollback cleanup](applications.md#manifestbundle-readiness-and-rollback-cleanup) for timeout handling and reviewed deletion of additional objects.
+
+### Detach or uninstall a bundle
+
+Enable `management` and call `app_environment` with `target`, `mode=preview` and `environmentAction=bundleDetach` or `bundleUninstall`. After [checking every binding](applications.md#retiring-a-manifestbundle), a human submits the same action and target with `mode=apply`, `reason` and `previewDigest`. Uninstall also requires a proposal using `approval_request(mode=bundleUninstall)` for that preview and the corresponding `approvalDigest` on apply. Detach preserves all workload objects.
+
+### Register a Pod template
+
+`artifact_register` accepts an optional `podTemplate` alongside `target`, `releaseVersion` and a digest-pinned `image`. Check `app_inspect(view=permissions).canRegisterTemplate` and the image allowlist. Use the [CI example and deletion rules](applications.md#register-settings-from-ci). The registered overlay and the effective template on the approval proposal may differ because omitted settings inherit the previous approved values.
 
 ### Rebaseline after an emergency update
 

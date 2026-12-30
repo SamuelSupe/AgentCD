@@ -82,7 +82,7 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	if cfg.ReviewedDigest != "" {
 		c.Ensure(p.previous.Adopted != nil && c.IsHex64(p.previous.Adopted.CoreDigest),
 			templateConflict("the adopted baseline has no recorded coreDigest; verify a healthy baseline before reconciling with reviewedDigest"))
-		priorCore, perr := deploymentCoreDigest(prior, app.Container, p.previous.VersionEnv)
+		priorCore, perr := deploymentCoreDigest(withoutScale(prior, app.Autoscaling), app.Container, p.previous.VersionEnv)
 		c.Ensure(perr == nil && priorCore == p.previous.Adopted.CoreDigest,
 			templateConflict("the Deployment changed core, topology, security or unsupported fields outside the reviewed projection"))
 		_, liveReviewed, hasExecStartup, lerr := workflow.SplitDeploymentTemplate(mapAt(live, "spec"), app.Container, p.Proposed.VersionEnv)
@@ -102,7 +102,7 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	p.Proposed.Template = &next
 	if cfg.ReviewedDigest != "" {
 		r := res("Deployment", p.Proposed.Slot.Deployment)
-		p.TemplateChange = &v.TemplateChange{PreviousDigest: p.original(r, p.deploymentUID).Digest, ProposedDigest: baseline(r, live).Digest}
+		p.TemplateChange = &v.TemplateChange{PreviousDigest: p.original(r, p.deploymentUID).Digest, ProposedDigest: managedBaseline(r, live, app.Autoscaling).Digest}
 	} else {
 		p.TemplateChange = &v.TemplateChange{PreviousDigest: v.Digest(mapAt(prior, "spec", "template")), ProposedDigest: v.Digest(mapAt(live, "spec", "template"))}
 	}
@@ -394,14 +394,44 @@ func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep 
 	if t.Release == nil {
 		return
 	}
-	if t.InRestore && t.Undo == nil && t.Action.Type == "scale" && t.Release.Stable != nil && t.Release.Stable.Template != nil {
-		k.verifyTemplate(ctx, t.Target, *t.Release.Stable, t.ApplicationContainer, dep, nil, nil, nil)
+	if t.Undo == nil && t.Action.Type == "deploy" {
+		a := t.Action
+		c.Ensure(field(dep, "spec", "paused") != true &&
+			inheritedEnvFromDigest(container(dep, a.Container, true), a.ConfigMap, a.Secret) == t.Release.Candidate.InheritedEnvFromDigest,
+			drift(a.Resource(), "candidate Deployment paused or inherited configuration changed"))
+	}
+	if t.InRestore && t.Undo == nil && t.Action.Type == "scale" && t.Release.Stable != nil {
+		// A cold slot has no running Pods yet. Check the intended template and
+		// configuration before starting any replicas, including on a retry.
+		ref, cont := t.Release.Stable, taskContainer(t, dep)
+		verifyRunningArtifact(*ref, cont, dep, nil, nil)
+		verifyDeploymentPin(*ref, cont, dep)
+		k.verifyTemplate(ctx, t.Target, *ref, cont, dep, nil, nil, nil)
+		k.verifyDeploymentConfig(ctx, t.Target, ref)
+		projected := dep.DeepCopy()
+		mapAt(projected, "spec")["replicas"] = int64(ref.Replicas)
+		if ref.Adopted != nil {
+			r := res("Deployment", ref.Slot.Deployment)
+			c.Ensure(unowned(dep, t.Target.App) && slices.Contains(ref.Adopted.Resources, baseline(r, projected)), drift(r, "adopted idle Deployment changed"))
+		} else {
+			verifyManagedRollbackSpec(t, ref, projected)
+		}
 		return
 	}
 	if t.Release.Candidate.Template == nil {
 		return
 	}
 	ref := t.Release.Candidate
+	if p := ref.Template.PodTemplate; p != nil {
+		// Validate the projected candidate both before and after a write.
+		// During undo, compare() checks the exact old and new field values
+		// separately, so the remaining reviewed fields must still agree.
+		if t.Undo != nil && !t.Undo.Created && t.Undo.Resource.Kind == "Deployment" {
+			dep = projectedArtifactPod(dep, t.Undo.Container, p)
+		} else if t.Undo == nil && t.Action.Type == "deploy" {
+			dep = projectedArtifactPod(dep, t.Action.Container, p)
+		}
+	}
 	if undo := t.Undo; undo != nil {
 		// An in-place undo restores the old image without restoring probe or
 		// reviewed template fields. Do not start that image with externally
@@ -469,8 +499,8 @@ func (k *Kubernetes) AdoptedCoreDigest(ctx context.Context, app v.Application, r
 	if err := c.Try(func() { k.owned(ctx, app.Target, r, dep) }); err != nil {
 		return "", false, false, err
 	}
-	matchesBaseline = slices.Contains(ref.Adopted.Resources, baseline(r, dep))
-	coreDigest, err = deploymentCoreDigest(dep, app.Container, ref.VersionEnv)
+	matchesBaseline = slices.Contains(ref.Adopted.Resources, managedBaseline(r, dep, app.Autoscaling))
+	coreDigest, err = deploymentCoreDigest(withoutScale(dep, app.Autoscaling), app.Container, ref.VersionEnv)
 	if err != nil {
 		return "", matchesBaseline, false, err
 	}
@@ -505,7 +535,7 @@ func (k *Kubernetes) AdoptedCoreDigest(ctx context.Context, app v.Application, r
 			if !reverted {
 				continue
 			}
-			if priorCore, perr := deploymentCoreDigest(prior, app.Container, ref.VersionEnv); perr == nil && priorCore == ref.Adopted.CoreDigest {
+			if priorCore, perr := deploymentCoreDigest(withoutScale(prior, app.Autoscaling), app.Container, ref.VersionEnv); perr == nil && priorCore == ref.Adopted.CoreDigest {
 				return coreDigest, matchesBaseline, true, nil
 			}
 		}
@@ -562,8 +592,12 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 					}
 				}
 			default:
-				c.Ensure(baseline(b.Resource, o) == b, drift(b.Resource, "adopted non-Deployment resource changed"))
+				c.Ensure(managedBaseline(b.Resource, o, app.Autoscaling) == b, drift(b.Resource, "adopted non-Deployment resource changed"))
 				switch b.Resource.Kind {
+				case v.HorizontalPodAutoscaler, v.ScaledObject:
+					c.Ensure(app.Autoscaling != nil && app.Autoscaling.Resource() == b.Resource, drift(b.Resource, "undeclared autoscaler"))
+					validateScaler(app.Target, *app.Autoscaling, o, ref.Slot.Deployment, app.MinReady, app.Risk.MaxReplicas)
+					k.checkScalerPeers(ctx, app.Target, *app.Autoscaling, o, app.Slots[0].Deployment, app.Slots[1].Deployment)
 				case "Service":
 					sel := mapAt(o, "spec", "selector")
 					selDig := v.Digest(sel)
@@ -585,8 +619,13 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 				c.Ensure(ok && bstate.Original != nil && bstate.Original.DeploymentUID == uid(dep), drift(b.Resource, "Service no longer bound to adopted Deployment"))
 			}
 		}
-		c.Ensure(depReady(dep) && field(dep, "spec", "paused") != true, drift(depRes, "adopted Deployment is not ready or is paused"))
-		liveDepBase := baseline(depRes, dep)
+		c.Ensure(depReady(dep), drift(depRes, "adopted Deployment is not ready or is paused"))
+		if app.Autoscaling != nil {
+			n := int(integer(dep, "spec", "replicas"))
+			c.Ensure(n >= app.MinReady && n <= app.Risk.MaxReplicas, drift(depRes, "live capacity outside application limits"))
+			ref.Replicas = n
+		}
+		liveDepBase := managedBaseline(depRes, dep, app.Autoscaling)
 		c.Ensure(liveDepBase != oldDep, drift(depRes, "adopted Deployment did not drift"))
 		for key, want := range map[string]string{appLabel: app.Target.App, trackLabel: ref.Slot.Track, instanceLabel: depRes.Name} {
 			label := textAt(dep, "spec", "template", "metadata", "labels", key)
@@ -608,7 +647,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			c.Ensure(cp != nil && cp["protocol"] == "TCP", drift(depRes, "container port must be TCP"))
 			legacyNamed = at[string](cp, "name")
 		}
-		coreDig, cerr := deploymentCoreDigest(dep, app.Container, ref.VersionEnv)
+		coreDig, cerr := deploymentCoreDigest(withoutScale(dep, app.Autoscaling), app.Container, ref.VersionEnv)
 		c.Ensure(cerr == nil && coreDig == ref.Adopted.CoreDigest, drift(depRes, "adopted Deployment core changed"))
 		_, liveReviewed, hasExec, serr := workflow.SplitDeploymentTemplate(mapAt(dep, "spec"), app.Container, ref.VersionEnv)
 		c.Ensure(serr == nil && workflow.SHA256Digest(liveReviewed), drift(depRes, "invalid reviewed template projection"))
@@ -652,6 +691,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 					revisions["ReplicaSet/"+rs.GetName()] = v.Digest([]any{uid(rs), rs.GetGeneration(), rs.GetResourceVersion()})
 				}
 			}
+			verifyRunningArtifact(updated, app.Container, dep, selected, nil)
 			k.verifyTemplate(ctx, app.Target, updated, app.Container, dep, selected, nil, nil)
 			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
 			k.verifyEndpoints(ctx, app.Target, svc, ref.Replicas, ready, wantPorts, nil)

@@ -5,7 +5,7 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 ## Connect an agent
 
 1. Use the [Linux installation guide](operations.md) for a fresh cluster installation, or start a [disposable demo](quickstart.md).
-2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [API reference](api.md) covers the 15 default tools, 27 role extensions (42 tools total), 41 HTTP operations and recovery after a lost response.
+2. Give the agent its own scoped identity and [MCP skill](../skills/agentcd-mcp/SKILL.md) or [CLI skill](../skills/agentcd-cli/SKILL.md). The [API reference](api.md) covers the 15 default tools, 36 role extensions (51 tools total), 50 HTTP operations and recovery after a lost response.
 3. Connect the agent to your observability platform separately. Decide which signals, minimum sample volume, thresholds and recovery actions apply. Keep raw data and credentials on that side of the boundary.
 
 ## Deliver and recover

@@ -40,7 +40,7 @@ var (
 	ascii          [256]uint16
 	tagCache       sync.Map
 	tagCount       atomic.Int32
-	fieldNames     = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode partition wave apiVersion resourceKind managedFields readiness bundleVersion bundleDigest prune versionEnv versionPin initContainer")
+	fieldNames     = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode partition wave apiVersion resourceKind managedFields readiness bundleVersion bundleDigest prune versionEnv versionPin initContainer scaleTarget")
 	actionAllowed  = map[string]uint64{}
 	actionRequired = map[string]uint64{}
 	pinFieldsMask  = uint64(1)<<31 | uint64(1)<<32 | uint64(1)<<33
@@ -224,7 +224,7 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 	for i, set := range [...]bool{
 		a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != "",
 		a.Partition != nil, a.Wave != nil, a.APIVersion != "", a.ResourceKind != "", a.ManagedFields != nil, a.Readiness != nil, a.BundleVersion != "", a.BundleDigest != "", a.Prune,
-		a.VersionEnv != "", a.VersionPin != "", a.InitContainer != "",
+		a.VersionEnv != "", a.VersionPin != "", a.InitContainer != "", a.ScaleTarget != "",
 	} {
 		present |= c.Pick(set, uint64(1)<<i, 0)
 	}
@@ -260,6 +260,7 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 	tr := a.Traffic
 	return cmp.Or(check(
 		rule{badCfg || badCRData, "invalid config data or key"},
+		rule{a.Type == v.RetargetAutoscaler && (!allowManagedPin || !c.OneOf(a.ResourceKind, v.HorizontalPodAutoscaler, v.ScaledObject) || !Name(a.ScaleTarget)), "invalid managed autoscaling target"},
 		rule{badPin, "invalid managed versionEnv, versionPin or initContainer"},
 		rule{(required&fName != 0 || a.Name != "") && !Name(a.Name) || a.Container != "" && !Name(a.Container) || a.ConfigMap != "" && !Name(a.ConfigMap) || a.Secret != "" && !Name(a.Secret) || a.Class != "" && !Name(a.Class), "invalid resource, reference or container name"},
 		rule{(required&fImage != 0 || a.Image != "") && !validImageRef(a.Image) || required&fTrack != 0 && !Name(a.Track), "image or track is required"},
@@ -347,7 +348,13 @@ func CheckResume(r *v.Run, pos *v.Position) error {
 }
 func EffectiveRisk(app v.Application) v.RiskPolicy {
 	r := app.Risk
+	if app.IsStateful() || app.IsDaemonSet() {
+		// In-place plans change one workload and, when declared, one versioned
+		// ConfigMap. An omitted limit must not be treated as a zero-write cap.
+		r.MaxChangedResources = cmp.Or(r.MaxChangedResources, c.Pick(configured(app), 2, 1))
+	}
 	if app.IsStateful() {
+		r.MaxReplicas = cmp.Or(r.MaxReplicas, 10000)
 		r.DecisionTimeoutSeconds = cmp.Or(r.DecisionTimeoutSeconds, 1800)
 		r.OnBreach = cmp.Or(r.OnBreach, "pause")
 		r.OnDecisionTimeout = cmp.Or(r.OnDecisionTimeout, "pause")
@@ -636,7 +643,25 @@ func ValidateRebaselinePolicy(app v.Application) error {
 	}
 	return nil
 }
+func validateAutoscaling(app v.Application) error {
+	if s := app.Autoscaling; s != nil {
+		return check(
+			rule{app.EffectiveWorkloadKind() != v.WorkloadDeployment || app.Strategy != "blueGreen", "autoscaling requires a blueGreen Deployment"},
+			rule{!c.OneOf(s.Kind, v.HorizontalPodAutoscaler, v.ScaledObject) || !Name(s.Name), "autoscaling requires an existing HorizontalPodAutoscaler or ScaledObject name"},
+			rule{app.IdleSlot != nil, "autoscaling requires warm slots; omit idleSlot"},
+		)
+	}
+	return nil
+}
 func Application(app v.Application) error {
+	if err := validateAutoscaling(app); err != nil {
+		return err
+	}
+	for _, art := range app.Versions {
+		if err := ValidateArtifactPodTemplate(app, art.PodTemplate); err != nil {
+			return err
+		}
+	}
 	switch app.EffectiveWorkloadKind() {
 	case v.WorkloadStatefulSet:
 		return validateStatefulApplication(app)
@@ -687,6 +712,10 @@ func Application(app v.Application) error {
 	return nil
 }
 func Topology(app v.Application) string {
+	if scaler := app.Autoscaling; scaler != nil {
+		app.Autoscaling = nil
+		return v.Digest([]any{Topology(app), scaler})
+	}
 	if app.EffectiveWorkloadKind() != v.WorkloadDeployment {
 		return statefulTopology(app)
 	}
@@ -732,6 +761,12 @@ func StableActions(app v.Application, ref v.VersionRef) []v.Action {
 	return actions
 }
 func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, reuse bool) (p v.Plan, err error) {
+	if err = validateAutoscaling(app); err != nil {
+		return p, err
+	}
+	if err := ValidateArtifactPodTemplate(app, art.PodTemplate); err != nil {
+		return p, err
+	}
 	switch app.EffectiveWorkloadKind() {
 	case v.WorkloadStatefulSet:
 		return StatefulPartitionPlan(app, art, bootstrap, reuse)
@@ -819,6 +854,11 @@ func ApplicationPlan(app v.Application, art v.Artifact, slot v.Slot, bootstrap, 
 			addSvc(id, epID, svc.Name, !bootstrap, svc.LocalTrafficMode)
 		}
 		c.DoIf(bootstrap && app.Route != nil, func() { addRoute("officialRoute", "accepted", 0, false) })
+		if scaler := app.Autoscaling; scaler != nil {
+			action := scaler.Retarget(slot.Deployment)
+			action.MinReady = app.MinReady
+			add(true, "autoscaling", action)
+		}
 		addHook("postPromote")
 		add(true, "review100", v.Action{Type: "decision"})
 	}
@@ -1010,7 +1050,7 @@ func HasRestorableWrite(r *v.Run) bool {
 		if a.UndoOf != "" || a.State != v.Succeeded || a.Change == nil {
 			return false
 		}
-		if c.OneOf(a.Type, "statefulPatch", "statefulPartition", "crPatch", "daemonPatch", "daemonWave", "bundleApply") {
+		if c.OneOf(a.Type, "statefulPatch", "statefulPartition", "crPatch", "daemonPatch", "daemonWave", "bundleApply", v.RetargetAutoscaler) {
 			return true
 		}
 		return c.OneOf(a.Change.Resource.Kind, "ConfigMap", "Deployment", "HTTPRoute", "Service", "Ingress", "StatefulSet", "DaemonSet", "ManifestBundle")
@@ -1023,9 +1063,21 @@ func RestoreOrder(r *v.Run) (result []string) {
 	if ops, handled := statefulOrBundleRestoreOrder(r); handled {
 		return ops
 	}
+	var retainedConfigs []string
 	ops, created, candidate, routed, promoted := []*v.Operation(nil), map[string]bool{}, map[string]bool{}, map[string]bool{}, ""
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		if a := &r.Steps[i]; a.UndoOf == "" && a.State == v.Succeeded && a.Change != nil {
+			// Restore scaler ownership before moving traffic back or removing the candidate.
+			if a.Type == v.RetargetAutoscaler {
+				result = append(result, a.ID)
+				continue
+			}
+			// A newly created blue/green ConfigMap is retained, not deleted.
+			// Its identity check must not block switching back to the old slot.
+			if ch := a.Change; r.Release != nil && r.Release.Strategy == v.StrategyBlueGreen && ch.Created && ch.Resource.Kind == "ConfigMap" {
+				retainedConfigs = append(retainedConfigs, a.ID)
+				continue
+			}
 			ops = append(ops, &a.Operation)
 			if ch := a.Change; ch.Resource.Kind == "Deployment" {
 				created[ch.UID], candidate[ch.UID] = created[ch.UID] || ch.Created, candidate[ch.UID] || r.Plan.Protect != nil && a.Type == "deploy"
@@ -1081,7 +1133,7 @@ func RestoreOrder(r *v.Run) (result []string) {
 		}
 		result = append(result, ready...)
 	}
-	return result
+	return append(result, retainedConfigs...)
 }
 func RouteUndo(r *v.Run, op *v.Operation) (*v.Change, error) {
 	if op == nil || op.Change == nil {

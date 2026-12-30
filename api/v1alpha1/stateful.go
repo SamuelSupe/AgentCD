@@ -59,6 +59,7 @@ const (
 // operator, daemonset, and manifest-bundle workflow steps. Kept separate from
 // Actions so standalone operation_submit cannot invoke internal plan-only steps.
 var ExtendedActions = map[string]ActionFields{
+	RetargetAutoscaler:  {Required: "name resourceKind scaleTarget", Optional: "minReady"},
 	"statefulPatch":     {Required: "name image replicas", Optional: "container configMap secret partition"},
 	"statefulPartition": {Required: "name partition", Optional: ""},
 	"statefulReady":     {Required: "name partition", Optional: "image replicas"},

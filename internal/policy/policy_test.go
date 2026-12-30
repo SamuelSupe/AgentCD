@@ -85,6 +85,31 @@ func TestRestoreRechecksResourceGrants(t *testing.T) {
 	}
 }
 
+func TestAutoscalingRequiresNamedScalerAndDestinationOnRestore(t *testing.T) {
+	tgt := v.Target{Namespace: "shop", App: "orders"}
+	scaler := v.Autoscaling{Kind: v.ScaledObject, Name: "orders"}
+	rule := v.Rule{Subjects: []string{"agent"}, Namespaces: []string{"shop"}, Apps: []string{"orders"}, Actions: []string{"*"}, Resources: map[string][]string{"Deployment": {"blue", "green"}, v.ScaledObject: {"orders"}}}
+	allowed := func(s v.Autoscaling, slot string) bool {
+		_, err := compile(acl("scale", rule)).Check(t.Context(), "agent", tgt, s.Retarget(slot))
+		return err == nil
+	}
+	if allowed(scaler, "green") {
+		t.Fatal("wildcard action unexpectedly authorized a target switch")
+	}
+	rule.Actions = []string{v.RetargetAutoscaler}
+	if !allowed(scaler, "green") || allowed(scaler, "unmanaged") || allowed(v.Autoscaling{Kind: v.HorizontalPodAutoscaler, Name: "orders"}, "green") {
+		t.Fatal("retarget permission failed to bind the scaler kind, name and Deployment")
+	}
+	change := &v.Change{Resource: scaler.Resource(), Before: v.Patch{"scaleTarget": "blue"}, After: v.Patch{"scaleTarget": "green"}}
+	if err := CheckRestore(t.Context(), compile(acl("scale", rule)), "agent", tgt, change); err != nil {
+		t.Fatal(err)
+	}
+	rule.Resources["Deployment"] = []string{"green"}
+	if err := CheckRestore(t.Context(), compile(acl("scale", rule)), "agent", tgt, change); err == nil {
+		t.Fatal("revoked destination allowed during rollback")
+	}
+}
+
 func TestRestoreChecksRemovalAndTemplatePermissions(t *testing.T) {
 	target := v.Target{Namespace: "shop", App: "orders"}
 	for action, fields := range map[string]v.Patch{"configure": {"envFrom": nil}, "restart": {"restart": nil}, "deploy": {"containerPort": 8080, "track": "stable", "application": "orders"}} {

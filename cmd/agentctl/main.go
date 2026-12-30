@@ -35,8 +35,9 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl app reconcile-template NAMESPACE/APP --mode preview --release-version VERSION --evidence-refs sha256:HEX[,sha256:HEX...]
   agentctl app reconcile-template NAMESPACE/APP --mode apply --release-version VERSION --evidence-refs sha256:HEX[,sha256:HEX...] --preview-digest DIGEST --approval-digest DIGEST --reason TEXT
   agentctl app control -f change.json
+  agentctl app environment -f environment.json
   agentctl artifact list NAMESPACE/APP
-  agentctl artifact register NAMESPACE/APP --release-version VERSION --image REPO@sha256:DIGEST
+  agentctl artifact register NAMESPACE/APP --release-version VERSION --image REPO@sha256:DIGEST [--pod-template FILE|-]
   agentctl release plan NAMESPACE/APP --release-version VERSION
   agentctl release submit -f release.json [--external-task-id ID] [--approval-digest DIGEST]
   agentctl release rollback NAMESPACE/APP --source-run-id RUN
@@ -47,17 +48,17 @@ const helpText = `agentctl - continuous delivery for external AI agents
   agentctl run decide|control RUN -f command.json
   agentctl run review RUN --mode approve|reject|assess --base-revision N --control-epoch N --step-id STEP --iteration N --reason TEXT --evidence-refs REF[,REF...] [--approval-digest DIGEST] [--recommendation proceed|pause|rollback|investigate] [--summary TEXT]
   agentctl approval get NAMESPACE/APP
-  agentctl approval request NAMESPACE/APP --mode release|repair|adopt|rebaseline|reconcileTemplate|operation|bundle|bundleAdopt|bundleRepair --reason TEXT --evidence-refs REF[,REF...] [--release-version VERSION] [--bundle-version VERSION] [--preview-digest DIGEST] [--operation-template TEMPLATE]
+  agentctl approval request NAMESPACE/APP --mode release|repair|adopt|rebaseline|reconcileTemplate|operation|bundle|bundleAdopt|bundleRepair|bundleRollback --reason TEXT --evidence-refs REF[,REF...] [--release-version VERSION] [--bundle-version VERSION] [--preview-digest DIGEST] [--operation-template TEMPLATE]
   agentctl approval review NAMESPACE/APP --mode approve|reject|withdraw --approval-digest DIGEST --reason TEXT
   agentctl operation submit -f operation.json [--external-task-id ID] [--approval-digest DIGEST]
   agentctl bundle list [--limit N --after CURSOR]
   agentctl bundle inspect NAMESPACE/APP [--view all|summary|live|permissions]
-  agentctl bundle plan NAMESPACE/APP --bundle-version VERSION
+  agentctl bundle plan NAMESPACE/APP --bundle-version VERSION [--mode rollback]
   agentctl bundle register NAMESPACE/APP --bundle-version VERSION --bundle-digest REPO@sha256:DIGEST
   agentctl bundle submit NAMESPACE/APP --bundle-version VERSION --preview-digest DIGEST [--prune] [--approval-digest DIGEST] [--reason TEXT] [--evidence-refs REF[,REF...]]
   agentctl bundle adopt NAMESPACE/APP --mode preview|apply [--bundle-version VERSION] [--preview-digest DIGEST --reason TEXT]
   agentctl bundle repair NAMESPACE/APP --mode preview|apply [--preview-digest DIGEST --reason TEXT]
-  agentctl bundle rollback NAMESPACE/APP --reason TEXT [--bundle-version VERSION] [--bundle-digest DIGEST] [--approval-digest DIGEST]
+  agentctl bundle rollback NAMESPACE/APP --reason TEXT [--bundle-version VERSION] [--bundle-digest DIGEST] [--approval-digest DIGEST] [--preview-digest DIGEST] [--prune]
   agentctl review list [--namespace NS --app APP] [--view actionable|pending]
   agentctl review show NAMESPACE/APP [--run-id RUN] [--json]
   agentctl review decide NAMESPACE/APP --continue|--freeze|--rollback [--reason TEXT] [--evidence-refs REF[,REF...]] [--confirm NAMESPACE/APP]
@@ -166,9 +167,12 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	extra := ""
 	switch {
 	case op.Name == "artifact_register":
-		extra = " image"
+		extra = " image pod-template"
 	case op.SupportsPreview():
 		extra = " preview-digest reason"
+		if op.Kind == "environment" {
+			extra += " environment-action environment-template"
+		}
 		if contract.OneOf(op.Kind, "rebaseline", "reconcileTemplate", "bundleAdopt", "bundleRepair") {
 			extra += " evidence-refs"
 		}
@@ -185,29 +189,32 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 	case op.Name == "bundle_submit":
 		extra = " preview-digest reason evidence-refs"
 	case op.Name == "bundle_rollback":
-		extra = " bundle-digest reason evidence-refs"
+		extra = " bundle-digest preview-digest reason evidence-refs"
 	case op.Name == "operation_submit" || op.Name == "release_submit":
 		extra = " preview-digest reason evidence-refs"
 	}
 	for k := range strings.FieldsSeq("server ca token-file state-dir request-id external-task-id operation-id until view lane mode source-run-id namespace app reconcile-digest approval-digest release-version bundle-version category subscription cursor after event-types wait-seconds limit revision policy destination event-type event-id run-id" + extra) {
 		fs.String(k, "", "")
 	}
-	if op.Name == "bundle_submit" {
+	if op.Name == "bundle_submit" || op.Name == "bundle_rollback" {
 		fs.Bool("prune", false, "")
 	}
 	fs.DurationVar(&cfg.Timeout, "timeout", cfg.Timeout, "")
 	contract.Check(fs.Parse(argv))
 	contract.Ensure(fs.NArg() == 0, v.Err(400, "INVALID_ARGUMENT", "unexpected positional argument"))
-	if *file != "" {
+	readJSON := func(path string) []byte {
 		in := io.Reader(os.Stdin)
-		if *file != "-" {
-			f := contract.Must(os.Open(*file))
+		if path != "-" {
+			f := contract.Must(os.Open(path))
 			defer f.Close()
 			in = f
 		}
 		data := contract.Must(io.ReadAll(io.LimitReader(in, v.MaxCommand+1025)))
 		contract.Ensure(len(data) <= v.MaxCommand+1024, v.Err(413, "COMMAND_TOO_LARGE", "input exceeds size limit"))
-		contract.Check(op.Decode(data, &args))
+		return data
+	}
+	if *file != "" {
+		contract.Check(op.Decode(readJSON(*file), &args))
 	}
 	assign := func(dst *string, s string) {
 		contract.DoIf(s != "", func() {
@@ -233,6 +240,9 @@ func parseArgs(op contract.Operation, argv []string, cfg *client.Config) (args c
 		case cfgFlags[name] != nil:
 			*cfgFlags[name] = val
 		case name == "f" || name == "timeout":
+		case name == "pod-template":
+			contract.Ensure(args.PodTemplate == nil && val != "" && !(val == "-" && *file == "-"), v.Err(400, "INVALID_ARGUMENT", "provide one Pod template JSON file or stdin"))
+			contract.Check(contract.DecodePodTemplate(readJSON(val), &args.PodTemplate))
 		case name == "control-epoch":
 			n, perr := strconv.ParseInt(val, 10, 64)
 			contract.Ensure(perr == nil && n >= 1, v.Err(400, "INVALID_ARGUMENT", "control-epoch must be a positive integer"))

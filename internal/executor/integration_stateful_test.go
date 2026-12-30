@@ -77,7 +77,7 @@ func TestIntegrationOperatorPlanExecuteVerifyAndCheckRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OperatorPlan failed: %v", err)
 	}
-	k := &Kubernetes{Client: os.client, DB: db}
+	k := &Kubernetes{Client: os.client, DB: db, Mapper: cnpgMapper()}
 
 	// Preview works cleanly on OperatorPlan.
 	prev := v.Preview{Target: target, Allowed: true, Plan: plan, Impacts: make([]v.Impact, len(plan.Steps))}
@@ -223,6 +223,13 @@ func TestIntegrationDaemonWavePlanCheckPreimageRestoreAndPolicy(t *testing.T) {
 	if err := k.VerifyGate(t.Context(), run); err != nil {
 		t.Fatalf("VerifyGate DaemonSet run failed: %v", err)
 	}
+	dm.mu.Lock()
+	for _, pod := range dm.pods {
+		at[M](pod, "status")["conditions"] = []any{M{"type": "Ready", "status": "False"}}
+		break
+	}
+	dm.mu.Unlock()
+	assertCode(t, k.VerifyGate(t.Context(), run), "NOT_READY")
 	order := workflow.RestoreOrder(run)
 	if len(order) != 3 || order[0] != "op-daemonPatch" {
 		t.Fatalf("expected [op-daemonPatch, wave2, wave1], got %v", order)
@@ -446,7 +453,7 @@ func TestIntegrationStatefulPartitionPlanRollbackAndPolicy(t *testing.T) {
 		}
 	}
 
-	// 4. Verify live StatefulSet cleanly restored to v1, partition=0, unchanged VCT, and CheckStable passes!
+	// 4. The status update alone must not hide the three remaining v2 Pods.
 	ms.mu.Lock()
 	gen := int64(valueInt(at[M](ms.sts, "metadata")["generation"]))
 	at[M](ms.sts, "status")["observedGeneration"] = gen
@@ -463,7 +470,16 @@ func TestIntegrationStatefulPartitionPlanRollbackAndPolicy(t *testing.T) {
 	if ms.pvcDeletes.Load() != 0 || ms.pvcWrites.Load() != 0 || ms.stsDeletes.Load() != 0 {
 		t.Fatalf("destructive calls occurred: pvcDeletes=%d pvcWrites=%d stsDeletes=%d", ms.pvcDeletes.Load(), ms.pvcWrites.Load(), ms.stsDeletes.Load())
 	}
-	if err := k.CheckStable(t.Context(), app, v.VersionRef{Version: "v1.0.0", Image: imgV1, Replicas: 5}); err != nil {
+	stable := v.VersionRef{Version: "v1.0.0", Image: imgV1, Replicas: 5}
+	if err := k.CheckStable(t.Context(), app, stable); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("rollback accepted stale Pods before reconciliation: %v", err)
+	}
+	ms.mu.Lock()
+	for ord := 2; ord < 5; ord++ {
+		ms.pods[fmt.Sprintf("redis-%d", ord)] = makeStatefulPodObj("data", "redis", "sts-uid-int", ord, "rev-1", imgV1, true)
+	}
+	ms.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, stable); err != nil {
 		t.Fatalf("CheckStable after rollback failed: %v", err)
 	}
 }

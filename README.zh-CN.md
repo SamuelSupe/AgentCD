@@ -44,7 +44,7 @@ agentctl release plan shop/catalog --release-version v1
 
 > 将 shop/catalog 发布到 v2。每次放量时，在我们的观测平台对比候选版和稳定版。订单受理率至少要达到 98%，确认不达标就回退。最后报告实际稳定版本和证据引用。
 
-默认 MCP 会话提供 **15 个工具**。启用全部 27 个角色扩展后，共有 **42 个工具**，支持应用接管、重新确认基线、确认模板变更、制品登记、审批、协作、运维、诊断和修复。执行变更前，服务端还会复核权限。
+默认 MCP 会话提供 **15 个工具**。启用全部 36 个角色扩展后，共有 **51 个工具**，支持应用接管、重新确认基线、确认模板变更、制品登记、审批、协作、运维、诊断、修复和 ManifestBundle 交付。执行变更前，服务端还会复核权限。
 
 | 步骤 | 工具 | 要核对的内容 |
 | --- | --- | --- |
@@ -85,6 +85,10 @@ agentctl openapi
 | `make e2e-rebaseline` | 在 Kind 集群验证紧急更新后的基线确认，覆盖主容器独用和双容器共享版本两种情况 |
 | `make e2e-reconcile-template` | 在 Kind 验证模板审批、流量保持、漂移检测及后续发布和回退 |
 | `make e2e-exec-startup` | 在 Kind 验证 exec 探针摘要、审批边界及后续发布 |
+| `make e2e-stateful` | 在 Kind 验证 StatefulSet 人工审批、DaemonSet 分波发布与 Operator 资源更新 |
+| `make e2e-bundle` | 使用本地仓库（`AGENTCD_REGISTRY_BIN`）验证 OCI 清单包应用、手动清理与回退 |
+| `make e2e-argocd` | [与真实 Argo CD 双向交接](docs/zh/verification.md#真实-argo-cd-双向交接)，验证换主、回退和交还后的 Git 更新 |
+| `make e2e-replacement` | 验证预授权环境、CI 模板变更、客户端恢复、HPA 和可选真实 KEDA |
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 

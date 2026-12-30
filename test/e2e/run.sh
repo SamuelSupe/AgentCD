@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/docker.sh
 export PATH="$PWD/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-: "${VERSION:=1.1.5}"
+: "${VERSION:=1.1.6}"
 : "${IMAGE:=agentcd:$VERSION}"
 export VERSION IMAGE
 artifact_case=
@@ -32,14 +32,25 @@ if [[ ${AGENTCD_PLATFORM:-0} == 1 || ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
     [[ "$binary" == /* && -x "$binary" ]] || { echo "An absolute executable path is required for $binary" >&2; exit 1; }
   done
 fi
-if [[ ${AGENTCD_MAINTENANCE:-0} == 1 ]]; then
+if [[ ${AGENTCD_MAINTENANCE:-0} == 1 || ${AGENTCD_BUNDLE:-0} == 1 || ${AGENTCD_ARGO:-0} == 1 ]]; then
   [[ ${AGENTCD_REGISTRY_BIN:?Set path to distribution registry} == /* && -x "$AGENTCD_REGISTRY_BIN" ]]
+fi
+human_case=
+if [[ ${AGENTCD_ARGO:-0} == 1 ]]; then
+  human_case=argocd
+elif [[ ${AGENTCD_STATEFUL:-0} == 1 ]]; then
+  human_case=stateful
+elif [[ ${AGENTCD_BUNDLE:-0} == 1 ]]; then
+  human_case=bundle
+elif [[ ${AGENTCD_REPLACEMENT:-0} == 1 || ${AGENTCD_ENVIRONMENT:-0} == 1 || ${AGENTCD_SCALING:-0} == 1 ]]; then
+  human_case=replacement
 fi
 kind_bin=$(command -v kind)
 kubectl_bin=$(command -v kubectl)
 node_image=${AGENTCD_KIND_IMAGE:-kindest/node:v1.34.0}
 base=agentcd-test-$(date -u +%H%M%S)-$$
 work=$(mktemp -d "${AGENTCD_E2E_DIR:-/tmp}/agentcd-kinds.XXXXXXXX")
+work=$(realpath "$work")
 chmod 700 "$work"
 echo "Artifacts $work"
 created=()
@@ -55,6 +66,7 @@ cleanup() {
         kind_local delete cluster --name "$name" --kubeconfig "$work/$name/kubeconfig" || rc=1
       rm -f "$work/$name"/{server.key,token,denied,backup,kubeconfig}
     done
+    rm -f "$work"/{human-token,human-tokens.csv}
   fi
   exit "$rc"
 }
@@ -95,6 +107,7 @@ start_cluster(){
   local options=()
   if [[ ${AGENTCD_NODE_FAILURE:-0} == 1 ]]; then options=(--config test/e2e/ha-kind.yaml); fi
   if [[ ${AGENTCD_AUTONOMY:-0} == 1 ]]; then options=(--config test/e2e/autonomy-kind.yaml); fi
+  if [[ -n $human_case ]]; then options=(--config "$work/human-kind.yaml"); fi
   mkdir -m 700 "$dir"
   if kind_local get clusters 2>/dev/null | grep -Fxq "$name"; then echo "Cluster already exists" >&2;exit 1;fi
   created+=("$name")
@@ -127,7 +140,11 @@ start_cluster(){
 }
 run_case(){ python3 "test/e2e/$1.py" "${@:2}" | tee -a "$work/results.jsonl"; }
 images=("$node_image")
-if [[ -n $artifact_case ]]; then
+if [[ -n $human_case ]]; then
+  source test/e2e/human-kind.sh
+  prepare_human_kind "$work"
+  if [[ $human_case == stateful ]]; then images+=(busybox:1.36); fi
+elif [[ -n $artifact_case ]]; then
   images+=(busybox:1.36)
 elif [[ ${AGENTCD_NODE_FAILURE:-0} != 1 && ${AGENTCD_AUTONOMY:-0} != 1 ]]; then
   images+=(busybox:1.36 traefik:v3.5.4)
@@ -147,6 +164,22 @@ if [[ ${AGENTCD_NODE_FAILURE:-0} == 1 ]]; then
   exit 0
 fi
 mkdir -p "$work/orders" "$work/tool" "$work/upgrade"
+if [[ $human_case == stateful ]]; then
+  load_image "$main" busybox:1.36
+  export AGENTCD_BUSYBOX_IMAGE AGENTCD_STATEFUL_V2_IMAGE AGENTCD_STATEFUL_V3_IMAGE
+  AGENTCD_BUSYBOX_IMAGE=$(pin_image "$main" busybox:1.36)
+  # Distinct digests force real ordinal replacement during both releases.
+  for v in v2 v3; do
+    printf 'FROM busybox:1.36\nENV KV_VERSION=%s\n' "$v" | docker_local build -q -t "agentcd-stateful:$v" -
+    load_image "$main" "agentcd-stateful:$v"
+  done
+  AGENTCD_STATEFUL_V2_IMAGE=$(pin_image "$main" agentcd-stateful:v2)
+  AGENTCD_STATEFUL_V3_IMAGE=$(pin_image "$main" agentcd-stateful:v3)
+  run_case stateful
+  go test -tags=integration -count=1 -v -run '^TestKind' ./internal/executor | tee "$work/kind.log"
+  echo "Stateful acceptance completed. Evidence $work/results.jsonl and $work/kind.log"
+  exit 0
+fi
 if [[ -n $artifact_case ]]; then
   # v1 and v2 are fetched by the same immutable loader. v3 is a regular image release.
   for v in v1 v2 v3 v4; do
@@ -166,7 +199,11 @@ DOCKER
   exit 0
 fi
 versions=(v1 v2)
-if [[ ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
+if [[ $human_case == argocd ]]; then
+  source test/e2e/argocd.sh
+elif [[ $human_case == bundle ]]; then
+  versions=(v1)
+elif [[ ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
   versions+=(v3)
 elif [[ ${AGENTCD_DEMO_ONLY:-0} != 1 || ${AGENTCD_APPLICATIONS:-0} == 1 ]]; then
   versions+=(v3 v4 v5 v6 v7)
@@ -176,6 +213,47 @@ for v in "${versions[@]}"; do
   docker_local build -q -t "agentcd-orders:$v" -f examples/orders/Dockerfile "$work/orders"
   load_image "$main" "agentcd-orders:$v"
 done
+if [[ $human_case == argocd ]]; then
+  export AGENTCD_RECOVERY_UID
+  AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+  go test -tags=integration -race -count=2 -run '^TestKindBundle' -v ./internal/controller | tee "$work/kind.log"
+  run_case argocd
+  echo "Argo CD handoff acceptance completed. Evidence $work/results.jsonl"
+  exit 0
+fi
+if [[ $human_case == replacement ]]; then
+  export AGENTCD_RECOVERY_UID
+  AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+  kubectl apply -f examples/applications/
+  if [[ ${AGENTCD_SCALING:-0} != 1 ]]; then run_case environment; fi
+  if [[ ${AGENTCD_REPLACEMENT:-0} == 1 ]]; then
+    AGENTCD_CI_TEMPLATE_IMAGE=$(pin_image "$main" agentcd-orders:v2)
+    export AGENTCD_CI_TEMPLATE_IMAGE
+    run_case artifact_template
+  fi
+  if [[ ${AGENTCD_REPLACEMENT:-0} == 1 || ${AGENTCD_SCALING:-0} == 1 ]]; then
+    if [[ -n ${AGENTCD_KEDA_DIR:-} ]]; then
+      [[ $AGENTCD_KEDA_DIR == /* && -s $AGENTCD_KEDA_DIR/images && -f $AGENTCD_KEDA_DIR/keda-kind.yaml ]]
+      while read -r image; do load_image "$main" "$image"; done < "$AGENTCD_KEDA_DIR/images"
+      kubectl apply --server-side -f "$AGENTCD_KEDA_DIR/keda-kind.yaml"
+      for name in keda-operator keda-admission keda-metrics-apiserver; do
+        kubectl -n keda rollout status deployment/"$name" --timeout=150s
+      done
+      export AGENTCD_REAL_KEDA=1
+    fi
+    run_case autoscaling
+  fi
+  echo "Application replacement acceptance completed. Evidence $work/results.jsonl"
+  exit 0
+fi
+if [[ $human_case == bundle ]]; then
+  export AGENTCD_RECOVERY_UID
+  AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+  kubectl apply -f examples/applications/shipping.yaml
+  run_case bundle
+  echo "ManifestBundle acceptance completed. Evidence $work/results.jsonl"
+  exit 0
+fi
 if [[ ${AGENTCD_AUTONOMY:-0} == 1 ]]; then
   export AGENTCD_RECOVERY_UID
   AGENTCD_RECOVERY_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')

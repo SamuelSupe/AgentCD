@@ -8,6 +8,7 @@ import (
 
 	v "agentcd/api/v1alpha1"
 	c "agentcd/internal/contract"
+	"agentcd/internal/workflow"
 )
 
 func TestManagedPinAdoptionSingleAndShared(t *testing.T) {
@@ -269,6 +270,7 @@ func TestManagedPinPromotedSlotPatrolDriftAndColdScaleVerify(t *testing.T) {
 				ip := "10.2.0." + n[1:]
 				pod := makePod("shop", n, "pod-"+n, "rs-green", "rs-uid-green", "node-"+n[1:], podLabels, true)
 				pod["spec"].(M)["containers"] = []any{ct}
+				setReadyContainerStatuses(pod)
 				if initName != "" {
 					pod["spec"].(M)["initContainers"] = spec["initContainers"]
 					pod["status"].(M)["initContainerStatuses"] = []any{M{"name": initName, "image": "shop:fetch", "imageID": "sha256:fetch", "state": M{"terminated": M{"exitCode": int64(0)}}}}
@@ -345,9 +347,10 @@ func TestManagedPinPromotedSlotPatrolDriftAndColdScaleVerify(t *testing.T) {
 			// Cold-rollback scale Prepare MUST reject tampered Deployment pin BEFORE scaling up!
 			coldTask := &Task{
 				ApplicationContainer: "gateway", Target: f.app.Target, InRestore: true,
-				Release: &v.ReleaseRecord{Stable: &promoted},
-				Action:  v.Action{Type: "scale", Name: "green", Replicas: new(2)},
-				Op:      v.Operation{ID: "op-cold"},
+				Release:  &v.ReleaseRecord{Stable: &promoted},
+				Expected: &v.Run{Plan: v.Plan{Steps: []v.Step{{ID: "candidate", Action: workflow.StableActions(f.app, promoted)[0]}}}},
+				Action:   v.Action{Type: "scale", Name: "green", Replicas: new(2)},
+				Op:       v.Operation{ID: "op-cold"},
 			}
 			assertCode(t, k.Prepare(ctx, coldTask), "RESOURCE_DRIFT")
 			f.put("deployments", "green", origDep)

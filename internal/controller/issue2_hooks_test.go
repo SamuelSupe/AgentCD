@@ -340,9 +340,10 @@ func (c *hookKubeCluster) reconcileDeploymentLocked(dep M) {
 				"containers": tmpl["spec"].(M)["containers"],
 			},
 			"status": M{
-				"phase":      "Running",
-				"podIP":      fmt.Sprintf("10.0.%d.%d", c.seq%200+1, i+1),
-				"conditions": []any{M{"type": "Ready", "status": "True"}},
+				"phase":             "Running",
+				"podIP":             fmt.Sprintf("10.0.%d.%d", c.seq%200+1, i+1),
+				"conditions":        []any{M{"type": "Ready", "status": "True"}},
+				"containerStatuses": runningContainerStatuses(tmpl["spec"].(M)["containers"]),
 			},
 		}
 	}

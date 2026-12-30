@@ -9,16 +9,15 @@ import (
 	c "agentcd/internal/contract"
 )
 
-var clusterScopedBundleKinds = []string{
-	"Namespace",
-	"CustomResourceDefinition",
-	"ClusterRole",
-	"ClusterRoleBinding",
-	"PriorityClass",
-	"PersistentVolume",
-	"StorageClass",
-	"IngressClass",
-	"ClusterSecretStore",
+var clusterScopedBundleGroups = map[string]string{
+	"Namespace": "", "Node": "", "PersistentVolume": "",
+	"CustomResourceDefinition": "apiextensions.k8s.io",
+	"ClusterRole":              "rbac.authorization.k8s.io",
+	"ClusterRoleBinding":       "rbac.authorization.k8s.io",
+	"PriorityClass":            "scheduling.k8s.io",
+	"StorageClass":             "storage.k8s.io",
+	"IngressClass":             "networking.k8s.io",
+	"ClusterSecretStore":       "external-secrets.io",
 }
 
 // ValidBundleDigestRef reports whether s is a pinned sha256 digest or repository@sha256:digest.
@@ -28,12 +27,6 @@ func ValidBundleDigestRef(s string) bool {
 	}
 	repo, pin, ok := strings.Cut(s, "@")
 	return ok && Repository(repo) && SHA256Digest(pin)
-}
-
-// IsClusterScopedBundleKind reports whether kind is cluster-scoped in Kubernetes.
-func IsClusterScopedBundleKind(kind string) bool {
-	k := strings.TrimSpace(kind)
-	return slices.ContainsFunc(clusterScopedBundleKinds, func(x string) bool { return strings.EqualFold(x, k) })
 }
 
 // CanBundleDelete reports whether ManifestBundle is permitted to delete kind.
@@ -90,14 +83,55 @@ func ManifestBundle(b v.ManifestBundle) error {
 	if err := ValidateAllowedGVKs(b.Scope.AllowedGVKs); err != nil {
 		return err
 	}
+	if len(b.HealthChecks) > v.MaxBundleResources || len(b.HealthChecks) > 0 && !b.WaitReady {
+		return Invalid("healthChecks require waitReady=true and at most %d objects", v.MaxBundleResources)
+	}
+	seenChecks := map[string]bool{}
+	for _, h := range b.HealthChecks {
+		if err := ValidateBundleObject(b, h.GVK, h.Namespace, h.Name); err != nil {
+			return err
+		}
+		if err := validateBundleConditions(h.Conditions); err != nil {
+			return err
+		}
+		key := h.GVK.String() + "/" + h.Namespace + "/" + h.Name
+		if seenChecks[key] {
+			return Invalid("duplicate bundle health check for %s", key)
+		}
+		seenChecks[key] = true
+	}
 	a := b.Approval
 	r, p := EffectiveRetention(b.Retention), EffectivePatrol(b.Patrol)
 	return check(
+		rule{outRange(b.TimeoutSeconds, 0, 86400), "ManifestBundle timeoutSeconds must be in 1..86400 when set"},
 		rule{!c.OneOf(b.PrunePolicy, "", v.PrunePolicyNever, v.PrunePolicyManual), "prunePolicy must be never or manual"},
 		rule{!c.OneOf(a.Mode, "", "autonomous", "evidence", "independent", "dual") || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || !validUTCWindow(a, a.Mode == "dual"), "invalid ManifestBundle approval policy"},
 		rule{!c.OneOf(p.Mode, "ignore", "notify", "approval") || outRange(p.IntervalSeconds, 5, 86400) || outRange(p.GraceSeconds, 5, 86400), "ManifestBundle patrol.mode must be ignore, notify or approval (auto selfHeal is forbidden)"},
 		rule{outRange(r.KeepVersions, 1, MaxVersions) || outRange(r.VersionDays, 0, 3650) || outRange(r.WarnPercent, 1, 100) || outRange(r.KeepRuns, 1, 10000) || outRange(r.HistoryDays, 1, 3650) || outRange(r.ArchiveDays, r.HistoryDays, 3650), "invalid ManifestBundle retention policy"},
 	)
+}
+
+func validateBundleConditions(conditions []v.CRCondition) error {
+	if outRange(len(conditions), 1, 16) {
+		return Invalid("Bundle healthChecks require 1..16 conditions per object")
+	}
+	seen := map[string]bool{}
+	for _, cond := range conditions {
+		path := cond.Path
+		// Allow a named Kubernetes condition in addition to scalar status paths.
+		if rest, ok := strings.CutPrefix(path, ".status.conditions[type="); ok {
+			name, suffix, found := strings.Cut(rest, "].")
+			if !found || strings.Contains(name, ".") || !ValidCRFieldPath(".status."+name, ".status.") || len(path) > 256 {
+				return Invalid("invalid Bundle condition selector %q", path)
+			}
+			path = ".status." + suffix
+		}
+		if seen[cond.Path] || !ValidCRFieldPath(path, ".status.") || outRange(len(cond.Equals), 1, 256) || strings.ContainsAny(cond.Equals, "\x00\r\n") {
+			return Invalid("invalid or duplicate Bundle condition %q", cond.Path)
+		}
+		seen[cond.Path] = true
+	}
+	return nil
 }
 
 // BundleSpecDigest returns the deterministic digest of a ManifestBundle spec.
@@ -114,12 +148,16 @@ func BundleAllowsGVK(b v.ManifestBundle, gvk v.GVK) bool {
 	return slices.Contains(b.Scope.AllowedGVKs, gvk)
 }
 
-// BundleAllowsNamespace reports whether namespace is permitted for gvk under b.Scope.Namespaces.
+// BundleAllowsNamespace checks declaration scope. A custom kind has no
+// intrinsic scope. The executor resolves its exact GVK before reads or writes.
 func BundleAllowsNamespace(b v.ManifestBundle, gvk v.GVK, ns string) bool {
-	if IsClusterScopedBundleKind(gvk.Kind) {
+	if group, known := clusterScopedBundleGroups[gvk.Kind]; known && group == gvk.Group {
 		return ns == ""
 	}
-	return ns != "" && slices.Contains(b.Scope.Namespaces, ns)
+	if ns != "" {
+		return slices.Contains(b.Scope.Namespaces, ns)
+	}
+	return !c.OneOf(gvk.Group, "", "apps", "batch", "policy", "autoscaling", "rbac.authorization.k8s.io", "networking.k8s.io")
 }
 
 func validBundleObjectName(name string) bool {
@@ -186,7 +224,8 @@ func BundlePlan(b v.ManifestBundle, version, digest string, prune, reviewGate bo
 		return p, err
 	}
 	p.Steps = append(p.Steps, v.Step{
-		ID: "bundleApply",
+		ID:      "bundleApply",
+		Timeout: b.TimeoutSeconds,
 		Action: v.Action{
 			Type:          "bundleApply",
 			Name:          b.Target.App,

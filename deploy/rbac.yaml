@@ -81,6 +81,28 @@ roleRef:
   kind: ClusterRole
   name: agentcd-token-review
 ---
+# Optional. Bind in the control namespace only for application self-service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-environments
+  namespace: agentcd
+rules:
+- apiGroups: [agentcd.io]
+  resources: [deliveryapplications]
+  verbs: [create, delete]
+---
+# Optional. Grant separately from application self-service.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentcd-bundle-retirement
+  namespace: agentcd
+rules:
+- apiGroups: [agentcd.io]
+  resources: [manifestbundles]
+  verbs: [delete]
+---
 # Bind this role with a RoleBinding in each permitted application namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -167,6 +189,9 @@ rules:
 - apiGroups: [""]
   resources: [services]
   verbs: [get, list, create, update]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [list]
 - apiGroups: [""]
   resources: [configmaps]
   verbs: [get, list, create]
@@ -191,6 +216,34 @@ rules:
 - apiGroups: [""]
   resources: [nodes]
   verbs: [get, list]
+---
+# Optional. Bind in workload namespaces for Deployment uninstall preflight.
+# Namespaces using agentcd-autoscaling already grant these read permissions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-environment-inspection
+rules:
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [list]
+- apiGroups: [keda.sh]
+  resources: [scaledobjects]
+  verbs: [list]
+---
+# Optional. Bind only in application namespaces using spec.autoscaling.
+# KEDA manages its own child HPA. AgentCD patches only the declared scaler.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentcd-autoscaling
+rules:
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, patch]
+- apiGroups: [keda.sh]
+  resources: [scaledobjects]
+  verbs: [get, list, patch]
 ---
 # Optional. Bind with a RoleBinding in namespaces managed by ManifestBundle.
 # Explicitly excludes plaintext v1/Secrets and grants ZERO delete (or write)

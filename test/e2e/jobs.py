@@ -62,11 +62,19 @@ def template_tests():
     assert cli("run", "context", timeout["runId"])["runState"] == "Failed"
 
 
+def finish_job(op):
+    pod = op["job"]["pod"]
+    kube("-n", "shop", "wait", "--for=condition=Ready", "pod/" + pod, "--timeout=45s")
+    kube("-n", "shop", "exec", pod, "-c", "script", "--", "touch", "/tmp/finish")
+
+
 def reattach():
     deploy = get("deployment", "orders", "shop")
     old = deploy["spec"]["replicas"]
-    register_template("restart-check", "sleep 20; echo still-the-same-job")
-    register_template("migrate", "sleep 4; echo delegated", purpose="migration")
+    # Keep the Job active until the test observes draining, even on a slow rollout.
+    barrier = "until [ -f /tmp/finish ]; do sleep 1; done; "
+    register_template("restart-check", barrier + "echo still-the-same-job")
+    register_template("migrate", barrier + "echo delegated", purpose="migration")
     rid = submit_job(job("restart-check"))["runId"]
     original = wait(rid, predicate=running_job)
     op = original["run"]["steps"][0]
@@ -79,6 +87,7 @@ def reattach():
                  request_id("early"), status=409)
     assert early["error"]["code"] == "CONTROL_CHANGED"
     assert get("deployment", "orders", "shop")["spec"]["replicas"] == old
+    finish_job(op)
     taken = wait(rid, mode="Delegated")
     finished = taken["run"]["steps"][0]
     assert finished["job"]["uid"] == op["job"]["uid"] and finished["job"]["stopped"]
@@ -91,9 +100,9 @@ def reattach():
     assert busy["run"]["steps"][-1]["operationId"] == change["operationId"]
     returned = control(busy, "handback", resumeAt={"stepId": "$end", "iteration": 1})
     assert returned["controlMode"] == "Draining"
-    time.sleep(1)
     paused = run(rid)
     assert len(paused["run"]["steps"]) == 2 and paused["run"]["control"]["mode"] == "Draining"
+    finish_job(paused["run"]["steps"][-1])
     blocked = wait(rid, mode="Draining", predicate=lambda d: d["run"]["steps"][-1]["state"] == "Unknown")
     proof = blocked["run"]["steps"][-1]
     assert proof["code"] == "EVIDENCE_REQUIRED" and proof["job"]["stopped"]

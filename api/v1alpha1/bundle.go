@@ -18,6 +18,8 @@ const (
 	BundleOpUpdate    = "update"
 	BundleOpUnchanged = "unchanged"
 	BundleOpPrune     = "prune"
+
+	CodeBundleUnhealthy = "BUNDLE_UNHEALTHY"
 )
 
 // ProtectedBundleKinds are hard-protected from deletion across ManifestBundle
@@ -73,16 +75,27 @@ type BundleScope struct {
 	AllowedGVKs []GVK    `json:"allowedGVKs"`
 }
 
+// BundleHealthCheck adds status assertions for one object in the pinned bundle.
+type BundleHealthCheck struct {
+	GVK        GVK           `json:"gvk"`
+	Namespace  string        `json:"namespace,omitempty"`
+	Name       string        `json:"name"`
+	Conditions []CRCondition `json:"conditions"`
+}
+
 // ManifestBundle declares a set of CI-rendered infrastructure manifests delivered via SSA.
 type ManifestBundle struct {
-	Target      Target            `json:"target"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	Source      BundleSource      `json:"source"`
-	Scope       BundleScope       `json:"scope"`
-	PrunePolicy string            `json:"prunePolicy,omitempty"`
-	Patrol      PatrolPolicy      `json:"patrol,omitzero"`
-	Approval    ApprovalPolicy    `json:"approval,omitzero"`
-	Retention   Retention         `json:"retention,omitzero"`
+	Target         Target              `json:"target"`
+	Labels         map[string]string   `json:"labels,omitempty"`
+	Source         BundleSource        `json:"source"`
+	Scope          BundleScope         `json:"scope"`
+	PrunePolicy    string              `json:"prunePolicy,omitempty"`
+	WaitReady      bool                `json:"waitReady,omitempty"`
+	TimeoutSeconds int                 `json:"timeoutSeconds,omitempty"`
+	HealthChecks   []BundleHealthCheck `json:"healthChecks,omitempty"`
+	Patrol         PatrolPolicy        `json:"patrol,omitzero"`
+	Approval       ApprovalPolicy      `json:"approval,omitzero"`
+	Retention      Retention           `json:"retention,omitzero"`
 }
 
 // FieldManager returns the dedicated Server-Side Apply fieldManager for this bundle.
@@ -112,11 +125,13 @@ type BundleResourceDiff struct {
 
 // BundleManifestDigest is the compact persisted inventory entry for a managed bundle object.
 type BundleManifestDigest struct {
-	GVK       GVK    `json:"gvk"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	UID       string `json:"uid,omitempty"`
-	Digest    string `json:"digest"`
+	GVK          GVK    `json:"gvk"`
+	Namespace    string `json:"namespace,omitempty"`
+	Name         string `json:"name"`
+	UID          string `json:"uid,omitempty"`
+	Digest       string `json:"digest"`
+	Created      bool   `json:"created,omitempty"`
+	BeforeDigest string `json:"beforeDigest,omitempty"` // Reviewed preimage until the candidate is applied.
 }
 
 // BundleVersionRef identifies a promoted or adopted immutable OCI manifest bundle version.
@@ -138,12 +153,15 @@ type BundleSummary struct {
 	Updated       int                  `json:"updated,omitempty"`
 	Unchanged     int                  `json:"unchanged,omitempty"`
 	Pruned        int                  `json:"pruned,omitempty"`
+	Ready         int                  `json:"ready,omitempty"`
+	Pending       string               `json:"pending,omitempty"`
 	Diffs         []BundleResourceDiff `json:"diffs,omitempty"`
 }
 
 // BundleRecord captures immutable ManifestBundle delivery metadata on a WorkflowRun.
 type BundleRecord struct {
 	BundleSpecDigest string            `json:"bundleSpecDigest"`
+	PreviewDigest    string            `json:"previewDigest,omitempty"`
 	Generation       int64             `json:"baseGeneration"`
 	Stable           *BundleVersionRef `json:"stable,omitempty"`
 	Candidate        BundleVersionRef  `json:"candidate"`
@@ -170,17 +188,20 @@ type BundleState struct {
 // BundlePreview is the read-only SSA dryRun=All preview for bundle_plan,
 // bundle_adopt(mode=preview), and bundle_repair(mode=preview).
 type BundlePreview struct {
-	Target        Target                `json:"target"`
-	Mode          string                `json:"mode,omitempty"`
-	BundleVersion string                `json:"bundleVersion,omitempty"`
-	BundleDigest  string                `json:"bundleDigest,omitempty"`
-	SpecDigest    string                `json:"specDigest,omitempty"`
-	Allowed       bool                  `json:"allowed"`
-	PreviewDigest string                `json:"previewDigest,omitempty"`
-	Diffs         []BundleResourceDiff  `json:"diffs"`
-	PruneList     []BundleResourceDiff  `json:"pruneList,omitempty"`
-	Findings      []Finding             `json:"findings"`
-	Notifications *NotificationCoverage `json:"notifications,omitempty"`
+	Target         Target                `json:"target"`
+	Mode           string                `json:"mode,omitempty"`
+	BundleVersion  string                `json:"bundleVersion,omitempty"`
+	BundleDigest   string                `json:"bundleDigest,omitempty"`
+	SpecDigest     string                `json:"specDigest,omitempty"`
+	Allowed        bool                  `json:"allowed"`
+	PreviewDigest  string                `json:"previewDigest,omitempty"`
+	Diffs          []BundleResourceDiff  `json:"diffs"`
+	PruneList      []BundleResourceDiff  `json:"pruneList,omitempty"`
+	WaitReady      bool                  `json:"waitReady,omitempty"`
+	TimeoutSeconds int                   `json:"timeoutSeconds,omitempty"`
+	HealthChecks   []BundleHealthCheck   `json:"healthChecks,omitempty"`
+	Findings       []Finding             `json:"findings"`
+	Notifications  *NotificationCoverage `json:"notifications,omitempty"`
 }
 
 // Add appends a finding and blocks the preview when severity is "block".

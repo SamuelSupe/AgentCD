@@ -70,6 +70,22 @@ func newManagedPinCluster(t *testing.T) *managedPinCluster {
 					return
 				}
 				_ = json.NewEncoder(w).Encode(o)
+			case http.MethodPatch:
+				var patch M
+				old := c.objects[plural][name]
+				if old == nil || json.NewDecoder(r.Body).Decode(&patch) != nil || r.Header.Get("Content-Type") != "application/merge-patch+json" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				prev, next := old["metadata"].(M), patch["metadata"].(M)
+				if prev["uid"] != next["uid"] || prev["resourceVersion"] != next["resourceVersion"] {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				c.seq++
+				next["resourceVersion"] = fmt.Sprint(c.seq)
+				c.objects[plural][name] = deepMergeSSA(old, patch)
+				_ = json.NewEncoder(w).Encode(c.objects[plural][name])
 			case http.MethodPut:
 				var body M
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -202,13 +218,10 @@ func (c *managedPinCluster) reconcileLocked() {
 			podUID := fmt.Sprintf("pod-%s-g%d-%d", depName, gen, i)
 			ip := fmt.Sprintf("10.%d.%d.%d", di+1, gen%200+1, i+1)
 			status := M{
-				"phase":      "Running",
-				"podIP":      ip,
-				"conditions": []any{M{"type": "Ready", "status": "True"}},
-				"containerStatuses": []any{M{
-					"name": "app", "ready": true, "started": true, "imageID": "sha256:loader-runtime",
-					"state": M{"running": M{}},
-				}},
+				"phase":             "Running",
+				"podIP":             ip,
+				"conditions":        []any{M{"type": "Ready", "status": "True"}},
+				"containerStatuses": runningContainerStatuses(podSpec["containers"]),
 			}
 			if inits, ok := podSpec["initContainers"].([]any); ok && len(inits) > 0 {
 				var initStatuses []any

@@ -322,6 +322,7 @@ func validateOperatorApplication(app v.Application) error {
 			rule{wl == nil || wl.Name != "" && !Name(wl.Name) || wl.ServiceName != "", "invalid CustomResource workload name"},
 			rule{wl == nil || !ValidCRAPIVersion(wl.APIVersion) || !ValidK8sKind(wl.ResourceKind) || strings.EqualFold(wl.ResourceKind, "Secret"), "CustomResource requires valid group/version apiVersion and non-Secret resourceKind"},
 			rule{wl == nil || wl.ManagedFields == nil || wl.Readiness == nil, "CustomResource requires managedFields and readiness"},
+			rule{app.ArtifactSource != nil && (app.ArtifactSource.ConfigMap != "" || len(app.ArtifactSource.Config) > 0), "CustomResource artifactSource supports image-only registration; declare inline settings on a static version"},
 			rule{app.Container != "" && !Name(app.Container) || app.Secret != "" && !Name(app.Secret), "invalid container or secret name"},
 			rule{len(app.Slots) > 0 || app.Route != nil || len(app.Percentages) > 0 || len(app.Partitions) > 0 || len(app.Waves) > 0 || app.IdleSlot != nil || app.Rebaseline != nil || app.TemplateReconciliation != nil, "CustomResource cannot configure Deployment, StatefulSet or DaemonSet fields"},
 			rule{len(app.Versions) == 0 && app.ArtifactSource == nil || len(app.Versions) > 2*MaxVersions, "invalid version catalog"},
@@ -715,7 +716,10 @@ func statefulOrBundleRestoreOrder(r *v.Run) ([]string, bool) {
 	var lastBundle string
 	for i := len(r.Steps) - 1; i >= 0; i-- {
 		a := &r.Steps[i]
-		if a.UndoOf != "" || a.State != v.Succeeded || a.Change == nil {
+		// OnDelete Pods may already have been replaced before a dispatched
+		// wave failed or was cancelled. Restoring the template alone leaves them running.
+		partialWave := kind == v.WorkloadDaemonSet && a.Type == "daemonWave" && a.Sent && c.OneOf(a.State, v.Failed, v.Cancelled)
+		if a.UndoOf != "" || a.Change == nil || a.State != v.Succeeded && !partialWave {
 			continue
 		}
 		switch kind {
@@ -770,6 +774,11 @@ func statefulOrBundleRestoreOrder(r *v.Run) ([]string, bool) {
 		// CustomResource restores crPatch directly.
 		out = append(out, primary...)
 		out = append(out, waves...)
+	}
+	// Updating the template/spec only starts reconciliation. Keep the
+	// candidate configuration until the restored workload is ready.
+	if len(primary) > 0 && r.Release != nil && r.Release.Stable != nil {
+		out = append(out, "readyStable:"+r.Release.Stable.Slot.Deployment)
 	}
 	out = append(out, createdCfg...)
 	return out, true

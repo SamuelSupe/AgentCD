@@ -130,7 +130,8 @@ func newService(cfg *rest.Config, signals *telemetry.Signals, pod string, o serv
 	}
 	regPoller := contract.Must(registry.Load(o.registryFile))
 	regPoller.SetPodIP(o.podIP)
-	eng := controller.New(db, policy.Engine{DB: db}, &executor.Kubernetes{Client: db.Client, DB: db, JobTTL: o.ttl})
+	mapper := contract.Must(executor.NewDiscoveryMapper(cfg))
+	eng := controller.New(db, policy.Engine{DB: db}, &executor.Kubernetes{Client: db.Client, DB: db, JobTTL: o.ttl, Mapper: mapper})
 	eng.Telemetry, eng.Cluster, eng.CheckLeader, eng.Registry, eng.EventHook, eng.Retention, eng.MaintenanceInterval, eng.Poll = signals, o.cluster, term.Check, regPoller, contract.Must(notification.LoadEventWebhook(o.eventFile)), o.retention, o.maintenance, o.interval
 	eng.NotificationSecrets, eng.NotificationEgress = secretResolver, notification.NewEgressPolicy(o.podIP, allowedHosts)
 	humanPolicy := v.HumanPolicy{

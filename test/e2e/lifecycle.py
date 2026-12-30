@@ -147,7 +147,7 @@ def gate(rid):
     return data
 
 
-def approve(client, data):
+def approve(client, data, *, expect_error=False):
     """Scripted regression verdict. The independent AI trial uses its own Prometheus client."""
     rid = data["runId"]
     current, = [x for x in data["run"]["steps"] if x["state"] == "Waiting" and x["type"] == "decision"]
@@ -165,7 +165,9 @@ def approve(client, data):
     offered = {**action["arguments"], "businessVerdict": "Passed", "decision": "continue",
                "reason": "Explicit pass from the automated regression fixture.", "evidenceRefs": [ref]}
     assert offered["stepId"] == current["stepId"] and offered["businessVerdict"] == "Passed"
-    reply = client.call("run_decide", offered)
+    reply = client.call("run_decide", offered, error=expect_error)
+    if expect_error:
+        return reply["error"]["code"]
     assert reply["cursor"] and "run" not in reply
     return {"step": current["stepId"], "evidence": ref, "stageReadyAt": summary["stageReadyAt"]}
 

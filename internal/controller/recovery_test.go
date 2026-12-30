@@ -73,6 +73,39 @@ type interruptDriver struct {
 	cancel context.CancelFunc
 }
 
+type interruptedWork struct {
+	*executor.Kubernetes
+	action string
+	cut    bool
+}
+
+func (d *interruptedWork) Execute(ctx context.Context, task *executor.Task, recovering bool) {
+	if !recovering && task.Action.Type == d.action {
+		d.cut = true
+		return // Sent persisted, but the leader went away before the first write.
+	}
+	d.Kubernetes.Execute(ctx, task, recovering)
+}
+
+func restartAtDispatch(t *testing.T, e *Engine, action string) *Engine {
+	t.Helper()
+	d := &interruptedWork{Kubernetes: e.Driver.(*executor.Kubernetes), action: action}
+	e.Driver = d
+	for i := 0; i < 8 && !d.cut; i++ {
+		ticks(t, e, 1)
+	}
+	if !d.cut {
+		t.Fatalf("did not reach %s dispatch", action)
+	}
+	next := New(e.DB, e.Policy, d.Kubernetes)
+	next.Clock, next.Human, next.BundleFetcher = e.Clock, e.Human, e.BundleFetcher
+	if err := next.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	next.Ready.Store(true)
+	return next
+}
+
 func (d *interruptDriver) Execute(ctx context.Context, task *executor.Task, recovering bool) {
 	d.Driver.Execute(ctx, task, recovering)
 	if d.db.cut("effect") != nil {

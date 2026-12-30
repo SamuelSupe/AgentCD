@@ -233,3 +233,26 @@ func TestBundlePlanAndRollbackPlan(t *testing.T) {
 		t.Fatalf("unexpected BundleRollbackPlan: %+v err=%v", rb, err)
 	}
 }
+
+func TestBundleHealthPlan(t *testing.T) {
+	b := testManifestBundle()
+	b.WaitReady, b.TimeoutSeconds = true, 42
+	b.HealthChecks = []v.BundleHealthCheck{{GVK: v.GVK{Group: "external-secrets.io", Version: "v1beta1", Kind: "ExternalSecret"},
+		Namespace: "shop", Name: "settings", Conditions: []v.CRCondition{{Path: ".status.conditions[type=Ready].status", Equals: "True"}}}}
+	plan, err := BundleRollbackPlan(b, "v1", "sha256:"+strings.Repeat("a", 64))
+	if err != nil || plan.Steps[0].Timeout != 42 {
+		t.Fatalf("invalid rollback deadline: %v %+v", err, plan)
+	}
+	for _, edit := range []func(*v.ManifestBundle){
+		func(b *v.ManifestBundle) { b.WaitReady = false },
+		func(b *v.ManifestBundle) { b.TimeoutSeconds = 86401 },
+		func(b *v.ManifestBundle) { b.HealthChecks = append(b.HealthChecks, b.HealthChecks[0]) },
+		func(b *v.ManifestBundle) { b.HealthChecks[0].Conditions[0].Path = ".spec.enabled" },
+	} {
+		candidate := b
+		edit(&candidate)
+		if err := ManifestBundle(candidate); err == nil {
+			t.Fatalf("accepted invalid health policy: %+v", candidate)
+		}
+	}
+}

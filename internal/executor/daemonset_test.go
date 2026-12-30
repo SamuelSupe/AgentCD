@@ -131,6 +131,7 @@ func newDaemonMockServer(t *testing.T, autoReplaceReady bool) *daemonMockServer 
 						dm.mu.Lock()
 						if p, exists := dm.pods[pName]; exists {
 							at[M](p, "status")["conditions"] = []any{M{"type": "Ready", "status": "True"}}
+							at[M](p, "status")["containerStatuses"].([]any)[0].(M)["ready"] = true
 						}
 						dm.mu.Unlock()
 						atomic.AddInt32(&dm.inFlight, -1)
@@ -229,8 +230,9 @@ func makeDaemonPodObj(ns, podName, dsUID, nodeName, rev, image string, ready boo
 			"containers": []any{M{"name": "agent", "image": image}},
 		},
 		"status": M{
-			"phase":      "Running",
-			"conditions": []any{M{"type": "Ready", "status": status}},
+			"phase":             "Running",
+			"conditions":        []any{M{"type": "Ready", "status": status}},
+			"containerStatuses": []any{M{"name": "agent", "ready": ready, "image": image, "imageID": image, "state": M{"running": M{}}}},
 		},
 	}
 }
@@ -254,6 +256,7 @@ func TestDaemonPatchWavesMaxUnavailableAndRollback(t *testing.T) {
 		dm.nodes[n] = M{"apiVersion": "v1", "kind": "Node", "metadata": M{"name": n, "labels": M{"role": role}}}
 		pName := fmt.Sprintf("agent-%s-0", n)
 		dm.pods[pName] = makeDaemonPodObj("ops", pName, "ds-uid-1", n, "rev-1", imgV1, true)
+		at[M](at[M](dm.pods[pName], "metadata"), "labels")["pod-template-generation"] = "1"
 	}
 	db.seedBinding(target, res("DaemonSet", "log-agent"), v.BindingState{UID: "ds-uid-1"})
 
@@ -341,6 +344,161 @@ func TestDaemonPatchWavesMaxUnavailableAndRollback(t *testing.T) {
 	}
 }
 
+func TestDaemonRollbackPercentReplacesChangedNodes(t *testing.T) {
+	dm := newDaemonMockServer(t, true)
+	dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v1", "OnDelete", 4)
+	for i, image := range []string{"agent:v1", "agent:v1", "agent:v1", "agent:v2"} {
+		name := fmt.Sprintf("p-%d", i)
+		dm.pods[name] = makeDaemonPodObj("ops", name, "ds-1", fmt.Sprintf("node-%d", i), image, image, true)
+	}
+	k := &Kubernetes{Client: dm.client, PollInterval: time.Millisecond}
+	task := &Task{Target: v.Target{Namespace: "ops", App: "log-agent"}, ApplicationContainer: "agent", InRestore: true,
+		Action: v.Action{Type: "daemonWave", Name: "log-agent", Image: "agent:v2",
+			Wave: &v.DaemonWaveSpec{Name: "canary", Percent: 25, MaxUnavailable: 1}},
+		Op: v.Operation{ID: "rollback"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := k.Prepare(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	k.Execute(ctx, task, false)
+	if task.Op.State != v.Succeeded || !slices.Equal(dm.deletedPods, []string{"p-3"}) {
+		t.Fatalf("rollback state=%s replaced=%v, want only the upgraded Pod", task.Op.State, dm.deletedPods)
+	}
+}
+
+func TestDaemonWaveProbeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, image, want string
+		ready             bool
+	}{
+		{"missing", "", v.Unknown, false},
+		{"no-scheduled-nodes", "", v.Succeeded, false},
+		{"old", "agent:v1", v.Unknown, true},
+		{"restarting", "agent:v2", v.Unknown, false},
+		{"stale-runtime", "agent:v2", v.Unknown, true},
+		{"ready", "agent:v2", v.Succeeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := newDaemonMockServer(t, true)
+			dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v2", "OnDelete", 1)
+			if tc.name == "no-scheduled-nodes" {
+				dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v2", "OnDelete", 0)
+			}
+			if tc.image != "" {
+				dm.pods["agent"] = makeDaemonPodObj("ops", "agent", "ds-1", "a", "rev", tc.image, tc.ready)
+				if tc.name == "stale-runtime" {
+					status := dm.pods["agent"]["status"].(M)["containerStatuses"].([]any)[0].(M)
+					status["image"], status["imageID"] = "agent:v1", "agent:v1"
+				}
+			}
+			k := &Kubernetes{Client: dm.client, PollInterval: time.Hour}
+			task := &Task{Target: v.Target{Namespace: "ops", App: "log-agent"}, ProbeOnly: true,
+				Action: v.Action{Type: "daemonWave", Name: "log-agent", Image: "agent:v2",
+					Wave: &v.DaemonWaveSpec{Name: "all", Percent: 100, MaxUnavailable: 1}},
+				Op: v.Operation{ID: "probe", ObservedUID: "ds-1", State: v.Started, Sent: true}}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			k.Execute(ctx, task, true)
+			dm.mu.Lock()
+			defer dm.mu.Unlock()
+			if ctx.Err() != nil || task.Op.State != tc.want || len(dm.deletedPods) != 0 {
+				t.Fatalf("probe state=%s, want %s, deleted=%v, context=%v", task.Op.State, tc.want, dm.deletedPods, ctx.Err())
+			}
+		})
+	}
+}
+
+func TestDaemonWaveRechecksTemplateAndConfirmsReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		drift, recovering bool
+	}{
+		{"changed-after-prepare", true, false},
+		{"changed-after-dispatch", true, true},
+		{"replaced-same-revision", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := newDaemonMockServer(t, true)
+			dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v2", "OnDelete", 1)
+			dm.pods["old"] = makeDaemonPodObj("ops", "old", "ds-1", "a", "rev-gen-1", "agent:v1", true)
+			k := &Kubernetes{Client: dm.client, PollInterval: time.Millisecond}
+			change := &v.Change{Resource: res("DaemonSet", "log-agent"), Container: "agent", UID: "ds-1", After: v.Patch{"image": "agent:v2"}}
+			task := &Task{Target: v.Target{Namespace: "ops", App: "log-agent"}, ApplicationContainer: "agent",
+				Action:   v.Action{Type: "daemonWave", Name: "log-agent", Image: "agent:v2", Wave: &v.DaemonWaveSpec{Name: "all", Percent: 100, MaxUnavailable: 1}},
+				Expected: &v.Run{Steps: []v.Attempt{{Operation: v.Operation{Type: "daemonPatch", State: v.Succeeded, Change: change}}}},
+				Op:       v.Operation{ID: "wave-1"}}
+			ct := dm.ds["spec"].(M)["template"].(M)["spec"].(M)["containers"].([]any)[0].(M)
+			if tc.drift {
+				change.After["envFrom"] = []any{M{"configMapRef": M{"name": "settings-v2"}}}
+				ct["envFrom"] = change.After["envFrom"]
+			}
+			if err := k.Prepare(t.Context(), task); err != nil {
+				t.Fatal(err)
+			}
+			if tc.drift {
+				dm.mu.Lock()
+				ct["envFrom"] = []any{M{"configMapRef": M{"name": "other"}}}
+				dm.mu.Unlock()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			k.Execute(ctx, task, tc.recovering)
+			if tc.drift {
+				if task.Op.Code != "RESOURCE_DRIFT" || len(dm.deletedPods) != 0 {
+					t.Fatalf("did not stop before deleting Pods: %+v deleted=%v", task.Op, dm.deletedPods)
+				}
+			} else if task.Op.State != v.Succeeded || !slices.Equal(dm.deletedPods, []string{"old"}) {
+				t.Fatalf("replacement on target revision not accepted: %+v deleted=%v", task.Op, dm.deletedPods)
+			}
+		})
+	}
+}
+
+func TestDaemonWaveHonorsAlreadyUnavailablePod(t *testing.T) {
+	t.Run("disruption budget", func(t *testing.T) {
+		checkDaemonWaveResume(t, 100, 1, []string{"old"})
+	})
+	t.Run("cumulative quota", func(t *testing.T) {
+		// Node b is already on the target template. Even with spare
+		// disruption budget, deleting a would exceed this wave's 50%.
+		checkDaemonWaveResume(t, 50, 2, nil)
+	})
+}
+
+func checkDaemonWaveResume(t *testing.T, percent, maxUnavailable int, wantDeleted []string) {
+	t.Helper()
+	dm := newDaemonMockServer(t, true)
+	dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v2", "OnDelete", 2)
+	dm.pods["old"] = makeDaemonPodObj("ops", "old", "ds-1", "a", "rev-1", "agent:v1", true)
+	dm.pods["restarting"] = makeDaemonPodObj("ops", "restarting", "ds-1", "b", "rev-2", "agent:v2", false)
+	k := &Kubernetes{Client: dm.client, PollInterval: 10 * time.Millisecond}
+	task := &Task{Target: v.Target{Namespace: "ops", App: "log-agent"}, ApplicationContainer: "agent",
+		Action: v.Action{Type: "daemonWave", Name: "log-agent", Image: "agent:v2",
+			Wave: &v.DaemonWaveSpec{Name: "resume", Percent: percent, MaxUnavailable: maxUnavailable}},
+		Op: v.Operation{ID: "resume-wave"}}
+	if err := k.Prepare(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	k.Execute(ctx, task, true)
+	dm.mu.Lock()
+	deletions := slices.Clone(dm.deletedPods)
+	at[M](dm.pods["restarting"], "status")["conditions"] = []any{M{"type": "Ready", "status": "True"}}
+	at[M](dm.pods["restarting"], "status")["containerStatuses"].([]any)[0].(M)["ready"] = true
+	dm.mu.Unlock()
+	if task.Op.Code != "TIMEOUT" || len(deletions) != 0 {
+		t.Fatalf("expected to wait for restarting Pod, got %s with deletions %v", task.Op.Code, deletions)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	k.Execute(ctx, task, true)
+	if task.Op.State != v.Succeeded || valueInt(task.Op.Result["upgraded"]) != 1+len(wantDeleted) || !slices.Equal(dm.deletedPods, wantDeleted) {
+		t.Fatalf("resumed wave: %+v, deleted %v, want %v", task.Op, dm.deletedPods, wantDeleted)
+	}
+}
+
 func TestDaemonWaveSummaryCompactnessLargeFleet(t *testing.T) {
 	// 60 nodes where replacement pods never become ready -> timeout must cap failedNodes at MaxFailedWaveNodes (16).
 	dm := newDaemonMockServer(t, false)
@@ -423,5 +581,33 @@ func TestDaemonAdoptionAndStable(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, ref)
 	if err != nil || obs.Status != "Healthy" {
 		t.Fatalf("ObserveStable DaemonSet unexpected: obs=%+v err=%v", obs, err)
+	}
+	for _, tc := range []struct {
+		name string
+		pod  M
+	}{
+		{"missing", nil},
+		{"unready", makeDaemonPodObj("ops", "p1", "ds-uid-1", "node-1", "rev-1", imgV1, false)},
+		{"duplicate-node", makeDaemonPodObj("ops", "p1", "ds-uid-1", "node-0", "rev-1", imgV1, true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm.mu.Lock()
+			if tc.pod == nil {
+				delete(dm.pods, "p1")
+			} else {
+				dm.pods["p1"] = tc.pod
+			}
+			dm.mu.Unlock()
+			if _, err := k.InspectAdoption(t.Context(), app, ref.Version); !isFault(err, "ADOPTION_CONFLICT") {
+				t.Fatalf("adoption accepted incomplete placement: %v", err)
+			}
+			if err := k.CheckStable(t.Context(), app, ref); !isFault(err, "RESOURCE_DRIFT") {
+				t.Fatalf("stable check accepted incomplete placement: %v", err)
+			}
+			view, err := k.ObserveStable(t.Context(), app, ref)
+			if err != nil || view.Health != "Unhealthy" || view.Status != "Unhealthy" {
+				t.Fatalf("stale 2/2 controller status concealed Pod health: %+v, %v", view, err)
+			}
+		})
 	}
 }

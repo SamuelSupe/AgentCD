@@ -154,6 +154,7 @@ func TestProperty_OpenAPIAndOperationSchemaConsistency(t *testing.T) {
 		"artifact_list":        {Namespace: "shop", App: "orders"},
 		"artifact_register":    {Input: v.Input{Target: tgt, ReleaseVersion: "v1.0.0", Image: img}},
 		"app_control":          {Input: v.Input{Target: tgt, Mode: "suspended", AppDigest: hex64, Reason: "maintenance"}},
+		"app_environment":      {Input: v.Input{Target: tgt, Mode: "apply", EnvironmentAction: "provision", EnvironmentTemplate: "web", PreviewDigest: hex64, Reason: "new environment"}},
 		"release_history":      {Namespace: "shop", App: "orders"},
 		"release_plan":         {Input: v.Input{ReleaseVersion: "v1"}, Namespace: "shop", App: "orders"},
 		"release_submit":       {Input: v.Input{Target: tgt, ReleaseVersion: "v1", PreviewDigest: hex64}},

@@ -44,7 +44,7 @@ Start `agentctl mcp` over stdio, use the [CLI skill](skills/agentcd-cli/SKILL.md
 
 > Deploy v2 of shop/catalog. At each stage, compare the candidate with the stable version in our observability platform. Require at least 98% order acceptance. Roll back on confirmed failure. Report the final stable version and evidence references.
 
-AgentCD has **15 default MCP tools** and 27 role extensions, for **42 tools** in total. Roles cover adoption, rebaselining, template reconciliation, registration, approvals, collaboration, operations, diagnostics and repair. The server checks authorization again before a change.
+AgentCD has **15 default MCP tools** and 36 role extensions, for **51 tools** in total. Roles cover adoption, rebaselining, template reconciliation, registration, approvals, collaboration, operations, diagnostics, repair and ManifestBundle delivery. The server checks authorization again before a change.
 
 | Step | Tools | What to verify |
 | --- | --- | --- |
@@ -85,6 +85,10 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make e2e-rebaseline` | Verify both main-only and shared artifact pins after an emergency update in Kind |
 | `make e2e-reconcile-template` | Verify template approvals, unchanged traffic, drift detection and a later release and rollback in Kind |
 | `make e2e-exec-startup` | Verify exec probe digests, approval boundaries and later releases in Kind |
+| `make e2e-stateful` | Exercise human-reviewed StatefulSet delivery, DaemonSet waves and Operator resource updates in Kind |
+| `make e2e-bundle` | Test OCI bundle apply, manual prune and rollback with a local registry (`AGENTCD_REGISTRY_BIN`) |
+| `make e2e-argocd` | [Transfer an application from Argo CD and back](docs/verification.md#round-trip-with-argo-cd), including a leader change, rollback and a Git update |
+| `make e2e-replacement` | Test delegated environments, CI template updates, client recovery, HPA and optional live KEDA |
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 

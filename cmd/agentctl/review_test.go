@@ -114,6 +114,17 @@ func statefulReviewReplies() map[string]json.RawMessage {
 	}
 }
 
+func TestReviewPodTemplateRemovalAndDigest(t *testing.T) {
+	var approval reviewApprovalDoc
+	if err := json.Unmarshal([]byte(`{"proposal":{"scope":"release","reviewedTemplate":{"reviewedDigest":"sha256:immutable","podTemplate":{"env":{"REGION":"west"},"remove":{"env":["OBSOLETE"],"livenessProbe":true}}}}}`), &approval); err != nil {
+		t.Fatal(err)
+	}
+	out := renderDualPanelReview(reviewSnapshot{Approval: &approval})
+	if !strings.Contains(out, "sha256:immutable") || !strings.Contains(out, "OBSOLETE") || !strings.Contains(out, "livenessProbe") {
+		t.Fatal(out)
+	}
+}
+
 func TestReviewDualPanelSeparationAndANSISanitization(t *testing.T) {
 	mock := &mockReviewCaller{replies: statefulReviewReplies()}
 	now := time.Date(2026, 12, 30, 4, 0, 0, 0, time.UTC)

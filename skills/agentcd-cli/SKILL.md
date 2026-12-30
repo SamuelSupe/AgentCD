@@ -5,9 +5,15 @@ description: Use agentctl to plan and deliver Kubernetes releases, correlate ext
 
 # Deliver an application from a shell
 
-Stay within the authorized cluster, target, version and objective. Stop after preview when asked to plan. Keep secrets and raw telemetry outside AgentCD. Use `AGENTCD_SERVER` (HTTPS), `AGENTCD_TOKEN_FILE`, optional `AGENTCD_CA` and a private `AGENTCD_STATE_DIR`. Inspect `agentctl help`, `agentctl schema` for 15 core tools, `agentctl schema --all` for all 50 tools, or `agentctl schema run_decide`. The MCP guide is available offline via `agentctl skill get mcp`.
+Stay within the authorized cluster, target, version and objective. Stop after preview when asked to plan. Keep secrets and raw telemetry outside AgentCD. Use `AGENTCD_SERVER` (HTTPS), `AGENTCD_TOKEN_FILE`, optional `AGENTCD_CA` and a private `AGENTCD_STATE_DIR`. Inspect `agentctl help`, `agentctl schema` for 15 core tools, `agentctl schema --all` for all 51 tools, or `agentctl schema run_decide`. The MCP guide is available offline via `agentctl skill get mcp`.
 
 ## Discover and resume
+
+For ManifestBundle retirement, use `agentctl app environment NAMESPACE/APP --mode preview --environment-action bundleDetach` to retain everything, or `bundleUninstall` to review specific deletions. Check the namespace, GVK, UID and disposition of every binding, including previously retained objects. Only a human may apply. Uninstall also requires manual prune and approval for that exact preview. Stop on changed evidence.
+
+For a delegated application use `agentctl app environment stage/billing --mode preview --environment-action provision --environment-template web`. Check the template, target and digest before applying with `--mode apply --preview-digest DIGEST --reason TEXT`. Archive keeps resources. A human must review and execute a separate detach or uninstall.
+
+When resuming a multi-application stage, use the original `--external-task-id` with `agentctl request get --view recent` and `agentctl run list`. Match each target and inspect its run before proceeding. Confirm the intended stable release on all targets before promotion to another environment.
 
 ```bash
 agentctl identity get
@@ -77,6 +83,8 @@ Repeat for every gate. Confirm `finished`, delivery outcome, stable version, res
 
 ## Control, events and administration
 
+- For CI Pod settings, check `app inspect --view permissions` for `canRegisterTemplate`. Use `artifact register NAMESPACE/APP --release-version VERSION --image REPO@sha256:DIGEST --pod-template FILE` with public JSON settings. Omitted values inherit. Use `remove` for previously approved keys, then inspect the effective release template and obtain new independent or dual approval.
+
 - `agentctl run control "$run" -f command.json` handles pause, takeover, renew, handback, resume and resolution. Use the latest epoch, revision and offered position. Wait for delegated control before submitting a run-scoped operation. Managed changes stay within the approved plan. Use pre-registered Job templates. Verify ambiguous effects against independent receipts before resolving. Rollback covers managed Kubernetes resources only.
 - `agentctl agent inbox "$app" --wait-seconds 20` reads events. Deduplicate by cluster, target and event ID. For a single target, omit `--after` for a checkpoint page. Use `--after start` or an event ID for historical replay only. Never advance a checkpoint from a replay. Follow fleet `next` as `--after`. Reconcile any gap. Only acknowledge complete, durably processed pages via `agentctl inbox ack "$app" --cursor "$cursor"` with the same subscription and reconciliation digest where required.
 - Reviewers use `run review` with their own reason and references. Collaborators use `run coordinate`. Check a new review digest after a transfer. Use `app adopt` or `app repair` with `--mode preview` before `--mode apply`, confirming digest, reason, version when adopting, and any required approval. Multi-port and existing `LoadBalancer` blue-green adoption patches Service selectors in place without mutating `clusterIP`, `nodePort`, `loadBalancerClass` or sidecars, and enforces `localTrafficMode` (`requireOverlap`, `preserveNodes`, `anyNode`) for `externalTrafficPolicy: Local`. Register immutable digests with `artifact register`. Change lifecycle with `app control` only under explicit authority.
@@ -88,6 +96,8 @@ Repeat for every gate. Confirm `finished`, delivery outcome, stable version, res
 - If a missing Secret left a dead letter without an original route, restore the Secret and verify the destination's current `route`. Replay only the exact `eventId` with that fingerprint in both `fromRoute` and `toRoute`. Confirm delivery in the same lane.
 
 ## Human-assisted stateful delivery and ManifestBundle
+
+Inspect `waitReady`, `timeoutSeconds` and custom health checks in the bundle plan. For rollback cleanup, use `agentctl bundle plan NAMESPACE/APP --mode rollback --bundle-version VERSION`. Review the UIDs and changes before requesting `agentctl approval request NAMESPACE/APP --mode bundleRollback --bundle-version VERSION --preview-digest HEX --reason TEXT --evidence-refs REF`. An authorized human can then use `agentctl bundle rollback NAMESPACE/APP --bundle-version VERSION --prune --preview-digest HEX --approval-digest HEX --reason TEXT`. Omit cleanup to retain additional objects.
 
 Stateful targets (`StatefulSet` with `strategy: partition`, Operator `CustomResource` with `strategy: operator`, and `DaemonSet` with `strategy: wave`) enforce human governance (`requireHuman: true`, UTC maintenance window, `dataCompatibility: forwardOnly` default). Check `agentctl identity get` for `isHuman` and `principalClass`; `system:serviceaccount:` subjects are never human (`403 HUMAN_APPROVAL_REQUIRED`).
 

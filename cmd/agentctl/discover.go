@@ -64,6 +64,7 @@ type (
 		Images           []string          `json:"images,omitempty"`
 		MatchedServices  []string          `json:"matchedServices,omitempty"`
 		HPAs             []string          `json:"hpas,omitempty"`
+		Autoscaling      *v.Autoscaling    `json:"autoscaling,omitempty"`
 		PVCs             []string          `json:"pvcs,omitempty"`
 		Findings         []DiscoverFinding `json:"findings,omitempty"`
 	}
@@ -261,7 +262,9 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 
 	// Index HPAs by target kind/name.
 	hpaByTarget := map[string][]string{}
+	hpaByName := map[string]autoscalingv2.HorizontalPodAutoscaler{}
 	for _, h := range hpas {
+		hpaByName[h.Name] = h
 		key := h.Spec.ScaleTargetRef.Kind + "/" + h.Spec.ScaleTargetRef.Name
 		hpaByTarget[key] = append(hpaByTarget[key], h.Name)
 	}
@@ -290,7 +293,6 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 			if sel.Matches(labels.Set(s.Spec.Template.Labels)) {
 				key := "StatefulSet/" + s.Name
 				svcTargets[svc.Name] = append(svcTargets[svc.Name], key)
-				workloadServices[key] = append(workloadServices[key], svc)
 			}
 		}
 	}
@@ -299,20 +301,36 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 	for _, d := range deploys.Items {
 		svcs := workloadServices["Deployment/"+d.Name]
 		res := classifyDeployment(d, svcs, svcTargets, hpaByTarget["Deployment/"+d.Name])
+		var hpa *autoscalingv2.HorizontalPodAutoscaler
+		if len(res.HPAs) == 1 {
+			h := hpaByName[res.HPAs[0]]
+			hpa = &h
+			res.Autoscaling = &v.Autoscaling{Kind: v.HorizontalPodAutoscaler, Name: h.Name}
+			if owner := controllerOwner(h.ObjectMeta); owner != nil {
+				if owner.Kind == v.ScaledObject && strings.HasPrefix(owner.APIVersion, "keda.sh/") {
+					res.Autoscaling = &v.Autoscaling{Kind: v.ScaledObject, Name: owner.Name}
+				} else {
+					res.Autoscaling = nil
+				}
+			}
+		}
+		if len(res.HPAs) > 0 && res.Autoscaling == nil {
+			res.Readiness = "red"
+			res.Findings = append(res.Findings, DiscoverFinding{Severity: "blocker", Code: "AUTOSCALER_CONFLICT", Message: "Resolve conflicting or controller-owned HPAs before adoption."})
+		}
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
-			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, d, svcs)...)
+			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, d, svcs, res.Autoscaling, hpa)...)
 		}
 	}
 
 	// Classify StatefulSets.
 	for _, s := range stsList.Items {
-		svcs := workloadServices["StatefulSet/"+s.Name]
 		matchedPVCs := statefulSetPVCs(s, pvcs)
 		res := classifyStatefulSet(s, svcByName, hpaByTarget["StatefulSet/"+s.Name], matchedPVCs)
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
-			report.Drafts = append(report.Drafts, buildStatefulSetDrafts(namespace, controlPlaneNS, s, svcs)...)
+			report.Drafts = append(report.Drafts, buildStatefulSetDrafts(namespace, controlPlaneNS, s)...)
 		}
 	}
 
@@ -483,7 +501,7 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 	if len(hpas) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "HPA_MANAGED_REPLICAS",
-			Message: fmt.Sprintf("targeted by HPA %s; verify replica policy compatibility or suspend HPA during slot switch", strings.Join(hpas, ", ")),
+			Message: fmt.Sprintf("targeted by HPA %s; verify spec.autoscaling, policy bounds and the agentcd-autoscaling role before adoption", strings.Join(hpas, ", ")),
 		})
 	}
 	if len(mutable) > 0 {
@@ -902,7 +920,7 @@ func marshalYAMLDoc(header string, doc any) string {
 	return header + string(b)
 }
 
-func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.Service) []DiscoverDraft {
+func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler) []DiscoverDraft {
 	container, img, cPort := primaryContainer(d.Spec.Template.Spec)
 	repo := imageRepository(img)
 	replicas := int32(1)
@@ -910,6 +928,14 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 		replicas = *d.Spec.Replicas
 	}
 	maxReplicas := max(int(replicas)*2, 4)
+	minReady := int(replicas)
+	if hpa != nil {
+		maxReplicas = max(maxReplicas, int(hpa.Spec.MaxReplicas))
+		minReady = 1
+		if hpa.Spec.MinReplicas != nil {
+			minReady = max(1, min(int(*hpa.Spec.MinReplicas), int(replicas)))
+		}
+	}
 	svcName := d.Name
 	svcPort := int(cPort)
 	if len(svcs) > 0 {
@@ -930,7 +956,7 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 		"container":      container,
 		"port":           int(cPort),
 		"servicePort":    svcPort,
-		"minReady":       int(replicas),
+		"minReady":       minReady,
 		"drainSeconds":   10,
 		"patrol":         map[string]any{"mode": "notify", "intervalSeconds": 60, "graceSeconds": 120},
 		"risk": map[string]any{
@@ -950,6 +976,13 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 			"tagPattern": `v[0-9]+\.[0-9]+\.[0-9]+`,
 			"replicas":   int(replicas),
 		},
+	}
+	actions := []string{"read", "subscribe", "adopt", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "cancelActive", "resolve", "rollback", "rollbackCreated", "deploy", "image", "scale", "ready", "observe", "endpoints", "drain", "service", "decision"}
+	resources := map[string][]string{"Deployment": {d.Name, greenName}, "Service": {svcName, previewSvc}}
+	if scaler != nil {
+		appSpec["autoscaling"] = scaler
+		actions = append(actions, v.RetargetAutoscaler)
+		resources[scaler.Kind] = []string{scaler.Name}
 	}
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
@@ -972,14 +1005,11 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 					"images":     []string{repo + "@sha256:*"},
 				},
 				{
-					"subjects":   []string{fmt.Sprintf("system:serviceaccount:%s:%s-agent", ns, d.Name)},
-					"namespaces": []string{ns},
-					"apps":       []string{d.Name},
-					"actions":    []string{"read", "subscribe", "adopt", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "cancelActive", "resolve", "rollback", "rollbackCreated", "deploy", "image", "scale", "ready", "observe", "endpoints", "drain", "service", "decision"},
-					"resources": map[string][]string{
-						"Deployment": {d.Name, greenName},
-						"Service":    {svcName, previewSvc},
-					},
+					"subjects":    []string{fmt.Sprintf("system:serviceaccount:%s:%s-agent", ns, d.Name)},
+					"namespaces":  []string{ns},
+					"apps":        []string{d.Name},
+					"actions":     actions,
+					"resources":   resources,
 					"images":      []string{img, repo + "@sha256:*"},
 					"maxReplicas": maxReplicas,
 				},
@@ -1002,21 +1032,12 @@ func buildDeploymentDrafts(ns, cpNS string, d appsv1.Deployment, svcs []corev1.S
 	}
 }
 
-func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet, svcs []corev1.Service) []DiscoverDraft {
+func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet) []DiscoverDraft {
 	container, img, _ := primaryContainer(s.Spec.Template.Spec)
 	repo := imageRepository(img)
 	replicas := int32(1)
 	if s.Spec.Replicas != nil && *s.Spec.Replicas > 0 {
 		replicas = *s.Spec.Replicas
-	}
-	svcNames := []string{}
-	if s.Spec.ServiceName != "" {
-		svcNames = append(svcNames, s.Spec.ServiceName)
-	}
-	for _, svc := range svcs {
-		if !slices.Contains(svcNames, svc.Name) {
-			svcNames = append(svcNames, svc.Name)
-		}
 	}
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
@@ -1060,10 +1081,9 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet, svcs []corev1
 		},
 	}
 
-	resources := map[string][]string{"StatefulSet": {s.Name}}
-	if len(svcNames) > 0 {
-		resources["Service"] = svcNames
-	}
+	// Adoption checks the governing Service, even if other Services select
+	// the same Pods. Only grant access to the Service in the application.
+	resources := map[string][]string{"StatefulSet": {s.Name}, "Service": {s.Spec.ServiceName}}
 	policyDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "ReleasePolicy",
@@ -1088,7 +1108,7 @@ func buildStatefulSetDrafts(ns, cpNS string, s appsv1.StatefulSet, svcs []corev1
 					"subjects":    []string{"oidc:dba-oncall@example.com"},
 					"namespaces":  []string{ns},
 					"apps":        []string{s.Name},
-					"actions":     []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "job", "statefulPatch", "statefulPartition", "statefulReady", "decision"},
+					"actions":     []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "job", "statefulPatch", "statefulPartition", "statefulReady", "decision", "service", "endpoints"},
 					"resources":   resources,
 					"images":      []string{img, repo + "@sha256:*"},
 					"maxReplicas": max(int(replicas), 2),

@@ -57,8 +57,8 @@ sed -e "s|-registry-config=\$|-registry-config=$registry_config|" \
     -e "s| -event-webhook-config=\$| -event-webhook-config=$event_config|" \
     -e "s| -notification-secrets-dir=\$| -notification-secrets-dir=$notification_secrets_dir|" \
     -e "s| -notification-allowed-hosts=\$| -notification-allowed-hosts=$notification_allowed_hosts|" \
-    -e "s| -human-prefixes=\$| -human-prefixes=$human_prefixes|" \
-    -e "s| -human-groups=\$| -human-groups=$human_groups|" \
+    -e "s| -human-prefixes=\$| '-human-prefixes=$human_prefixes'|" \
+    -e "s| -human-groups=\$| '-human-groups=$human_groups'|" \
     -e "s|image: agentcd:dev|image: $AGENTCD_IMAGE|" \
     -e "s|-cluster-id=local|-cluster-id=$AGENTCD_CLUSTER_ID|" \
     -e "s|-request-retention=720h|-request-retention=$retention|" \

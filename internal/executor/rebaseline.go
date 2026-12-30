@@ -83,7 +83,7 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 	p.deploymentUID = uid(dep)
 	r := res("Deployment", ref.Slot.Deployment)
 	old := p.original(r, uid(dep))
-	c.Ensure(baseline(r, dep) != old, v.Err(409, "NO_DRIFT", "the Deployment still matches its adopted baseline"))
+	c.Ensure(managedBaseline(r, dep, app.Autoscaling) != old, v.Err(409, "NO_DRIFT", "the Deployment still matches its adopted baseline"))
 	// Old adoptions only retain a fingerprint. Reverse exactly the proposed
 	// changes on a private copy and require the entire old fingerprint.
 	prior := dep.DeepCopy()
@@ -94,11 +94,11 @@ func (p *rebaselineCheck) deployment(app v.Application, ref v.VersionRef, dep *o
 	if p.reconcile {
 		p.templateAdditions(app, prior, dep)
 		if app.TemplateReconciliation == nil || app.TemplateReconciliation.ReviewedDigest == "" {
-			c.Ensure(baseline(r, prior) == old, templateConflict("the reviewed additions do not reproduce the original baseline"))
+			c.Ensure(managedBaseline(r, prior, app.Autoscaling) == old, templateConflict("the reviewed additions do not reproduce the original baseline"))
 		}
 		return
 	}
-	c.Ensure(baseline(r, prior) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
+	c.Ensure(managedBaseline(r, prior, app.Autoscaling) == old, v.Err(409, "REBASELINE_CONFLICT", "the previous fingerprint cannot be reconstructed from only this image and version pin"))
 }
 
 func (p *rebaselineCheck) add(field, before, after string) {
@@ -126,7 +126,7 @@ func (p *rebaselineCheck) artifact(app v.Application, prior *obj, old v.Baseline
 		p.add(mainPath+"image", prev.Image, ref.Image)
 		ct["image"] = prev.Image
 	}
-	if !p.reconcile && cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" && baseline(old.Resource, prior) == old {
+	if !p.reconcile && cfg == nil && prev.VersionEnv == "" && prev.VersionPin == "" && managedBaseline(old.Resource, prior, app.Autoscaling) == old {
 		for _, art := range app.Versions {
 			c.Ensure(art.Version == ref.Version || art.Image != ref.Image || art.Replicas != ref.Replicas || art.ConfigMap != ref.ConfigMap, v.Err(409, "AMBIGUOUS_VERSION", "the new image matches more than one catalog version"))
 		}
@@ -359,7 +359,7 @@ func (loader *initLoader) checkPodPin(pod *obj, mainName string, ref v.VersionRe
 	status := podContainer(pod, ref.InitContainer, "status", "initContainerStatuses")
 	terminated := at[M](at[M](status, "state"), "terminated")
 	exitCode, ok := c.ExactInt(terminated["exitCode"])
-	c.Ensure(image == loader.image && ok && exitCode == 0,
+	c.Ensure(image == loader.image && ok && exitCode == 0 && runtimeImageMatches(image, at[string](status, "image"), at[string](status, "imageID")),
 		v.Err(409, "ARTIFACT_MISMATCH", "the expected init container must have completed successfully on every backend"))
 	if !policy.PinnedImage(image) {
 		id := at[string](status, "imageID")
@@ -380,8 +380,6 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 		p.track(pod)
 		p.track(owners[owner(pod, "ReplicaSet")])
 		p.pods[uid(pod)] = pod
-		main := podContainer(pod, app.Container, "spec", "containers")
-		c.Ensure(main["image"] == ref.Image && unprefixedConfig(main) == ref.ConfigMap, v.Err(409, "ARTIFACT_MISMATCH", "a selected Pod is running another artifact"))
 		if p.Proposed.VersionEnv != "" {
 			p.loader.checkPodPin(pod, app.Container, p.Proposed, strict)
 		}
@@ -395,6 +393,58 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 		p.revisions["runtime/"+uid(pod)] = imageID
 	}
 	p.Backends = append(p.Backends, v.BackendReadiness{Service: svc.GetName(), UID: uid(svc), Ready: len(ready), Required: ref.Replicas, PodUIDs: ids})
+}
+
+// The Deployment fingerprint authenticates the template, not a Pod after
+// admission. Verify the effective main container even for image-only releases.
+func verifyRunningArtifact(ref v.VersionRef, name string, dep *obj, pods []obj, proof *rebaselineCheck) {
+	main := container(dep, name, true)
+	r := res("Deployment", dep.GetName())
+	c.Ensure(field(dep, "spec", "paused") != true && main["image"] == ref.Image &&
+		(ref.ConfigMap == "" || unprefixedConfig(main) == ref.ConfigMap), drift(r, "Deployment paused or running another artifact"))
+	for i := range pods {
+		if !podReady(&pods[i]) {
+			continue
+		}
+		ct := podContainer(&pods[i], name, "spec", "containers")
+		if ct["image"] != ref.Image || !v.JSONEqual(ct["envFrom"], main["envFrom"]) || !verifyPodRuntimeImage(&pods[i], name, ref.Image) {
+			if proof != nil {
+				c.Check(v.Err(409, "ARTIFACT_MISMATCH", "a selected Pod is running another artifact"))
+			}
+			c.Check(drift(r, "a ready Pod is running another image or configuration"))
+		}
+	}
+}
+
+// A retained immutable ConfigMap can be deleted and recreated with the same
+// name. It may not have a write step in this run, so verify its binding too.
+func (k *Kubernetes) verifyDeploymentConfig(ctx context.Context, target v.Target, ref *v.VersionRef) {
+	if ref.ConfigMap == "" {
+		return
+	}
+	cfg := res("ConfigMap", ref.ConfigMap)
+	o := k.getOpt(ctx, target, cfg)
+	k.owned(ctx, target, cfg, o)
+	c.Ensure(matchesConfig(o, ref.ConfigDigest) && (ref.Adopted == nil ||
+		unowned(o, target.App) && slices.Contains(ref.Adopted.Resources, baseline(cfg, o))), drift(cfg, "configuration changed"))
+}
+
+// Only references outside the application's declared unprefixed ConfigMap
+// and Secret are inherited from adoption. Keep their order and options.
+func inheritedEnvFromDigest(main M, config, secret string) string {
+	var inherited []any
+	for _, raw := range at[[]any](main, "envFrom") {
+		e := c.As[M](raw)
+		if (e["prefix"] == nil || e["prefix"] == "") &&
+			(config != "" && e["configMapRef"] != nil || secret != "" && e["secretRef"] != nil) {
+			continue
+		}
+		inherited = append(inherited, raw)
+	}
+	if len(inherited) == 0 {
+		return ""
+	}
+	return v.Digest(inherited)
 }
 
 // Pod admission can change the effective pin without touching the Deployment.
@@ -424,40 +474,23 @@ func verifyRunningPin(ref v.VersionRef, containerName string, dep *obj, pods []o
 // full CheckStable cannot run yet. Check the intended backend before preparing
 // the undo and again before each Service or HTTPRoute write.
 func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resource, id string, selector M) map[string]string {
-	if t.Release == nil || t.Release.Stable == nil && t.Release.Candidate.Template == nil && !hasVersionPin(&t.Release.Candidate) {
+	if t.Release == nil {
 		return k.servicePods(ctx, t.Target, service, id, selector)
 	}
 	ref := t.Release.Stable
 	restoring := (t.Undo != nil || t.InRestore) && t.Protect.Contains(service.Name)
-	if ref == nil || ref.Adopted == nil || !restoring && (ref.Template == nil && !hasVersionPin(ref) || ref.Adopted.SelectorDigestFor(service.Name) != v.Digest(selector)) {
-		if (ref == nil || ref.Template == nil && !hasVersionPin(ref)) && t.Release.Candidate.Template == nil && !hasVersionPin(&t.Release.Candidate) {
-			return k.servicePods(ctx, t.Target, service, id, selector)
-		}
-		if (ref == nil || selector[trackLabel] == t.Release.Candidate.Slot.Track) && !restoring {
-			ref = &t.Release.Candidate
-		}
-		if ref == nil || ref.Template == nil && !hasVersionPin(ref) {
-			return k.servicePods(ctx, t.Target, service, id, selector)
-		}
-		r := res("Deployment", ref.Slot.Deployment)
-		c.Ensure(selector[appLabel] == t.Target.App && selector[trackLabel] == ref.Slot.Track, drift(service, "unrecognized managed destination"))
-		dep := k.getOpt(ctx, t.Target, r)
-		k.owned(ctx, t.Target, r, dep)
-		cont := taskContainer(t, dep)
-		if hasVersionPin(ref) {
-			verifyDeploymentPin(*ref, cont, dep)
-		}
-		ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
-		k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
-		if hasVersionPin(ref) {
-			verifyRunningPin(*ref, cont, dep, pods, nil, true)
-		}
-		return ready
+	if !restoring && (ref == nil || selector[trackLabel] == t.Release.Candidate.Slot.Track) {
+		ref = &t.Release.Candidate
 	}
+	c.Ensure(ref != nil, drift(service, "missing rollback destination"))
 	r := res("Deployment", ref.Slot.Deployment)
 	dep := k.getOpt(ctx, t.Target, r)
-	c.Ensure(unowned(dep, t.Target.App) && slices.Contains(ref.Adopted.Resources, baseline(r, dep)) && depReady(dep),
-		drift(r, "the adopted rollback destination changed or is not ready"))
+	if ref.Adopted == nil {
+		c.Ensure(selector[appLabel] == t.Target.App && selector[trackLabel] == ref.Slot.Track, drift(service, "unrecognized managed destination"))
+		k.owned(ctx, t.Target, r, dep)
+		return k.managedRoutingPods(ctx, t, ref, dep, selector, restoring)
+	}
+	checkAdoptedDestination(t, ref, dep)
 	_, deploymentBinding, ok := k.bindingOf(ctx, t.Target, r)
 	c.Ensure(ok && deploymentBinding.RetiredUID == "" && deploymentBinding.UID == uid(dep), drift(r, "the adopted Deployment binding changed"))
 	_, svcBinding, ok := k.bindingOf(ctx, t.Target, service)
@@ -467,9 +500,121 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 	}), drift(service, "the original Service binding or selector changed"))
 	ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
 	cont := taskContainer(t, dep)
+	verifyRunningArtifact(*ref, cont, dep, pods, nil)
 	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
 	verifyRunningPin(*ref, cont, dep, pods, nil, true)
+	c.Ensure(len(ready) == int(integer(dep, "spec", "replicas")), drift(service, "the original Service no longer selects all replicas"))
+	k.verifyDeploymentConfig(ctx, t.Target, ref)
 	return ready
+}
+
+// A rollback can move the autoscaler before any Service, or undo a subset
+// of the switches after a partial release. An unchanged Service must not
+// prevent compensation of the Services that were actually switched.
+func (k *Kubernetes) preflightRollbackRouting(ctx context.Context, t *Task) {
+	c.Ensure(len(t.Protect.AllServices()) > 0, drift(t.Undo.Resource, "missing rollback Service plan"))
+	switches := make(map[v.Resource]*v.Change)
+	for _, ch := range t.DrainRoutes {
+		switches[ch.Resource] = ch
+	}
+	switches[t.Undo.Resource] = t.Undo
+	previous := t.Release.Stable
+	for _, name := range t.Protect.AllServices() {
+		r := res("Service", name)
+		ch := switches[r]
+		if ch == nil {
+			// The scaler handoff follows every official Service switch.
+			c.Ensure(t.Action.Type != v.RetargetAutoscaler, drift(r, "missing original Service selector"))
+			continue
+		}
+		svc := k.getOpt(ctx, t.Target, r)
+		k.owned(ctx, t.Target, r, svc)
+		c.Ensure(unowned(svc, t.Target.App) && uid(svc) == ch.UID && isSupportedService(svc, true), drift(r, "Service changed identity or type"))
+		restored := t.Expected != nil && slices.ContainsFunc(t.Expected.Steps, func(a v.Attempt) bool {
+			return a.State == v.Succeeded && a.UndoOf != "" && a.Change != nil && a.Change.Resource == r
+		})
+		compare(svc, ch.Container, c.Pick(restored, ch.Before, ch.After))
+		projected := svc.DeepCopy()
+		apply(projected, ch.Container, ch.Before)
+		if previous.Adopted != nil {
+			c.Ensure(slices.Contains(previous.Adopted.Resources, baseline(r, projected)), drift(r, "cannot restore the adopted Service definition"))
+		} else if t.Expected != nil {
+			for _, step := range t.Expected.Plan.Steps {
+				if a := step.Action; a.Type == "service" && a.Name == name {
+					dep := k.mustGet(ctx, t.Target, res("Deployment", previous.Slot.Deployment))
+					legacyName := containerPortName(dep, taskContainer(t, dep), cmp.Or(a.TargetPort, a.Port))
+					c.Ensure(matchServicePorts(projected, a.EffectivePorts(), legacyName), drift(r, "rollback Service ports changed"))
+					break
+				}
+			}
+		}
+		ready := k.routingPods(ctx, t, r, ch.UID, mapAt(projected, "spec", "selector"))
+		minimum := requiredReady(t, name)
+		c.Ensure(len(ready) >= minimum, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks ready rollback Pods", name))
+		if !restored {
+			k.checkLocalCutover(ctx, t, svc, ready, minimum)
+		}
+	}
+}
+
+func checkAdoptedDestination(t *Task, ref *v.VersionRef, dep *obj) {
+	r := res("Deployment", ref.Slot.Deployment)
+	c.Ensure(unowned(dep, t.Target.App) && slices.Contains(ref.Adopted.Resources, managedBaseline(r, dep, t.Release.Autoscaling)) && depReady(dep),
+		drift(r, "the adopted rollback destination changed or is not ready"))
+}
+
+func (k *Kubernetes) managedRoutingPods(ctx context.Context, t *Task, ref *v.VersionRef, dep *obj, selector M, restoring bool) map[string]string {
+	cont := taskContainer(t, dep)
+	verifyDeploymentPin(*ref, cont, dep)
+	ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
+	verifyRunningArtifact(*ref, cont, dep, pods, nil)
+	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
+	verifyRunningPin(*ref, cont, dep, pods, nil, true)
+	if restoring {
+		r := res("Deployment", ref.Slot.Deployment)
+		verifyManagedRollbackSpec(t, ref, dep)
+		c.Ensure(depReady(dep), v.Err(409, "INSUFFICIENT_BACKENDS", "rollback Deployment %s is not ready", r.Name))
+	} else {
+		verifyManagedReferences(t, ref, dep)
+	}
+	k.verifyDeploymentConfig(ctx, t.Target, ref)
+	return ready
+}
+
+// The Deployment and its Pods can agree with each other while both have
+// acquired a new envFrom between the deployment write and the ready step.
+func verifyManagedReferences(t *Task, ref *v.VersionRef, dep *obj) {
+	if ref.Adopted != nil || t.Expected == nil {
+		return
+	}
+	if i := workflow.Index(t.Expected.Plan, "candidate"); i >= 0 {
+		a := t.Expected.Plan.Steps[i].Action
+		a.ConfigMap = ref.ConfigMap
+		ct := container(dep, a.Container, true)
+		c.Ensure(inheritedEnvFromDigest(ct, ref.ConfigMap, a.Secret) == ref.InheritedEnvFromDigest &&
+			(a.Secret == "" || v.JSONEqual(ct["envFrom"], references(dep, a))),
+			drift(res("Deployment", dep.GetName()), "inherited or declared configuration changed"))
+	}
+}
+
+// The old slot was not written by the release being undone. Rebuild its
+// managed fields from that release's topology and the prior artifact.
+func verifyManagedRollbackSpec(t *Task, ref *v.VersionRef, dep *obj) {
+	r := res("Deployment", ref.Slot.Deployment)
+	plan := c.Deref(t.Expected).Plan
+	i := workflow.Index(plan, "candidate")
+	c.Ensure(i >= 0 && plan.Steps[i].Action.Type == "deploy", drift(r, "missing deployment plan for rollback"))
+	a := plan.Steps[i].Action
+	a.Name, a.Track, a.Image, a.Replicas, a.ConfigMap = ref.Slot.Deployment, ref.Slot.Track, ref.Image, &ref.Replicas, ref.ConfigMap
+	a.VersionEnv, a.VersionPin, a.InitContainer = ref.VersionEnv, ref.VersionPin, ref.InitContainer
+	want := desired(dep, t.Target, a, "", false, "")
+	if t.Release.Autoscaling != nil {
+		delete(want, "replicas")
+		validateSlotCapacity(dep, requiredReady(t, ""), t.Release.Risk.MaxReplicas)
+	}
+	compare(dep, a.Container, want)
+	c.Ensure(inheritedEnvFromDigest(container(dep, a.Container, true), ref.ConfigMap, a.Secret) == ref.InheritedEnvFromDigest,
+		drift(r, "inherited rollback configuration changed"))
 }
 
 func podContainer(pod *obj, name string, path ...string) M {

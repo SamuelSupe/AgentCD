@@ -1,4 +1,4 @@
-"""Real-cluster Kind E2E suite for P0-P2 human-gated stateful delivery.
+"""Real-cluster Kind E2E suite for human-gated StatefulSet delivery.
 
 Verifies:
 - P0: Human vs ServiceAccount hard isolation (SA rejected with HUMAN_APPROVAL_REQUIRED),
@@ -12,9 +12,8 @@ Verifies:
 
 Requires a disposable kind-agentcd-* cluster with:
 - AGENTCD_E2E_CONTEXT, AGENTCD_SERVER, AGENTCD_CA, AGENTCD_TOKEN_FILE
-- Optional AGENTCD_HUMAN_TOKEN_FILE (token authenticating a configured human principal;
-  if omitted, P0 SA-rejection, admission guards, discover, and copilot proposals still run,
-  and human-executed rollout steps assert human token availability or fail clearly).
+- AGENTCD_HUMAN_TOKEN_FILE, AGENTCD_BUSYBOX_IMAGE, AGENTCD_STATEFUL_V2_IMAGE and
+  AGENTCD_STATEFUL_V3_IMAGE are prepared by make e2e-stateful.
 """
 from contextlib import closing
 import json
@@ -23,12 +22,17 @@ from pathlib import Path
 import tempfile
 import time
 
-from harness import BUSYBOX, Stdio, cli, command, emit, get, guard, kube, refresh_request_tag, run, versions, wait, wait_for
+from harness import Stdio, cli, command, emit, get, guard, kube, refresh_request_tag, run, timestamp_ns, versions, wait_for
+from leadership import restart_service
 
 NS = "stateful-e2e"
 APP = "kvstore"
+START = 7
 TARGET = {"namespace": NS, "app": APP}
 NAME = f"{NS}/{APP}"
+BUSYBOX = os.environ["AGENTCD_BUSYBOX_IMAGE"]
+V2 = os.environ["AGENTCD_STATEFUL_V2_IMAGE"]
+V3 = os.environ["AGENTCD_STATEFUL_V3_IMAGE"]
 
 
 def env_with_token(token_path):
@@ -82,6 +86,7 @@ def setup_stateful_fixture(folder, human_subject):
         "spec": {
             "serviceName": f"{APP}-headless",
             "replicas": 3,
+            "ordinals": {"start": START},
             "updateStrategy": {"type": "RollingUpdate"},
             "selector": {"matchLabels": {"app": APP}},
             "template": {
@@ -91,9 +96,9 @@ def setup_stateful_fixture(folder, human_subject):
                     "containers": [{
                         "name": "kv",
                         "image": BUSYBOX,
-                        "command": ["sh", "-c", "echo v1 > /data/version && exec sleep 3600"],
+                        "command": ["sh", "-c", "echo ${KV_VERSION:-v1} >> /data/versions && exec sleep 3600"],
                         "volumeMounts": [{"name": "data", "mountPath": "/data"}],
-                    }],
+                    }, {"name": "watcher", "image": BUSYBOX, "command": ["sleep", "3600"]}],
                 },
             },
             "volumeClaimTemplates": [{
@@ -132,12 +137,12 @@ def setup_stateful_fixture(folder, human_subject):
             "risk": {
                 "onBreach": "pause",
                 "onDecisionTimeout": "pause",
-                "decisionTimeoutSeconds": 15,
-                "maxReplicas": 3,
+                "decisionTimeoutSeconds": 35,
             },
             "versions": [
                 {"version": "v1", "image": BUSYBOX, "replicas": 3},
-                {"version": "v2", "image": BUSYBOX, "replicas": 3},
+                {"version": "v2", "image": V2, "replicas": 3},
+                {"version": "v3", "image": V3, "replicas": 3},
             ],
         },
     }
@@ -153,7 +158,7 @@ def setup_stateful_fixture(folder, human_subject):
         invalid = json.loads(json.dumps(base_app))
         invalid["spec"]["approval"] = bad
         res = command("kubectl", "create", "--dry-run=server", "-f", "-", data=json.dumps(invalid), fail=False)
-        assert res.returncode != 0, f"StatefulSet unexpectedly accepted invalid approval policy: {bad}"
+        assert res.returncode != 0 and "StatefulSet and CustomResource require" in res.stderr, (bad, res.stderr)
 
     apply_obj(base_app)
 
@@ -173,7 +178,7 @@ def setup_stateful_fixture(folder, human_subject):
             "namespaces": [NS],
             "apps": [APP],
             "actions": ["read", "subscribe", "propose", "assess", "job"],
-            "images": [BUSYBOX],
+            "images": [BUSYBOX, V2, V3],
             "jobs": [
                 {
                     "name": "kvstore-diag",
@@ -194,7 +199,7 @@ def setup_stateful_fixture(folder, human_subject):
             "apps": [APP],
             "actions": ["read", "subscribe", "approve", "release", "submit", "decide", "operation"],
             "resources": {"StatefulSet": [APP], "Service": [f"{APP}-headless"]},
-            "images": [BUSYBOX],
+            "images": [BUSYBOX, V2, V3],
             "maxReplicas": 3,
         },
     ]
@@ -207,10 +212,10 @@ def setup_stateful_fixture(folder, human_subject):
                 "read", "subscribe", "adopt", "propose", "approve", "release", "submit",
                 "operation", "decide", "control", "pause", "resume", "takeover", "handback",
                 "renew", "cancel", "resolve", "rollback", "statefulPatch", "statefulPartition",
-                "statefulReady", "decision", "job",
+                "statefulReady", "decision", "job", "service", "endpoints",
             ],
             "resources": {"StatefulSet": [APP], "Service": [f"{APP}-headless"]},
-            "images": [BUSYBOX],
+            "images": [BUSYBOX, V2, V3],
             "maxReplicas": 3,
             "jobs": [stepdown_job],
         })
@@ -239,6 +244,17 @@ def verify_discover():
 def pvc_uids():
     items = get("persistentvolumeclaims", ns=NS)["items"]
     return {p["metadata"]["name"]: p["metadata"]["uid"] for p in items}
+
+
+def verify_pods(images):
+    pods = {p["metadata"]["name"]: p for p in get("pods", ns=NS)["items"]}
+    uids = []
+    for i, image in enumerate(images, start=START):
+        pod = pods[f"{APP}-{i}"]
+        assert pod["spec"]["containers"][0]["image"] == image, pod["metadata"]["name"]
+        assert pod["status"]["containerStatuses"][0]["ready"], pod["metadata"]["name"]
+        uids.append(pod["metadata"]["uid"])
+    return uids
 
 
 def verify_human_vs_sa_and_rollout(copilot_token, approver_sa_token, human_token):
@@ -276,10 +292,8 @@ def verify_human_vs_sa_and_rollout(copilot_token, approver_sa_token, human_token
 
     # 3. Human adopts live StatefulSet baseline (zero restarts, records PVCs read-only).
     initial_pvcs = pvc_uids()
-    assert len(initial_pvcs) == 3, initial_pvcs
-    if not human_token:
-        emit("stateful-p0-verified", saRejected=True, operationProposal=True, humanRolloutSkipped="no AGENTCD_HUMAN_TOKEN_FILE")
-        return
+    assert set(initial_pvcs) == {f"data-{APP}-{i}" for i in range(START, START + 3)}, initial_pvcs
+    initial_pods = verify_pods([BUSYBOX] * 3)
 
     human_env = env_with_token(human_token)
     who_human = cli("identity", "get", env=human_env)
@@ -287,42 +301,57 @@ def verify_human_vs_sa_and_rollout(copilot_token, approver_sa_token, human_token
 
     adopt_preview = cli("app", "adopt", NAME, "--mode", "preview", "--release-version", "v1", env=human_env)
     assert adopt_preview["allowed"], adopt_preview
+    assert set(adopt_preview["stable"]["adopted"]["readOnlyPvcs"]) == set(initial_pvcs)
+    cli("approval", "request", NAME, "--mode", "adopt", "--release-version", "v1",
+        "--preview-digest", adopt_preview["previewDigest"], "--reason", "register existing kvstore",
+        "--evidence-refs", "inventory/kvstore", env=copilot_env)
+    adoption = cli("approval", "get", NAME, env=copilot_env)["proposal"]
     cli("app", "adopt", NAME, "--mode", "apply", "--release-version", "v1",
         "--preview-digest", adopt_preview["previewDigest"], "--reason", "zero-downtime StatefulSet adoption",
-        env=human_env)
+        "--approval-digest", adoption["approvalDigest"], env=human_env)
+    assert verify_pods([BUSYBOX] * 3) == initial_pods and pvc_uids() == initial_pvcs
+    emit("stateful-adoption", saRejected=True, operationProposal=True, podsPreserved=3, pvcsPreserved=3)
 
-    # 4. Zero-write AI copilot plans & proposes v2 release; SA cannot approve or submit.
-    plan = cli("release", "plan", NAME, "--release-version", "v2", env=copilot_env)
-    assert plan["allowed"] and plan["rollbackScope"] == "FreezeOnlyDataIrreversible", plan
-    cli("approval", "request", NAME, "--mode", "release", "--release-version", "v2",
-        "--preview-digest", plan["previewDigest"], "--reason", "draft v2 partition rollout",
-        "--evidence-refs", "ci/build-v2", env=copilot_env)
-    prop = cli("approval", "get", NAME, env=copilot_env)["proposal"]
-    sa_submit_err = cli("release", "submit", body={
-        "target": TARGET, "releaseVersion": "v2", "previewDigest": plan["previewDigest"],
-        "approvalDigest": prop["approvalDigest"],
-    }, env=approver_sa_env, error=True)
-    assert sa_submit_err["error"]["code"] == "HUMAN_APPROVAL_REQUIRED", sa_submit_err
+    def submit(version):
+        plan = cli("release", "plan", NAME, "--release-version", version, env=copilot_env)
+        assert plan["allowed"] and plan["rollbackScope"] == "FreezeOnlyDataIrreversible", plan["findings"]
+        assert plan["impacts"][0]["after"]["partition"] == 3, plan["impacts"]
+        cli("approval", "request", NAME, "--mode", "release", "--release-version", version,
+            "--preview-digest", plan["previewDigest"], "--reason", f"draft {version} partition rollout",
+            "--evidence-refs", f"ci/build-{version}", env=copilot_env)
+        prop = cli("approval", "get", NAME, env=copilot_env)["proposal"]
+        body = {"target": TARGET, "releaseVersion": version, "previewDigest": plan["previewDigest"],
+                "approvalDigest": prop["approvalDigest"]}
+        denied = cli("release", "submit", body=body, env=approver_sa_env, error=True)
+        assert denied["error"]["code"] == "HUMAN_APPROVAL_REQUIRED", denied
+        return cli("release", "submit", body=body, env=human_env)["runId"]
 
-    # 5. Human consumes AI proposal in 1 step (independent mode) -> rollout reaches reviewPartition-2.
-    submitted = cli("release", "submit", body={
-        "target": TARGET, "releaseVersion": "v2", "previewDigest": plan["previewDigest"],
-        "approvalDigest": prop["approvalDigest"],
-    }, env=human_env)
-    rid = submitted["runId"]
-    gate = wait(rid, state="WaitingDecision", seconds=90)
-    gate_step = next(a["arguments"]["stepId"] for a in gate["actions"] if a["tool"] == "run_decide")
+    def current(run_id):
+        return run(run_id, token=human_token)
+
+    def waiting(run_id, partition):
+        step = f"reviewPartition-{partition}"
+        return wait_for(step, lambda: current(run_id), lambda data: data["runState"] == "WaitingDecision"
+                        and any(a["tool"] == "run_decide" and a["arguments"]["stepId"] == step
+                                for a in data["actions"]), seconds=90)
+
+    rid = submit("v2")
+    gate = waiting(rid, 2)
+    partial = verify_pods([BUSYBOX, BUSYBOX, V2])
+    assert partial[:2] == initial_pods[:2] and partial[2] != initial_pods[2]
+    gate_step = "reviewPartition-2"
     deadline_before = gate["decisionDeadline"]
 
     # 6. Zero-write AI copilot submits run_review(mode="assess"): non-binding, never advances or extends deadline.
+    canary_status = f"{APP}-{START + 2} healthy"
     with closing(Stdio("approval", env=copilot_env)) as copilot_mcp:
         copilot_mcp.call("run_review", {
             "runId": rid, **versions(gate), "stepId": gate_step, "iteration": 1,
             "mode": "assess", "recommendation": "proceed",
-            "summary": "kvstore-2 healthy, replication lag 0ms",
+            "summary": f"{canary_status}, replication lag 0ms",
             "reason": "advisory telemetry assessment", "evidenceRefs": ["prom/kv-lag-0"],
         })
-    after_assess = run(rid)
+    after_assess = current(rid)
     assert after_assess["runState"] == "WaitingDecision", after_assess
     assert after_assess["decisionDeadline"] == deadline_before, "assessment must never extend deadline"
     assert any(asmt["recommendation"] == "proceed" for g in after_assess.get("reviews", []) for asmt in g.get("assessments", []))
@@ -331,8 +360,8 @@ def verify_human_vs_sa_and_rollout(copilot_token, approver_sa_token, human_token
     review_txt = command("agentctl", "review", "show", NAME, env=human_env).stdout
     p1 = review_txt.index("PANEL 1: CONTROL-PLANE GROUND TRUTH")
     p2 = review_txt.index("PANEL 2: AI AGENT ASSESSMENT")
-    assert p1 < p2 and "FORWARD-ONLY" in review_txt[p1:p2] and "kvstore-2 healthy" in review_txt[p2:]
-    assert "kvstore-2 healthy" not in review_txt[p1:p2]
+    assert p1 < p2 and "FORWARD-ONLY" in review_txt[p1:p2] and canary_status in review_txt[p2:]
+    assert canary_status not in review_txt[p1:p2]
 
     # 8. forwardOnly MUST reject destructive rollback.
     rb_err = cli("release", "rollback", body={
@@ -341,13 +370,66 @@ def verify_human_vs_sa_and_rollout(copilot_token, approver_sa_token, human_token
     }, env=human_env, error=True)
     assert rb_err["error"]["code"] == "FORWARD_ONLY_NO_ROLLBACK", rb_err
 
-    # 9. Let short decisionTimeoutSeconds expire -> MUST freeze (Paused/Suspended), NEVER auto-rollback!
-    frozen = wait(rid, state="Paused", mode="Suspended", seconds=45)
-    assert frozen["run"].get("rollback") is None, "forwardOnly timeout must freeze, never auto-rollback"
+    def change_main_image(image):
+        name = f"{APP}-{START}"
+        before = get("pod", name, NS)
+        previous = next(c["containerID"] for c in before["status"]["containerStatuses"] if c["name"] == "kv")
+        kube("-n", NS, "set", "image", "pod/" + name, "kv=" + image)
+        pod = wait_for("kv restarted", lambda: get("pod", name, NS), lambda row: any(
+            c["name"] == "kv" and c.get("ready") and c.get("containerID") != previous
+            for c in row["status"]["containerStatuses"]), seconds=20)
+        assert pod["metadata"]["uid"] == before["metadata"]["uid"]
+        assert pod["metadata"]["labels"]["controller-revision-hash"] == before["metadata"]["labels"]["controller-revision-hash"]
+
+    for partition in (2, 0):
+        if partition == 0:
+            waiting(rid, partition)
+            rolled = verify_pods([V2] * 3)
+            assert rolled[2] == partial[2] and all(a != b for a, b in zip(rolled, initial_pods))
+            change_main_image(BUSYBOX)
+            verify_pods([BUSYBOX, V2, V2])
+            rejected = command("agentctl", "review", "decide", NAME, "--continue", "--reason", "verify mixed versions",
+                               "--evidence-refs", "diag/mixed", "--confirm", NAME, env=human_env, fail=False)
+            assert rejected.returncode != 0, rejected.stdout
+            assert current(rid)["runState"] == "WaitingDecision"
+            change_main_image(V2)
+            verify_pods([V2] * 3)
+            emit("stateful-mixed-version-blocked", runId=rid, sameRevision=True, corrected=True)
+        # The CLI prints the full high-risk confirmation panel before any error.
+        result = command("agentctl", "review", "decide", NAME, "--continue", "--reason", "ordinals verified",
+                         "--evidence-refs", f"diag/partition-{partition}", "--confirm", NAME, env=human_env, fail=False)
+        assert result.returncode == 0, (partition, result.stderr[-800:])
+        decision = json.loads(result.stdout)
+        assert decision["runId"] == rid, decision
+    done = wait_for(rid, lambda: current(rid), lambda data: data["runState"] == "Completed")
+    assert done["run"]["release"]["result"] == "Promoted", done
+    live = cli("app", "inspect", NAME, env=human_env)
+    assert live["state"]["stable"]["version"] == "v2" and live["stableVerified"], live
+    assert len(live["live"]["pods"]) == 3 and pvc_uids() == initial_pvcs
+    for i in range(START, START + 3):
+        expected = "v1\nv2\nv1\nv2" if i == START else "v1\nv2"
+        assert kube("-n", NS, "exec", f"{APP}-{i}", "-c", "kv", "--", "cat", "/data/versions") == expected
+    emit("stateful-promotion", runId=rid, partitions=[2, 0], startOrdinal=START, assessmentNonBinding=True,
+         forwardOnlyRollbackBlocked=True, persistentHistories=3)
+
+    # Abandon the next run at its first decision. Only the last Pod may change.
+    timeout_id = submit("v3")
+    deadline = waiting(timeout_id, 2)["decisionDeadline"]
+    before = verify_pods([V2, V2, V3])
+    assert before[:2] == rolled[:2] and before[2] != rolled[2]
+    previous, replacement = restart_service()
+    assert previous != replacement
+    frozen = wait_for("timeout", lambda: current(timeout_id), lambda data: data["runState"] == "Paused", seconds=60)
+    incident = frozen["run"]["release"]["incident"]
+    assert incident["code"] == "DECISION_TIMEOUT" and incident["action"] == "pause", incident
+    failed, = [step for step in frozen["run"]["steps"] if step["stepId"] == gate_step]
+    assert failed["deadline"] == deadline and timestamp_ns(incident["at"]) >= timestamp_ns(deadline), failed
+    assert frozen["run"]["control"]["mode"] == "Suspended" and frozen["run"].get("rollback") is None, frozen
+    assert verify_pods([V2, V2, V3]) == before
     assert pvc_uids() == initial_pvcs, "PVCs must never be deleted during stateful rollout or timeout"
 
-    emit("stateful-p1-verified", runId=rid, gateStep=gate_step, assessmentNonBinding=True,
-         forwardOnlyRollbackBlocked=True, timeoutFrozen=True, pvcsPreserved=len(initial_pvcs))
+    emit("stateful-timeout", runId=timeout_id, gateStep=gate_step, timeoutFrozen=True,
+         leaderChanged=True, deadline=deadline, tripAt=incident["at"], pvcsPreserved=len(initial_pvcs))
 
 
 def cleanup():
@@ -359,10 +441,8 @@ def cleanup():
 def main():
     guard()
     refresh_request_tag()
-    human_token = os.environ.get("AGENTCD_HUMAN_TOKEN_FILE", "")
-    human_subject = ""
-    if human_token:
-        human_subject = cli("identity", "get", env=env_with_token(human_token))["subject"]
+    human_token = os.environ["AGENTCD_HUMAN_TOKEN_FILE"]
+    human_subject = cli("identity", "get", env=env_with_token(human_token))["subject"]
     with tempfile.TemporaryDirectory() as tmp:
         try:
             copilot_token, approver_sa_token = setup_stateful_fixture(Path(tmp), human_subject)

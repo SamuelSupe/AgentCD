@@ -144,14 +144,16 @@ func (e *Engine) enforceHumanCommand(ctx context.Context, reqRow v.Request, acti
 			}
 		}
 		e.requireHuman(ctx, who, p.RequireHuman, "human identity required for "+kind+" on a human-gated target")
-	case "bundleSubmit":
+	case "environment":
+		e.requireHuman(ctx, who, inp.EnvironmentAction != "provision", "removing an application requires a human identity")
+	case "bundleSubmit", "bundleRollback":
 		if inp.Prune {
-			e.requireHuman(ctx, who, true, "human identity required for bundleSubmit with prune=true")
+			e.requireHuman(ctx, who, true, "human identity required for "+kind+" with prune=true")
 		}
 		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for "+kind+" on this target")
 		}
-	case "release", "adopt", "repair", "rebaseline", reconcileTemplate, "manage", "bundleAdopt", "bundleRepair", "bundleRollback":
+	case "release", "adopt", "repair", "rebaseline", reconcileTemplate, "manage", "bundleAdopt", "bundleRepair":
 		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for "+kind+" on this target")
 		}
@@ -324,9 +326,9 @@ func (e *Engine) consumeHumanProposal(ctx context.Context, p v.ApprovalPolicy, r
 		fail(ct.OneOf(expectedScope, "rebaseline", reconcileTemplate) && (a.Reason != inp.Reason || !slices.Equal(a.EvidenceRefs, inp.EvidenceRefs)), 409, "APPROVAL_STALE", "reason and evidence must match the reviewed baseline")
 	case "repair":
 		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval previewDigest mismatch")
-	case "bundle", "bundleAdopt":
+	case "bundle", "bundleAdopt", "bundleRollback":
 		fail(a.BundleVersion != inp.BundleVersion || a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle preview")
-	case "bundleRepair":
+	case "bundleRepair", "bundleUninstall":
 		fail(a.PreviewDigest != inp.PreviewDigest, 409, "APPROVAL_STALE", "approval does not cover this bundle repair preview")
 	case "operation":
 		fail(inp.Action == nil || a.Operation == nil || v.Digest(*a.Operation) != v.Digest(*inp.Action), 409, "APPROVAL_STALE", "operation does not match the reviewed proposal")

@@ -111,6 +111,30 @@ func isWorkloadStageReadyStep(actType string) bool {
 	return ct.OneOf(actType, "endpoints", "routeReady", "statefulReady", "crReady", "daemonWave")
 }
 
+func stableReadiness(plan v.Plan, rel *v.ReleaseRecord, name string) v.Action {
+	stable := rel.Stable
+	switch rel.WorkloadKind {
+	case v.WorkloadStatefulSet:
+		return v.Action{Type: "statefulReady", Name: name, Image: stable.Image, Replicas: new(stable.Replicas), Partition: new(0)}
+	case v.WorkloadCustomResource:
+		for _, step := range plan.Steps {
+			if a := step.Action; a.Type == "crReady" && a.Name == name {
+				a.Image = stable.Image
+				return a
+			}
+		}
+		ct.Check(v.Err(409, "INVALID_PLAN", "missing rollback CustomResource readiness conditions"))
+	case v.WorkloadDaemonSet:
+		for _, step := range plan.Steps {
+			if a := step.Action; a.Type == "daemonPatch" && a.Name == name {
+				return v.Action{Type: "ready", ResourceKind: "DaemonSet", Name: name, Container: a.Container}
+			}
+		}
+		ct.Check(v.Err(409, "INVALID_PLAN", "missing rollback DaemonSet template"))
+	}
+	return v.Action{Type: "ready", Name: name}
+}
+
 func isWorkloadProgressStep(a *v.Attempt) bool {
 	return a.Type == "traffic" || a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-") ||
 		ct.OneOf(a.Type, "statefulPatch", "statefulPartition", "crPatch", "daemonPatch", "daemonWave")
@@ -138,6 +162,9 @@ func adoptionPrimaryIndex(orig *v.Adoption) int {
 // adoptionActionForResource returns the policy Action required to verify adoption
 // authority over a live workload or infrastructure resource.
 func adoptionActionForResource(app v.Application, ref v.VersionRef, b v.Baseline) (v.Action, bool) {
+	if s := app.Autoscaling; s != nil && s.Resource() == b.Resource {
+		return s.Retarget(ref.Slot.Deployment), true
+	}
 	k := b.Resource.Kind
 	switch k {
 	case "Deployment":

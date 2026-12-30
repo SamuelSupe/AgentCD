@@ -43,6 +43,7 @@ type (
 		Bundles(ctx context.Context, actor, after string, limit int) (map[string]any, error)
 		BundleInspect(ctx context.Context, actor string, target v.Target, view string) (map[string]any, error)
 		BundlePlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error)
+		BundleRollbackPlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error)
 		BundleAdoptPlan(ctx context.Context, actor string, target v.Target, version string) (v.BundlePreview, error)
 		BundleRepairPlan(ctx context.Context, actor string, target v.Target) (v.BundlePreview, error)
 	}
@@ -276,6 +277,8 @@ func (s *Server) command(op contract.Operation, r *http.Request, who string) (an
 	if op.Preview(args) {
 		contract.Ensure(len(keys) == 0, v.Err(400, "INVALID_ARGUMENT", "omit Idempotency-Key for read-only previews"))
 		switch op.Kind {
+		case "environment":
+			return s.Engine.EnvironmentPlan(r.Context(), who, args.Input)
 		case "adopt":
 			return s.Engine.AdoptionPlan(r.Context(), who, *args.Target, args.ReleaseVersion)
 		case "rebaseline":
@@ -377,6 +380,10 @@ func (s *Server) read(op contract.Operation, allowed []string, r *http.Request, 
 		ver := q.Get("bundleVersion")
 		contract.Ensure(ver != "", v.Err(400, "INVALID_ARGUMENT", "missing bundleVersion"))
 		be := contract.Must(s.bundleEngine())
+		if q.Has("mode") {
+			contract.Ensure(q.Get("mode") == "rollback", v.Err(400, "INVALID_ARGUMENT", "unsupported bundle plan mode"))
+			return be.BundleRollbackPlan(ctx, who, t, ver)
+		}
 		return be.BundlePlan(ctx, who, t, ver)
 	case "agent_inbox":
 		sub, isEv := q.Get("subscription"), view == "events" || view == ""

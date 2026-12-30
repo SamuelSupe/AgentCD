@@ -64,7 +64,11 @@ func kindEnvironment(t *testing.T) (store.Kube, *kindDriver, v.Target) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &kindDriver{Kubernetes: &executor.Kubernetes{DB: db, Client: db.Client}, Core: core}
+	mapper, err := executor.NewDiscoveryMapper(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &kindDriver{Kubernetes: &executor.Kubernetes{DB: db, Client: db.Client, Mapper: mapper}, Core: core}
 	return db, d, v.Target{Namespace: ns.Name, App: "orders"}
 }
 

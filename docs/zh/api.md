@@ -1,6 +1,6 @@
 # Agent 接入契约
 
-1.1.6 的 `agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 27 个角色扩展，共 42 个工具、84 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 41 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
+`agentctl schema` 输出默认的 15 个 MCP 工具。`agentctl schema --all` 另含 36 个角色扩展，共 51 个工具、102 份输入和输出 Schema。`agentctl schema app_reconcile_template` 可单独查询一对输入输出定义。`agentctl openapi` 列出 50 个 HTTP 操作。`request_local` 读取客户端请求目录，因而没有 HTTP 路由。
 
 自 1.1.2 起，`onboarding` 角色提供 `app_rebaseline`。1.1.3 新增[共享制品版本](onboarding.md#与初始化容器共享制品版本)校验，调用参数不变。先[升级 CRD、控制器和 CLI](operations.md#主备切换和维护)，再单独授予 `rebaseline` 权限。
 
@@ -29,12 +29,13 @@
 | `app_rebaseline` | `app rebaseline` | `POST /v1/apps/rebaseline` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_reconcile_template` | `app reconcile-template` | `POST /v1/apps/reconcile-template` | `onboarding` | `target`, `mode`, `releaseVersion`, `evidenceRefs` |
 | `app_control` | `app control` | `POST /v1/apps/control` | `management` | `target`, `mode`, `appDigest`, `reason` |
+| `app_environment` | `app environment` | `POST /v1/apps/environment` | `management` | `target`, `mode`, `environmentAction` |
 | `artifact_register` | `artifact register` | `POST /v1/artifacts` | `artifacts` | `target`, `releaseVersion`, `image` |
 | `app_repair` | `app repair` | `POST /v1/apps/repair` | `governance` | `target`, `mode` |
 | `approval_get` | `approval get` | `GET /v1/apps/{namespace}/{app}/approval` | `approval` | `namespace`, `app` |
-| `approval_request` | `approval request` | `POST /v1/approvals` | `approval` | `target`, `mode`, `previewDigest`, `reason`, `evidenceRefs` |
+| `approval_request` | `approval request` | `POST /v1/approvals` | `approval` | `target`, `mode`, `reason`, `evidenceRefs` |
 | `approval_review` | `approval review` | `POST /v1/approvals/reviews` | `approval` | `target`, `mode`, `approvalDigest`, `reason` |
-| `run_review` | `run review` | `POST /v1/runs/{runId}/reviews` | `approval` | `runId`, `baseRevision`, `controlEpoch`, `stepId`, `iteration`, `approvalDigest`, `mode`, `reason`, `evidenceRefs` |
+| `run_review` | `run review` | `POST /v1/runs/{runId}/reviews` | `approval` | `runId`, `baseRevision`, `controlEpoch`, `stepId`, `iteration`, `mode`, `reason`, `evidenceRefs` |
 | `run_coordinate` | `run coordinate` | `POST /v1/runs/{runId}/coordination` | `collaboration` | `runId`, `baseRevision`, `controlEpoch`, `mode`, `reason` |
 | `webhook_status` | `webhook status` | `GET /v1/apps/{namespace}/{app}/webhook` | `operations` | `namespace`, `app` |
 | `webhook_control` | `webhook control` | `POST /v1/webhooks/control` | `operations` | `target`, `mode`, `reason` |
@@ -52,6 +53,24 @@
 | `run_list` | `run list` | `GET /v1/runs` | `diagnostics` | — |
 | `request_list` | `request list` | `GET /v1/requests` | `diagnostics` | — |
 | `request_local` | `request local` | `LOCAL` | `diagnostics` | — |
+| `bundle_list` | `bundle list` | `GET /v1/bundles` | `bundle` | — |
+| `bundle_inspect` | `bundle inspect` | `GET /v1/bundles/{namespace}/{app}` | `bundle` | `namespace`, `app` |
+| `bundle_plan` | `bundle plan` | `GET /v1/bundles/{namespace}/{app}/plan` | `bundle` | `namespace`, `app`, `bundleVersion` |
+| `bundle_register` | `bundle register` | `POST /v1/bundles/artifacts` | `bundle` | `target`, `bundleVersion`, `bundleDigest` |
+| `bundle_submit` | `bundle submit` | `POST /v1/bundles/apply` | `bundle` | `target`, `bundleVersion`, `previewDigest` |
+| `bundle_adopt` | `bundle adopt` | `POST /v1/bundles/adopt` | `bundle` | `target`, `mode` |
+| `bundle_repair` | `bundle repair` | `POST /v1/bundles/repair` | `bundle` | `target`, `mode` |
+| `bundle_rollback` | `bundle rollback` | `POST /v1/bundles/rollback` | `bundle` | `target`, `reason` |
+
+[自助创建和回收](applications.md#自助创建和回收)支持 `provision`、`detach` 和 `uninstall`。仅创建时传 `environmentTemplate`。先用 `mode=preview` 核对应用摘要和资源清单。再以同一身份和相同参数发送 `mode=apply`、`previewDigest`、`reason` 与幂等键。后两项需要先归档应用，再由人工身份执行。单独归档会保留所有资源。
+
+清单包统一用 `bundle_rollback` 回退到已生效且可核验的版本。对清单包运行调用 `release_rollback` 会返回 `BUNDLE_ROLLBACK_REQUIRED`。仅登记的版本不能用于回退。`NO_PREVIOUS_VERSION` 表示找不到对应的历史生效版本，`ROLLBACK_EXPIRED` 表示所需历史已过保留期。遇到 `OWNERSHIP_CONFLICT` 时应先核对现场 UID 和绑定。
+
+需要精确回退时，用 `bundle_plan` 的 `mode=rollback` 和上一版 `bundleVersion` 预览差异与健康条件，核对 `pruneList` 并完成人工审批。再用 `bundle_rollback` 提交所审版本、`previewDigest`、`approvalDigest` 和 `prune=true`。默认保留额外资源。
+
+用 `agentctl mcp --roles bundle` 启用清单包工具。先登记不可变的 OCI 摘要，再用 `bundle_plan` 核对变更。只有 `prunePolicy=manual` 且已核对本次删除清单时，才在提交时指定 `prune=true`。需要人工审批时，服务账号可以提案，不能代替审阅者确认。
+
+如果使用自定义 Kubernetes Role，为允许新建的资源授予 `create`，读取和应用还需要 `get`、`patch`。AgentCD 在对象缺失时执行创建。若同名对象被其他控制器抢先创建，操作会报告冲突。请重新检查对象归属并预览。
 
 `core` 是默认工具集。`request_get` 可以凭 `requestId` 查一条请求，或用 `view=unresolved`、`view=recent` 通过 `GET /v1/requests` 检索。`release_rollback` 需要下文所述的三组参数之一。
 
@@ -74,8 +93,19 @@
 托管放行保留 `actions[].arguments`，加入 `decision="continue"`、非空 `reason` 和 1 至 8 条 `evidenceRefs`。理由最多 512 字节，每条引用最多 256 字节、单行，数组 JSON 最多 1024 字节。只传外部持久标识，避免凭据和原始数据。AgentCD 仅限制格式和长度，不访问或解释引用。业务通过时可显式声明 `businessVerdict="Passed"`。回退或停止可声明 `Failed` 或 `Inconclusive`。没有声明的最终业务结果保持 `NotEvaluated`，独立评审票不会自动填入业务结论。
 
 - `outcome.deliveryOutcome` 区分 `InProgress`、`Promoted`、`Restored`、`RecoveryRequired` 等状态。`previousVersion`、`requestedVersion`、`stableVersion` 和 `durationSeconds` 描述本次运行。
+- 对 ManifestBundle，`commandState=Applied` 表示命令已处理。要确认交付成功，请检查 `outcome.deliveryOutcome=Applied`。修复时跟踪运行结果从 `Repairing` 变为 `Repaired`。
 - `resourceVerification` 给出资源核验结果。`businessVerdict` 和 `verdictSource=ExternalAgent` 只记录外部声明。中间阶段的通过不会变成最终通过。拒绝后即使回退成功也保留原拒绝结论。
 - `recovery`、`requiresAction`、`circuit` 和 `rollbackScope` 描述恢复与待办。`rollbackLimits` 和 `externalReviewRequired` 提醒核实数据库等外部副作用。
+
+超时处理及经审批清理新增对象的步骤见 [ManifestBundle 就绪检查与回退清理](applications.md#manifestbundle-就绪检查与回退清理)。
+
+### 解除 Bundle 接管或卸载
+
+使用 `management` 角色的 `app_environment`，传入 `target`、`mode=preview` 和 `environmentAction=bundleDetach` 或 `bundleUninstall`。[核对全部绑定](applications.md#退出-manifestbundle-管理)后，由人工使用 `mode=apply`、原动作、目标、`reason` 和 `previewDigest` 提交。卸载须先用 `approval_request(mode=bundleUninstall)` 对同一摘要提案，执行时另传 `approvalDigest`。解除接管不会删除工作负载。
+
+### 登记 Pod 模板
+
+`artifact_register` 的请求可在 `target`、`releaseVersion` 和摘要镜像 `image` 之外携带 `podTemplate`。先检查 `app_inspect(view=permissions).canRegisterTemplate` 和镜像白名单。参见 [CI 示例与删除规则](applications.md#由-ci-登记模板)。未指定的字段继承上一次审批值，因此登记内容和审批提案中的生效模板可能不同。
 
 ### 紧急更新后重新确认基线
 

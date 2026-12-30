@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	v "agentcd/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -25,6 +27,13 @@ type operatorMockServer struct {
 	forceParams  []string
 	srv          *httptest.Server
 	client       dynamic.Interface
+}
+
+func cnpgMapper() meta.RESTMapper {
+	gv := schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
+	m := meta.NewDefaultRESTMapper([]schema.GroupVersion{gv})
+	m.Add(gv.WithKind("Cluster"), meta.RESTScopeNamespace)
+	return m
 }
 
 func deepMergeMap(dst, src M) M {
@@ -127,7 +136,7 @@ func TestOperatorCRPatchSSAOnlyTouchesWhitelistedFields(t *testing.T) {
 	os.cr = makeCNPGCluster("data", "orders-pg", "cr-uid-1", imgV1, "Cluster in healthy state", 1)
 	db.seedBinding(target, res("Cluster", "orders-pg"), v.BindingState{UID: "cr-uid-1"})
 
-	k := &Kubernetes{Client: os.client, DB: db}
+	k := &Kubernetes{Client: os.client, DB: db, Mapper: cnpgMapper()}
 	mf := &v.ManagedFieldsSpec{
 		ImagePath:  ".spec.imageName",
 		ConfigPath: ".spec.postgresql.parameters",
@@ -208,6 +217,54 @@ func TestOperatorCRPatchSSAOnlyTouchesWhitelistedFields(t *testing.T) {
 	}
 }
 
+func TestOperatorCRSettingsOwnership(t *testing.T) {
+	mf := &v.ManagedFieldsSpec{ImagePath: ".spec.imageName", ConfigPath: ".spec.postgresql.parameters"}
+	a := v.Action{Name: "orders-pg", APIVersion: "postgresql.cnpg.io/v1", ResourceKind: "Cluster", ManagedFields: mf}
+	owner := func(manager, operation string, keys M) M {
+		return M{"manager": manager, "operation": operation, "fieldsV1": M{
+			"f:spec": M{"f:postgresql": M{"f:parameters": keys}},
+		}}
+	}
+	atomic := owner("operator", "Update", M{})
+	granular := owner("operator", "Apply", M{"f:max_connections": M{}, "f:shared_buffers": M{}})
+	change := M{"max_connections": "300", "extra": "added"}
+	for _, tc := range []struct {
+		name   string
+		owners []any
+		delta  M
+		want   M
+	}{
+		{"first atomic update", []any{atomic}, change, M{"max_connections": "300", "shared_buffers": "256MB", "extra": "added"}},
+		{"image only leaves external map alone", []any{atomic}, nil, nil},
+		{"granular update", []any{granular}, change, change},
+		// Applying an empty granular map also produces a leaf entry. Other
+		// managers' per-key records disambiguate it from an atomic map.
+		{"empty granular owner", []any{owner("other", "Apply", M{}), granular}, change, change},
+		{"prior empty granular apply", []any{granular, owner("agentcd", "Apply", M{})}, change, change},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &obj{Object: makeCNPGCluster("data", a.Name, "uid", "db:v1", "Ready", 1)}
+			at[M](live.Object, "metadata")["managedFields"] = tc.owners
+			after := v.Patch{mf.ImagePath: "db:v2"}
+			if tc.delta != nil {
+				after[mf.ConfigPath] = tc.delta
+			}
+			fields := crApplyFields(live, "agentcd", mf, after)
+			payload, err := buildCRSSAPayload(a, live, "op", fields, allowedCRWritePaths(mf))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var patch obj
+			if err := json.Unmarshal(payload, &patch); err != nil {
+				t.Fatal(err)
+			}
+			if got := readCRPath(&patch, mf.ConfigPath); !v.JSONEqual(got, tc.want) {
+				t.Fatalf("SSA parameters = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOperatorCRReadyAdoptionAndStable(t *testing.T) {
 	os := newOperatorMockServer(t)
 	db := newSecPropStore()
@@ -215,7 +272,7 @@ func TestOperatorCRReadyAdoptionAndStable(t *testing.T) {
 	imgV1 := "ghcr.io/cloudnative-pg/postgresql:16.1@sha256:aaaa"
 	os.cr = makeCNPGCluster("data", "orders-pg", "cr-uid-1", imgV1, "Cluster in healthy state", 1)
 
-	k := &Kubernetes{Client: os.client, DB: db}
+	k := &Kubernetes{Client: os.client, DB: db, Mapper: cnpgMapper()}
 	rd := &v.CRReadinessSpec{
 		ImagePath: ".status.image",
 		Conditions: []v.CRCondition{
@@ -275,6 +332,25 @@ func TestOperatorCRReadyAdoptionAndStable(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, ref)
 	if err != nil || obs.Status != "Healthy" {
 		t.Fatalf("ObserveStable CR unexpected: obs=%+v err=%v", obs, err)
+	}
+
+	// Patrol receives an application without its image-only runtime catalog.
+	ciOnly := app
+	ciOnly.Versions = nil
+	if err := k.CheckStable(t.Context(), ciOnly, ref); err != nil {
+		t.Fatalf("image-only version failed stable check: %v", err)
+	}
+	configured := app
+	configured.Versions = []v.Artifact{
+		{Version: "a", Image: imgV1, Config: map[string]string{"missing": ""}},
+		{Version: "b", Image: imgV1, Config: map[string]string{"max_connections": "200"}},
+	}
+	picked, err := k.InspectAdoption(t.Context(), configured, "")
+	if err != nil || picked.Version != "b" {
+		t.Fatalf("expected only the version with matching managed keys, got %+v, %v", picked, err)
+	}
+	if err := k.CheckStable(t.Context(), ciOnly, picked); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("missing configuration declaration did not block stable check: %v", err)
 	}
 
 	// Unhealthy status fails CheckStable.
@@ -337,7 +413,9 @@ func TestPropertyOperatorCRSSAWhitelistAndPathSafety(t *testing.T) {
 
 		// Attempting to inject an un-whitelisted path in after MUST fail with 403 UNSUPPORTED_RESOURCE!
 		badAfter := v.Patch{imgPath: "db:v2", ".spec.replicas": int64(99)}
-		_, err := buildCRSSAPayload(act, "data", "op-1", badAfter, allowed)
+		live := &obj{}
+		live.SetNamespace("data")
+		_, err := buildCRSSAPayload(act, live, "op-1", badAfter, allowed)
 		var f *v.Error
 		if !errors.As(err, &f) || f.Code != v.CodeUnsupportedResource {
 			t.Fatalf("case=%d expected UNSUPPORTED_RESOURCE for un-whitelisted path, got %v", i, err)
@@ -345,7 +423,7 @@ func TestPropertyOperatorCRSSAWhitelistAndPathSafety(t *testing.T) {
 
 		// Valid whitelisted payload must contain ONLY imagePath (and cfgPath when present).
 		goodAfter := v.Patch{imgPath: "db:v2", cfgPath: M{"k": "v"}}
-		raw, err := buildCRSSAPayload(act, "data", "op-1", goodAfter, allowed)
+		raw, err := buildCRSSAPayload(act, live, "op-1", goodAfter, allowed)
 		if err != nil {
 			t.Fatalf("case=%d buildCRSSAPayload failed: %v", i, err)
 		}

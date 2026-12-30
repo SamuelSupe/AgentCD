@@ -165,7 +165,7 @@ func makePod(ns, name, podUID, rsName, rsUID, nodeName string, podLabels M, read
 	if nodeName != "" {
 		spec["nodeName"] = nodeName
 	}
-	return M{
+	pod := M{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": M{
 			"name": name, "namespace": ns, "uid": podUID, "labels": podLabels,
@@ -177,6 +177,19 @@ func makePod(ns, name, podUID, rsName, rsUID, nodeName string, podLabels M, read
 			"conditions": []any{M{"type": "Ready", "status": status}},
 		},
 	}
+	if ready {
+		setReadyContainerStatuses(pod)
+	}
+	return pod
+}
+
+func setReadyContainerStatuses(pod M) {
+	var statuses []any
+	for _, raw := range pod["spec"].(M)["containers"].([]any) {
+		ct := raw.(M)
+		statuses = append(statuses, M{"name": ct["name"], "image": ct["image"], "imageID": "sha256:runtime", "ready": true, "state": M{"running": M{}}})
+	}
+	pod["status"].(M)["containerStatuses"] = statuses
 }
 
 func makeRS(ns, name, rsUID, depName, depUID string) M {
@@ -407,15 +420,21 @@ func TestProperty_INV_SVC_PRESERVE_INPLACE(t *testing.T) {
 
 func TestSinglePortReleaseChecksNamedTargetsAcrossServices(t *testing.T) {
 	km := newIssue1KubeMock(t)
-	k := &Kubernetes{Client: km.client, DB: newSecPropStore()}
+	db := newSecPropStore()
+	k := &Kubernetes{Client: km.client, DB: db}
 	target := v.Target{Namespace: "shop", App: "shipping"}
+	db.seedBinding(target, res("Deployment", "green"), v.BindingState{UID: "dep-green"})
 	containers := []any{
 		M{"name": "sidecar", "ports": []any{M{"name": "metrics", "protocol": "TCP", "containerPort": int64(8080)}}},
-		M{"name": "app", "ports": []any{M{"name": "web", "protocol": "TCP", "containerPort": int64(8080)}}},
+		M{"name": "app", "image": "shipping:v1", "ports": []any{M{"name": "web", "protocol": "TCP", "containerPort": int64(8080)}}},
 	}
 	km.put("deployments", "green", M{"apiVersion": "apps/v1", "kind": "Deployment",
-		"metadata": M{"name": "green"}, "spec": M{"template": M{"spec": M{"containers": containers}}}})
-	km.put("pods", "green", makePod("shop", "green", "pod", "rs", "rs-id", "node", M{appLabel: "shipping", trackLabel: "green"}, true))
+		"metadata": M{"name": "green", "uid": "dep-green"}, "spec": M{"template": M{"spec": M{"containers": containers}}}})
+	km.put("replicasets", "rs", makeRS("shop", "rs", "rs-id", "green", "dep-green"))
+	pod := makePod("shop", "green", "pod", "rs", "rs-id", "node", M{appLabel: "shipping", trackLabel: "green"}, true)
+	pod["spec"].(M)["containers"] = containers
+	setReadyContainerStatuses(pod)
+	km.put("pods", "green", pod)
 	frontend := func(name, kind string, targetPort any) {
 		km.put("services", name, M{"apiVersion": "v1", "kind": "Service",
 			"metadata": M{"name": name, "namespace": "shop", "uid": name, "resourceVersion": "1"},
@@ -428,7 +447,7 @@ func TestSinglePortReleaseChecksNamedTargetsAcrossServices(t *testing.T) {
 		act := v.Action{Type: "service", Name: name, Track: "green", Port: 80, TargetPort: 8080}
 		task := &Task{
 			Target: target, Action: act, ApplicationContainer: "app",
-			Release:    &v.ReleaseRecord{Candidate: v.VersionRef{Slot: v.Slot{Deployment: "green"}}},
+			Release:    &v.ReleaseRecord{Candidate: v.VersionRef{Image: "shipping:v1", Slot: v.Slot{Deployment: "green", Track: "green"}}},
 			Protect:    &v.Availability{Services: []string{"internal", "public"}, MinReady: 1},
 			DrainPorts: map[string][]v.PortSpec{"internal": act.EffectivePorts(), "public": act.EffectivePorts()},
 		}
@@ -985,6 +1004,7 @@ func TestMultiServicePreflightVerifyGatePreviewAndPostPromotion(t *testing.T) {
 	for _, pn := range []string{"pg1", "pg2"} {
 		p := km.get("pods", pn)
 		at[[]any](at[M](p, "spec"), "containers")[0].(M)["image"] = imgV2
+		setReadyContainerStatuses(p)
 		km.put("pods", pn, p)
 	}
 	refV2 := v.VersionRef{Version: "v2", Image: imgV2, Replicas: 2, Slot: app.Slots[1]} // Adopted == nil!

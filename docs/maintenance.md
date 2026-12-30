@@ -4,6 +4,10 @@ Keep consuming events after a release. Each subscription has its own checkpoint.
 
 ## Retention policy
 
+`ManifestBundle.spec.retention` also governs registration, periodic compaction and capacity warnings in `retention_status`. Stable and previous versions, unexpired reviews and in-flight work protect their referenced versions. After eviction the archived identity permits registration of the same version only with its original repository and digest. Restoring an older version also requires a verifiable promotion history.
+
+Only one DeliveryApplication or ManifestBundle can manage a namespace and application name. The first registration records the catalog owner. Deleting the declaration alone leaves that ownership in place. Use the original manager's uninstall or detach flow before handoff. Bundle planning, adoption, repair and rollback check the registered repository and digest. Using an existing registration after changing repositories returns `ARTIFACT_CONFLICT`. Patrol reports `BUNDLE_OBSERVATION_FAILED`. To restore an older version, restore its registered repository first.
+
 Merge the necessary fields into `DeliveryApplication.spec`. These are the defaults. See the [catalog example](../examples/applications/catalog.yaml).
 
 ```yaml

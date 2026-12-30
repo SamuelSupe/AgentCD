@@ -130,7 +130,7 @@ def reach(record, goal):
     cursor = ""
     end = time.monotonic() + 300
     while time.monotonic() < end:
-        observed = http(f"runs/{rid}/watch?waitSeconds=6" + ("&cursor=" + cursor if cursor else ""))
+        observed = http(f"runs/{rid}/watch?waitSeconds=6" + ("&cursor=" + cursor if cursor else ""), poll=True)
         cursor = observed["cursor"]
         if observed["finished"] or observed["runState"] in (goal, "Paused", "Failed"):
             detailed = run(rid)

@@ -4,6 +4,10 @@
 
 ## 保留策略
 
+`ManifestBundle.spec.retention` 同样控制动态登记、定期整理和 `retention_status` 的容量预警。稳定版、前一版、有效审批与在途任务引用的版本受保护。移出活动目录后仍保留版本与制品摘要的绑定。同一版本只能用原仓库和原摘要重新登记。回退到更早版本还须有可核验的历史晋级记录。
+
+同一命名空间和应用名只能由 DeliveryApplication 或 ManifestBundle 中的一方管理。第一次登记版本就会记录目录归属。单独删除声明不会把已有目录转给另一方。交接前应按原管理方式完成卸载或解除接管。Bundle 预览、接管、修复和回退会核对登记的仓库与摘要。修改仓库后，沿用旧登记会返回 `ARTIFACT_CONFLICT`，巡检会记录 `BUNDLE_OBSERVATION_FAILED`。需要恢复旧版本时，先恢复其登记仓库。
+
 由管理员将下面的字段合并到已有 `DeliveryApplication.spec`。应用声明和示例权限见 [catalog](../../examples/applications/catalog.yaml)。以下为默认值，可以只写需要调整的字段。
 
 ```yaml

@@ -80,7 +80,7 @@ func (f *rebaselineFixture) rollout(rev, image, pin string) {
 			pod["status"].(M)["initContainerStatuses"] = []any{M{"name": f.initName, "image": "shop:fetch", "imageID": "sha256:fetch", "state": M{"terminated": M{"exitCode": int64(0), "reason": "Completed"}}}}
 		}
 		pod["status"].(M)["podIP"] = ip
-		pod["status"].(M)["containerStatuses"] = []any{M{"name": "gateway", "ready": true, "state": M{"running": M{}}, "imageID": "sha256:first"}}
+		pod["status"].(M)["containerStatuses"] = []any{M{"name": "gateway", "image": image, "ready": true, "state": M{"running": M{}}, "imageID": "sha256:first"}}
 		f.put("pods", n, pod)
 		endpoints = append(endpoints, M{"conditions": M{"ready": true}, "addresses": []any{ip}, "targetRef": M{"kind": "Pod", "name": n, "uid": id}})
 	}

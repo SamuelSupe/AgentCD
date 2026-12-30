@@ -3,7 +3,6 @@ package executor
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -116,33 +115,50 @@ func (k *Kubernetes) matchingNodes(ctx context.Context, selector map[string]stri
 	return out
 }
 
-func daemonPodMatchesTemplate(ds, pod *obj, contName, wantImage string, wantEnvFrom any, wantRev string) bool {
+type daemonPodTarget struct {
+	container, image, revision, generation string
+	envFrom                                any
+}
+
+func daemonTarget(ds *obj, name string, restoring bool) daemonPodTarget {
+	ct := container(ds, name, true)
+	target := daemonPodTarget{
+		container: at[string](ct, "name"),
+		image:     at[string](ct, "image"),
+		envFrom:   ct["envFrom"],
+		revision:  cmp.Or(textAt(ds, "status", "updateRevision"), ds.GetAnnotations()["agentcd.io/target-revision"]),
+	}
+	// Restoring a previous template creates a new generation. Untouched
+	// Pods already running that template still have their original number.
+	if !restoring && ds.GetGeneration() > 0 {
+		target.generation = strconv.FormatInt(ds.GetGeneration(), 10)
+	}
+	return target
+}
+
+func (target daemonPodTarget) matches(pod *obj) bool {
 	if pod == nil || del(pod) {
 		return false
 	}
-	ct := podContainer(pod, contName, "spec", "containers")
-	if ct == nil {
+	ct := podContainer(pod, target.container, "spec", "containers")
+	if ct == nil || at[string](ct, "image") != target.image {
 		return false
 	}
-	if wantImage != "" && at[string](ct, "image") != wantImage {
+	if !v.JSONEqual(ct["envFrom"], target.envFrom) {
 		return false
 	}
-	if wantEnvFrom != nil || ct["envFrom"] != nil {
-		if !v.JSONEqual(ct["envFrom"], wantEnvFrom) {
-			return false
-		}
+	labels := pod.GetLabels()
+	if target.revision != "" && labels["controller-revision-hash"] != target.revision {
+		return false
 	}
-	if wantRev != "" {
-		if pod.GetLabels()["controller-revision-hash"] != wantRev {
-			return false
-		}
-	}
-	if podGen := pod.GetLabels()["pod-template-generation"]; podGen != "" && ds.GetGeneration() > 0 {
-		if podGen != strconv.FormatInt(ds.GetGeneration(), 10) {
-			return false
-		}
-	}
-	return true
+	gen := labels["pod-template-generation"]
+	return gen == "" || target.generation == "" || gen == target.generation
+}
+
+// A starting Pod already consumes a wave slot but must not count as ready
+// until its running container matches the template.
+func (target daemonPodTarget) ready(pod *obj) bool {
+	return podReady(pod) && target.matches(pod) && verifyPodRuntimeImage(pod, target.container, target.image)
 }
 
 func daemonWaveResult(waveName string, targetNodes, upgraded int, failed []string) M {
@@ -173,6 +189,7 @@ func (k *Kubernetes) prepareDaemonWave(ctx context.Context, t *Task) {
 	ds := k.mustGet(ctx, t.Target, r)
 	c.Ensure(!del(ds), drift(r, "DaemonSet is being deleted"))
 	c.Ensure(daemonStrategyType(ds) == "OnDelete", v.Err(409, v.CodeUnsupportedResource, "DaemonSet updateStrategy.type must be OnDelete before wave rollout"))
+	verifyExpected(ds, r, t.Expected)
 	waveName := cmp.Or(a.Wave.Name, "wave")
 	t.Op.ObservedUID = uid(ds)
 	t.Op.Change = &v.Change{
@@ -182,11 +199,6 @@ func (k *Kubernetes) prepareDaemonWave(ctx context.Context, t *Task) {
 		Before:   v.Patch{"wave": waveName},
 		After:    v.Patch{"wave": waveName},
 	}
-}
-
-type waveInFlight struct {
-	oldUID string
-	oldRev string
 }
 
 // execDaemonWave executes one aggregate wave step on an OnDelete DaemonSet:
@@ -202,23 +214,41 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	c.Ensure(!del(ds), drift(r, "DaemonSet is being deleted"))
 	c.Ensure(t.Op.ObservedUID == "" || uid(ds) == t.Op.ObservedUID, drift(r, "DaemonSet UID changed"))
 	c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy.type is no longer OnDelete"))
+	verifyExpected(ds, r, t.Expected)
 
-	contName := cmp.Or(a.Container, t.ApplicationContainer)
-	ct := container(ds, contName, true)
-	contName = at[string](ct, "name")
-	templateImage := at[string](ct, "image")
-	wantImage := c.Pick(t.InRestore, templateImage, cmp.Or(a.Image, templateImage))
-	wantEnvFrom := ct["envFrom"]
-	wantRev := cmp.Or(textAt(ds, "status", "updateRevision"), ds.GetAnnotations()["agentcd.io/target-revision"])
+	target := daemonTarget(ds, cmp.Or(a.Container, t.ApplicationContainer), t.InRestore)
+	c.Ensure(t.InRestore || a.Image == "" || a.Image == target.image, drift(r, "DaemonSet template image changed before wave rollout"))
+	generation := ds.GetGeneration()
 	wave := *a.Wave
 	maxUnavail := max(1, wave.MaxUnavailable)
 
-	pods := k.daemonPods(ctx, t.Target, ds)
-	byNode := map[string][]*obj{}
-	for i := range pods {
-		if node := textAt(&pods[i], "spec", "nodeName"); node != "" {
-			byNode[node] = append(byNode[node], &pods[i])
+	pollInterval := k.wavePollInterval()
+	podsByNode := func() map[string][]*obj {
+		pods := k.daemonPods(ctx, t.Target, ds)
+		out := map[string][]*obj{}
+		for i := range pods {
+			if node := textAt(&pods[i], "spec", "nodeName"); node != "" {
+				out[node] = append(out[node], &pods[i])
+			}
 		}
+		return out
+	}
+	byNode := podsByNode()
+	refresh := func() {
+		ds = k.mustGet(ctx, t.Target, r)
+		c.Ensure(!del(ds) && (t.Op.ObservedUID == "" || uid(ds) == t.Op.ObservedUID), drift(r, "DaemonSet changed during wave rollout"))
+		c.Ensure(ds.GetGeneration() == generation, drift(r, "DaemonSet template changed during wave rollout"))
+		c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy changed during wave rollout"))
+		byNode = podsByNode()
+	}
+	// After a restart a deleted Pod may not yet have a scheduled successor.
+	// Do not compute a smaller wave from that transient list.
+	for len(byNode) < int(integer(ds, "status", "desiredNumberScheduled")) {
+		ensureUnk(!t.ProbeOnly, "DaemonSet wave cannot be verified while Pods are missing")
+		if !until(ctx, pollInterval) {
+			c.Check(ctx.Err())
+		}
+		refresh()
 	}
 
 	var allowedNodes map[string]bool
@@ -234,52 +264,57 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	}
 	slices.Sort(candidates)
 
-	nodeUpgraded := func(node string, nodePods []*obj, flight *waveInFlight) bool {
-		for _, p := range nodePods {
-			if flight != nil && uid(p) == flight.oldUID {
+	nodeUpgraded := func(node string, oldUID string) bool {
+		// A Pod changed in place may already carry the target revision.
+		// Its replacement needs a new UID and the actual target container.
+		for _, p := range byNode[node] {
+			if oldUID != "" && uid(p) == oldUID {
 				continue
 			}
-			if flight != nil && flight.oldRev != "" {
-				if curRev := p.GetLabels()["controller-revision-hash"]; curRev != "" && curRev == flight.oldRev {
-					continue
-				}
-			}
-			if podReady(p) && daemonPodMatchesTemplate(ds, p, contName, wantImage, wantEnvFrom, wantRev) {
+			if target.ready(p) {
 				return true
 			}
 		}
 		return false
 	}
 
-	var alreadyUp, needUp []string
-	for _, node := range candidates {
-		if nodeUpgraded(node, byNode[node], nil) {
-			alreadyUp = append(alreadyUp, node)
-		} else {
-			needUp = append(needUp, node)
+	if !t.InRestore && t.Expected != nil {
+		// The previous votes can predate a restart or a Pod replacement.
+		// Check their evidence again before this wave can delete any Pod.
+		ready := make(map[string]bool, len(byNode))
+		for node := range byNode {
+			if nodeUpgraded(node, "") {
+				ready[node] = true
+			}
 		}
+		k.checkCompletedWaves(ctx, t.Expected, ds, ready)
 	}
-
-	targetNodes := make([]string, 0, len(candidates))
-	if wave.Percent > 0 && wave.Percent < 100 && len(candidates) > 0 {
+	targetNodes := candidates
+	// Percent is a cumulative forward target. During rollback, Pods that
+	// never changed must not consume the quota and hide upgraded nodes.
+	if !t.InRestore && wave.Percent > 0 && wave.Percent < 100 && len(candidates) > 0 {
+		var alreadyUp, starting, needUp []string
+		for _, node := range candidates {
+			switch {
+			case nodeUpgraded(node, ""):
+				alreadyUp = append(alreadyUp, node)
+			case slices.ContainsFunc(byNode[node], target.matches):
+				// A replacement still starting after a restart occupies a
+				// slot, but cannot complete the wave until it is Ready.
+				starting = append(starting, node)
+			default:
+				needUp = append(needUp, node)
+			}
+		}
 		wantCount := max(1, int(math.Ceil(float64(len(candidates))*float64(wave.Percent)/100.0)))
-		wantCount = min(wantCount, len(candidates))
-		for _, n := range alreadyUp {
-			if len(targetNodes) < wantCount {
-				targetNodes = append(targetNodes, n)
-			}
-		}
-		for _, n := range needUp {
-			if len(targetNodes) < wantCount {
-				targetNodes = append(targetNodes, n)
-			}
-		}
+		targetNodes = slices.Concat(alreadyUp, starting, needUp)[:min(wantCount, len(candidates))]
 		slices.Sort(targetNodes)
-	} else {
-		targetNodes = candidates
 	}
 
 	if len(targetNodes) == 0 {
+		// A workload with no scheduled nodes has nothing to roll. A missed
+		// selector on an active fleet cannot count as a healthy canary.
+		c.Ensure(t.InRestore || len(byNode) == 0, v.Err(409, "NOT_READY", "DaemonSet wave selector has no matching Pods"))
 		Succeed(&t.Op, daemonWaveResult(wave.Name, 0, 0, nil))
 		return
 	}
@@ -287,16 +322,18 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	upgraded := map[string]bool{}
 	pending := make([]string, 0, len(targetNodes))
 	for _, n := range targetNodes {
-		if nodeUpgraded(n, byNode[n], nil) {
+		if nodeUpgraded(n, "") {
 			upgraded[n] = true
 		} else {
 			pending = append(pending, n)
 		}
 	}
 
-	inFlight := map[string]waveInFlight{}
+	// A probe may confirm completion from the current snapshot. Only the
+	// worker may wait for replacements or start additional Pod deletions.
+	ensureUnk(!t.ProbeOnly || len(pending) == 0, "DaemonSet wave Pods are not yet ready on the target template")
+	inFlight := map[string]string{}
 	failed := map[string]bool{}
-	pollInterval := k.wavePollInterval()
 	completed := false
 	defer func() {
 		if !completed && t.Op.Result == nil {
@@ -309,54 +346,65 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 		}
 	}()
 
-	for len(pending) > 0 || len(inFlight) > 0 {
-		// 1. Refresh DaemonSet & Pods on subsequent iterations (or after deleting pods).
-		if len(inFlight) > 0 {
-			ds = k.mustGet(ctx, t.Target, r)
-			c.Ensure(!del(ds) && (t.Op.ObservedUID == "" || uid(ds) == t.Op.ObservedUID), drift(r, "DaemonSet changed during wave rollout"))
-			c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy changed during wave rollout"))
-			pods = k.daemonPods(ctx, t.Target, ds)
-			byNode = map[string][]*obj{}
-			for i := range pods {
-				if node := textAt(&pods[i], "spec", "nodeName"); node != "" {
-					byNode[node] = append(byNode[node], &pods[i])
-				}
-			}
-			for node, fl := range inFlight {
-				f := fl
-				if nodeUpgraded(node, byNode[node], &f) {
+	for first := true; len(pending) > 0 || len(inFlight) > 0; first = false {
+		if !first {
+			refresh()
+			for node, oldUID := range inFlight {
+				if nodeUpgraded(node, oldUID) {
 					upgraded[node] = true
 					delete(inFlight, node)
 				}
 			}
 		}
 
-		// 2. Dispatch deletions up to maxUnavailable.
+		// Include missing Pods and disruptions that predate this invocation.
+		// An unavailable old Pod may itself need replacement to recover.
+		ready := func(node string) bool {
+			return slices.ContainsFunc(byNode[node], func(p *obj) bool {
+				ct := podContainer(p, target.container, "spec", "containers")
+				return podReady(p) && verifyPodRuntimeImage(p, target.container, at[string](ct, "image"))
+			})
+		}
+		unavailable := max(0, int(integer(ds, "status", "desiredNumberScheduled"))-len(byNode))
+		for node := range byNode {
+			if _, replacing := inFlight[node]; replacing || !ready(node) {
+				unavailable++
+			}
+		}
 		dispatched := false
 		for len(pending) > 0 && len(inFlight) < maxUnavail {
+			if unavailable >= maxUnavail {
+				i := slices.IndexFunc(pending, func(node string) bool { return !ready(node) })
+				if i < 0 {
+					break
+				}
+				pending[0], pending[i] = pending[i], pending[0]
+			}
 			node := pending[0]
 			pending = pending[1:]
-			if nodeUpgraded(node, byNode[node], nil) {
+			if nodeUpgraded(node, "") {
 				upgraded[node] = true
 				continue
 			}
 			// Find the old Pod on this node to delete.
 			var oldPod *obj
 			for _, p := range byNode[node] {
-				if !del(p) && !daemonPodMatchesTemplate(ds, p, contName, wantImage, wantEnvFrom, wantRev) {
+				if !del(p) && !target.matches(p) {
 					oldPod = p
 					break
 				}
 			}
 			if oldPod == nil {
 				// Pod may already be deleting or recreating; track in-flight to await readiness.
-				inFlight[node] = waveInFlight{}
+				inFlight[node] = ""
 				dispatched = true
 				continue
 			}
 			c.Ensure(!isProtectedKindOrResource(oldPod.GetKind(), ""), v.Err(403, v.CodeProtectedResource, "refusing to delete protected resource"))
+			if ready(node) {
+				unavailable++
+			}
 			oldUID := uid(oldPod)
-			oldRev := oldPod.GetLabels()["controller-revision-hash"]
 			derr := k.client(t.Target, "Pod").Delete(ctx, oldPod.GetName(), metav1.DeleteOptions{
 				Preconditions: &metav1.Preconditions{UID: new(oldPod.GetUID())},
 			})
@@ -372,7 +420,7 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 					c.Check(derr)
 				}
 			}
-			inFlight[node] = waveInFlight{oldUID: oldUID, oldRev: oldRev}
+			inFlight[node] = oldUID
 			dispatched = true
 		}
 
@@ -455,12 +503,8 @@ func (k *Kubernetes) inspectDaemonAdoption(ctx context.Context, app v.Applicatio
 	}
 
 	pods := k.daemonPods(ctx, t, ds)
-	for i := range pods {
-		pod := &pods[i]
-		c.Ensure(podReady(pod), adoptErr(r, fmt.Sprintf("DaemonSet Pod %s is not ready", pod.GetName())))
-		pct := podContainer(pod, app.Container, "spec", "containers")
-		c.Ensure(pct != nil && at[string](pct, "image") == ref.Image && (ref.ConfigMap == "" || unprefixedConfig(pct) == ref.ConfigMap), adoptErr(r, fmt.Sprintf("DaemonSet Pod %s image or config does not match version", pod.GetName())))
-	}
+	issue := stablePodIssue(ds, pods, app, ref)
+	c.Ensure(issue == "", adoptErr(r, issue))
 
 	ref.Slot = v.Slot{Deployment: dsName, Track: "daemon"}
 	state := &v.Adoption{Resources: []v.Baseline{baseline(r, ds)}}
@@ -495,6 +539,8 @@ func (k *workloadView) checkDaemonStable(ctx context.Context, app v.Application,
 		c.Ensure(matchesConfig(cfg, ref.ConfigDigest), drift(cmRes, "stable ConfigMap changed"))
 	}
 	c.Ensure(daemonStableReady(o), drift(r, "stable DaemonSet is not ready"))
+	issue := stablePodIssue(o, k.daemonPods(ctx, t, o), app, ref)
+	c.Ensure(issue == "", drift(r, issue))
 }
 
 func (k *Kubernetes) observeDaemonStable(ctx context.Context, app v.Application, ref v.VersionRef) stableCheck {
@@ -519,15 +565,9 @@ func (k *Kubernetes) observeDaemonStable(ctx context.Context, app v.Application,
 	}
 	x.diff(daemonStrategyType(o) != "OnDelete", r, o, "updateStrategy", "OnDelete", daemonStrategyType(o), false, false)
 	x.diff(!daemonStableReady(o), r, o, "readiness", "ready", "not ready", false, true)
+	x.observeConfig(ctx)
 
-	pods := k.daemonPods(ctx, app.Target, o)
-	readyMap := map[string]string{}
-	for i := range pods {
-		if podReady(&pods[i]) {
-			readyMap[uid(&pods[i])] = textAt(&pods[i], "spec", "nodeName")
-		}
-	}
-	x.runningStatefulPods(r, o, readyMap, pods)
+	x.runningStatefulPods(r, o, k.daemonPods(ctx, app.Target, o))
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
 }
@@ -551,7 +591,47 @@ func (k *Kubernetes) verifyDaemonGate(ctx context.Context, r *v.Run) {
 	act := r.Plan.Steps[idx].Action
 	ds := k.mustGet(ctx, r.Target, act.Resource())
 	c.Ensure(!del(ds) && daemonStrategyType(ds) == "OnDelete", drift(act.Resource(), "DaemonSet changed while waiting at wave gate"))
-	if latestWave.ObservedUID != "" {
-		c.Ensure(uid(ds) == latestWave.ObservedUID, drift(act.Resource(), "DaemonSet UID changed while waiting at wave gate"))
+	name := act.Container
+	for _, step := range r.Plan.Steps[:idx] {
+		if step.Action.Type == "daemonPatch" && step.Action.Name == act.Name {
+			name = step.Action.Container
+		}
+	}
+	target := daemonTarget(ds, name, false)
+	ready := map[string]bool{}
+	for _, pod := range k.daemonPods(ctx, r.Target, ds) {
+		node := textAt(&pod, "spec", "nodeName")
+		if node != "" && target.ready(&pod) {
+			ready[node] = true
+		}
+	}
+	k.checkCompletedWaves(ctx, r, ds, ready)
+}
+
+func (k *Kubernetes) checkCompletedWaves(ctx context.Context, r *v.Run, ds *obj, ready map[string]bool) {
+	for _, a := range r.Steps {
+		if a.Manual || a.UndoOf != "" || a.State != v.Succeeded || a.Type != "daemonWave" {
+			continue
+		}
+		i := slices.IndexFunc(r.Plan.Steps, func(s v.Step) bool { return s.ID == a.StepID })
+		c.Ensure(i >= 0, v.Err(409, "NOT_READY", "DaemonSet wave step not found in plan"))
+		act := r.Plan.Steps[i].Action
+		c.Ensure(act.Name == ds.GetName() && (a.ObservedUID == "" || uid(ds) == a.ObservedUID), drift(act.Resource(), "DaemonSet changed while waiting at wave gate"))
+		want, ok := c.ExactInt(a.Result["targetNodes"])
+		c.Ensure(ok && want >= 0 && act.Wave != nil && valueInt(a.Result["upgraded"]) == want, v.Err(409, "NOT_READY", "DaemonSet wave completion evidence is incomplete"))
+		var allowed map[string]bool
+		if len(act.Wave.NodeSelector) > 0 {
+			c.Ensure(want > 0 || integer(ds, "status", "desiredNumberScheduled") == 0, v.Err(409, "NOT_READY", "DaemonSet wave selector has no matching Pods"))
+			allowed = k.matchingNodes(ctx, act.Wave.NodeSelector)
+		} else if act.Wave.Percent == 100 {
+			want = max(want, int(integer(ds, "status", "desiredNumberScheduled")))
+		}
+		have := 0
+		for node := range ready {
+			if allowed == nil || allowed[node] {
+				have++
+			}
+		}
+		c.Ensure(have >= want, v.Err(409, "NOT_READY", "DaemonSet wave readiness changed while waiting"))
 	}
 }

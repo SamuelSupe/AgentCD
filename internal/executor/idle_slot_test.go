@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	v "agentcd/api/v1alpha1"
+	"agentcd/internal/workflow"
 )
 
 func seedManagedSlot(f *issue1KubeMock, db *secPropStore, app v.Application, slot v.Slot, uidStr, image string, replicas int64, ready bool) {
@@ -54,6 +55,8 @@ func seedOfficialService(f *issue1KubeMock, db *secPropStore, app v.Application,
 		uidStr := "pod-uid-" + name
 		podLabels := M{appLabel: app.Target.App, trackLabel: track, instanceLabel: depName}
 		pod := makePod(app.Target.Namespace, name, uidStr, rsName, "rs-uid-"+track, "node-1", podLabels, true)
+		pod["spec"].(M)["containers"] = sliceAt(&obj{Object: f.get("deployments", depName)}, "spec", "template", "spec", "containers")
+		setReadyContainerStatuses(pod)
 		pod["status"].(M)["podIP"] = fmt.Sprintf("10.1.0.%d", i+1)
 		f.put("pods", name, pod)
 		endpoints = append(endpoints, M{"conditions": M{"ready": true}, "addresses": []any{fmt.Sprintf("10.1.0.%d", i+1)}, "targetRef": M{"kind": "Pod", "name": name, "uid": uidStr}})
@@ -119,6 +122,7 @@ func TestScaleIdleSlotSafetyAndColdRollbackVerification(t *testing.T) {
 		Target:               app.Target,
 		InRestore:            true,
 		Release:              &v.ReleaseRecord{Stable: &oldStable, Candidate: stable},
+		Expected:             &v.Run{Plan: v.Plan{Steps: []v.Step{{ID: "candidate", Action: workflow.StableActions(app, stable)[0]}}}},
 		Protect:              &v.Availability{Service: app.Service, MinReady: 2},
 		Action:               v.Action{Type: "scale", Name: "blue", Replicas: new(2)},
 		Op:                   v.Operation{ID: "op-cold-scale"},

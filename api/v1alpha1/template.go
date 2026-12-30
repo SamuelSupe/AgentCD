@@ -1,5 +1,34 @@
 package v1alpha1
 
+// ArtifactPodTemplate is a bounded overlay on a Deployment's main container.
+// It never accepts raw Pod specs, arbitrary probe handlers or volume sources.
+type ArtifactPodTemplate struct {
+	Env                           map[string]string  `json:"env,omitempty"`
+	Resources                     *TemplateResources `json:"resources,omitempty"`
+	StartupProbe                  *HTTPStartupProbe  `json:"startupProbe,omitempty"`
+	ReadinessProbe                *HTTPStartupProbe  `json:"readinessProbe,omitempty"`
+	LivenessProbe                 *HTTPStartupProbe  `json:"livenessProbe,omitempty"`
+	TerminationGracePeriodSeconds int                `json:"terminationGracePeriodSeconds,omitempty"`
+	Remove                        *TemplateRemoval   `json:"remove,omitempty"`
+}
+
+// TemplateRemoval identifies previously reviewed settings to clear in both
+// slots as each is reused. An omitted setting still inherits its last value.
+type TemplateRemoval struct {
+	Env                           []string `json:"env,omitempty"`
+	Requests                      []string `json:"requests,omitempty"`
+	Limits                        []string `json:"limits,omitempty"`
+	StartupProbe                  bool     `json:"startupProbe,omitempty"`
+	ReadinessProbe                bool     `json:"readinessProbe,omitempty"`
+	LivenessProbe                 bool     `json:"livenessProbe,omitempty"`
+	TerminationGracePeriodSeconds bool     `json:"terminationGracePeriodSeconds,omitempty"`
+}
+
+type TemplateResources struct {
+	Requests map[string]string `json:"requests,omitempty"`
+	Limits   map[string]string `json:"limits,omitempty"`
+}
+
 // TemplatePolicy explicitly names the additions that can be confirmed on
 // the main container. It does not instruct AgentCD to patch a workload.
 type TemplatePolicy struct {
@@ -58,6 +87,8 @@ func (m TelemetryMount) Equal(other TelemetryMount) bool {
 // TemplateBinding remains part of a stable version after the declaration
 // changes. It stores public configuration and identity, never Secret data.
 type TemplateBinding struct {
+	PodTemplate *ArtifactPodTemplate `json:"podTemplate,omitempty"`
+
 	Policy              TemplatePolicy `json:"policy"`
 	SecretUID           string         `json:"secretUid,omitempty"`
 	ProbeDigest         string         `json:"probeDigest,omitempty"`

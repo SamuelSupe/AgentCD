@@ -472,6 +472,7 @@ func TestRestoreOrderAndHasRestorableWriteStatefulDaemonBundle(t *testing.T) {
 			WorkloadKind:      v.WorkloadStatefulSet,
 			DataCompatibility: v.DataCompatibilityBackwardCompatible,
 			RollbackScope:     v.RollbackScopeInPlaceCompatibleOnly,
+			Stable:            &v.VersionRef{Slot: v.Slot{Deployment: "redis"}},
 		},
 		Steps: []v.Attempt{
 			mkAttempt("cfg-new", "config", "ConfigMap", "redis-cfg-v2", true),
@@ -483,22 +484,22 @@ func TestRestoreOrderAndHasRestorableWriteStatefulDaemonBundle(t *testing.T) {
 	if !HasRestorableWrite(stsBC) {
 		t.Fatal("backwardCompatible StatefulSet should have restorable write")
 	}
-	if got, want := RestoreOrder(stsBC), []string{"part-2", "part-4", "patch-1", "cfg-new"}; !slices.Equal(got, want) {
+	if got, want := RestoreOrder(stsBC), []string{"part-2", "part-4", "patch-1", "readyStable:redis", "cfg-new"}; !slices.Equal(got, want) {
 		t.Fatalf("StatefulSet RestoreOrder = %v, want %v", got, want)
 	}
 
 	// 3. backwardCompatible CustomResource: restores crPatch.
 	crBC := &v.Run{
-		Release: &v.ReleaseRecord{WorkloadKind: v.WorkloadCustomResource, DataCompatibility: v.DataCompatibilityBackwardCompatible},
+		Release: &v.ReleaseRecord{WorkloadKind: v.WorkloadCustomResource, DataCompatibility: v.DataCompatibilityBackwardCompatible, Stable: &v.VersionRef{Slot: v.Slot{Deployment: "orders-pg"}}},
 		Steps:   []v.Attempt{mkAttempt("cr-1", "crPatch", "Cluster", "orders-pg", false)},
 	}
-	if !HasRestorableWrite(crBC) || !slices.Equal(RestoreOrder(crBC), []string{"cr-1"}) {
+	if !HasRestorableWrite(crBC) || !slices.Equal(RestoreOrder(crBC), []string{"cr-1", "readyStable:orders-pg"}) {
 		t.Fatalf("backwardCompatible CR RestoreOrder = %v", RestoreOrder(crBC))
 	}
 
 	// 4. DaemonSet: restore template (daemonPatch) + affected waves in reverse order + created ConfigMap last.
 	dsRun := &v.Run{
-		Release: &v.ReleaseRecord{WorkloadKind: v.WorkloadDaemonSet, Strategy: v.StrategyWave},
+		Release: &v.ReleaseRecord{WorkloadKind: v.WorkloadDaemonSet, Strategy: v.StrategyWave, Stable: &v.VersionRef{Slot: v.Slot{Deployment: "fluent-bit"}}},
 		Steps: []v.Attempt{
 			mkAttempt("cfg-ds", "config", "ConfigMap", "fb-v2", true),
 			mkAttempt("ds-patch", "daemonPatch", "DaemonSet", "fluent-bit", false),
@@ -509,8 +510,17 @@ func TestRestoreOrderAndHasRestorableWriteStatefulDaemonBundle(t *testing.T) {
 	if !HasRestorableWrite(dsRun) {
 		t.Fatal("DaemonSet should have restorable write")
 	}
-	if got, want := RestoreOrder(dsRun), []string{"ds-patch", "wave-2", "wave-1", "cfg-ds"}; !slices.Equal(got, want) {
+	if got, want := RestoreOrder(dsRun), []string{"ds-patch", "wave-2", "wave-1", "readyStable:fluent-bit", "cfg-ds"}; !slices.Equal(got, want) {
 		t.Fatalf("DaemonSet RestoreOrder = %v, want %v", got, want)
+	}
+	// A failed first wave may have replaced Pods even before it saw a
+	// single Ready successor. An unsent attempt has no such effects.
+	for _, state := range []string{v.Failed, v.Cancelled} {
+		dsRun.Steps[2].State, dsRun.Steps[2].Sent = state, true
+		dsRun.Steps[3].State, dsRun.Steps[3].Sent = state, false
+		if got, want := RestoreOrder(dsRun), []string{"ds-patch", "wave-1", "readyStable:fluent-bit", "cfg-ds"}; !slices.Equal(got, want) {
+			t.Fatalf("DaemonSet %s wave RestoreOrder = %v, want %v", state, got, want)
+		}
 	}
 
 	// 5. ManifestBundle: single reverse bundleApply op.

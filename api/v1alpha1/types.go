@@ -79,6 +79,7 @@ type Action struct {
 	BundleVersion    string             `json:"bundleVersion,omitempty"`
 	BundleDigest     string             `json:"bundleDigest,omitempty"`
 	Prune            bool               `json:"prune,omitempty"`
+	ScaleTarget      string             `json:"scaleTarget,omitempty"`
 }
 type Step struct {
 	TemplateDigest string   `json:"templateDigest,omitempty"`
@@ -100,68 +101,73 @@ type Plan struct {
 	Steps   []Step        `json:"steps"`
 }
 type Input struct {
-	ExternalTaskID    string    `json:"externalTaskId,omitempty"`
-	Lane              string    `json:"lane,omitempty"`
-	ApprovalDigest    string    `json:"approvalDigest,omitempty"`
-	Assignee          string    `json:"assignee,omitempty"`
-	ReconcileDigest   string    `json:"reconcileDigest,omitempty"`
-	EventID           string    `json:"eventId,omitempty"`
-	FromRoute         string    `json:"fromRoute,omitempty"`
-	ToRoute           string    `json:"toRoute,omitempty"`
-	Subscription      string    `json:"subscription,omitempty"`
-	EventTypes        []string  `json:"eventTypes,omitempty"`
-	Cursor            string    `json:"cursor,omitempty"`
-	Image             string    `json:"image,omitempty"`
-	ReleaseVersion    string    `json:"releaseVersion,omitempty"`
-	Mode              string    `json:"mode,omitempty"`
-	AppDigest         string    `json:"appDigest,omitempty"`
-	BusinessVerdict   string    `json:"businessVerdict,omitempty"`
-	PreviewDigest     string    `json:"previewDigest,omitempty"`
-	Reason            string    `json:"reason,omitempty"`
-	EvidenceRefs      []string  `json:"evidenceRefs,omitempty"`
-	Target            *Target   `json:"target,omitempty"`
-	Action            *Action   `json:"action,omitempty"`
-	RunID             string    `json:"runId,omitempty"`
-	BaseRevision      int       `json:"baseRevision,omitempty"`
-	Epoch             int64     `json:"controlEpoch,omitempty"`
-	StepID            string    `json:"stepId,omitempty"`
-	Iteration         int       `json:"iteration,omitempty"`
-	Decision          string    `json:"decision,omitempty"`
-	Control           string    `json:"control,omitempty"`
-	LeaseSeconds      int       `json:"leaseSeconds,omitempty"`
-	ResumeAt          *Position `json:"resumeAt,omitempty"`
-	CancelActive      bool      `json:"cancelActive,omitempty"`
-	OperationID       string    `json:"operationId,omitempty"`
-	Resolution        string    `json:"resolution,omitempty"`
-	Evidence          string    `json:"evidence,omitempty"`
-	Timeout           int       `json:"timeoutSeconds,omitempty"`
-	Policy            string    `json:"policy,omitempty"`
-	Destination       string    `json:"destination,omitempty"`
-	BundleVersion     string    `json:"bundleVersion,omitempty"`
-	BundleDigest      string    `json:"bundleDigest,omitempty"`
-	Recommendation    string    `json:"recommendation,omitempty"`
-	Summary           string    `json:"summary,omitempty"`
-	OperationTemplate string    `json:"operationTemplate,omitempty"`
-	Prune             bool      `json:"prune,omitempty"`
+	ExternalTaskID      string    `json:"externalTaskId,omitempty"`
+	Lane                string    `json:"lane,omitempty"`
+	ApprovalDigest      string    `json:"approvalDigest,omitempty"`
+	Assignee            string    `json:"assignee,omitempty"`
+	ReconcileDigest     string    `json:"reconcileDigest,omitempty"`
+	EventID             string    `json:"eventId,omitempty"`
+	FromRoute           string    `json:"fromRoute,omitempty"`
+	ToRoute             string    `json:"toRoute,omitempty"`
+	Subscription        string    `json:"subscription,omitempty"`
+	EventTypes          []string  `json:"eventTypes,omitempty"`
+	Cursor              string    `json:"cursor,omitempty"`
+	Image               string    `json:"image,omitempty"`
+	ReleaseVersion      string    `json:"releaseVersion,omitempty"`
+	Mode                string    `json:"mode,omitempty"`
+	AppDigest           string    `json:"appDigest,omitempty"`
+	BusinessVerdict     string    `json:"businessVerdict,omitempty"`
+	PreviewDigest       string    `json:"previewDigest,omitempty"`
+	Reason              string    `json:"reason,omitempty"`
+	EvidenceRefs        []string  `json:"evidenceRefs,omitempty"`
+	Target              *Target   `json:"target,omitempty"`
+	Action              *Action   `json:"action,omitempty"`
+	RunID               string    `json:"runId,omitempty"`
+	BaseRevision        int       `json:"baseRevision,omitempty"`
+	Epoch               int64     `json:"controlEpoch,omitempty"`
+	StepID              string    `json:"stepId,omitempty"`
+	Iteration           int       `json:"iteration,omitempty"`
+	Decision            string    `json:"decision,omitempty"`
+	Control             string    `json:"control,omitempty"`
+	LeaseSeconds        int       `json:"leaseSeconds,omitempty"`
+	ResumeAt            *Position `json:"resumeAt,omitempty"`
+	CancelActive        bool      `json:"cancelActive,omitempty"`
+	OperationID         string    `json:"operationId,omitempty"`
+	Resolution          string    `json:"resolution,omitempty"`
+	Evidence            string    `json:"evidence,omitempty"`
+	Timeout             int       `json:"timeoutSeconds,omitempty"`
+	Policy              string    `json:"policy,omitempty"`
+	Destination         string    `json:"destination,omitempty"`
+	BundleVersion       string    `json:"bundleVersion,omitempty"`
+	BundleDigest        string    `json:"bundleDigest,omitempty"`
+	Recommendation      string    `json:"recommendation,omitempty"`
+	Summary             string    `json:"summary,omitempty"`
+	OperationTemplate   string    `json:"operationTemplate,omitempty"`
+	Prune               bool      `json:"prune,omitempty"`
+	EnvironmentAction   string    `json:"environmentAction,omitempty"`
+	EnvironmentTemplate string    `json:"environmentTemplate,omitempty"`
+
+	PodTemplate *ArtifactPodTemplate `json:"podTemplate,omitempty"`
 }
 type Command struct {
 	Kind  string `json:"kind"`
 	Input Input  `json:"input"`
 }
 type Request struct {
-	ExternalTaskID string         `json:"externalTaskId,omitempty"`
-	TemplateDigest string         `json:"templateDigest,omitempty"`
-	ArtifactProof  *ArtifactProof `json:"artifactProof,omitempty"`
-	TraceParent    string         `json:"traceParent,omitempty"`
-	ID             string         `json:"requestId"`
-	Subject        string         `json:"subject"`
-	SubjectIsHuman bool           `json:"subjectIsHuman,omitempty"`
-	Target         Target         `json:"target"`
-	Digest         string         `json:"digest"`
-	RunID          string         `json:"runId"`
-	Received       time.Time      `json:"receivedAt"`
-	Expires        time.Time      `json:"expiresAt"`
-	Command        Command        `json:"command"`
+	Environment    *EnvironmentPreview `json:"environment,omitempty"`
+	ExternalTaskID string              `json:"externalTaskId,omitempty"`
+	TemplateDigest string              `json:"templateDigest,omitempty"`
+	ArtifactProof  *ArtifactProof      `json:"artifactProof,omitempty"`
+	TraceParent    string              `json:"traceParent,omitempty"`
+	ID             string              `json:"requestId"`
+	Subject        string              `json:"subject"`
+	SubjectIsHuman bool                `json:"subjectIsHuman,omitempty"`
+	Target         Target              `json:"target"`
+	Digest         string              `json:"digest"`
+	RunID          string              `json:"runId"`
+	Received       time.Time           `json:"receivedAt"`
+	Expires        time.Time           `json:"expiresAt"`
+	Command        Command             `json:"command"`
 }
 type RequestState struct {
 	State       string `json:"commandState"`
@@ -170,9 +176,10 @@ type RequestState struct {
 	Error       *Error `json:"error,omitempty"`
 }
 type Receipt struct {
-	CatalogRun *Run         `json:"catalogRun,omitempty"`
-	Name       string       `json:"name"`
-	Result     RequestState `json:"result"`
+	RetireBundle bool         `json:"retireBundle,omitempty"`
+	CatalogRun   *Run         `json:"catalogRun,omitempty"`
+	Name         string       `json:"name"`
+	Result       RequestState `json:"result"`
 }
 type Error struct {
 	CurrentPlan *Plan  `json:"currentPlan,omitempty"`
@@ -198,16 +205,17 @@ type TrafficLimits struct {
 	Gate             *TrafficGate `json:"gate,omitempty"`
 }
 type Rule struct {
-	TrafficLimits *TrafficLimits      `json:"trafficLimits,omitempty"`
-	Subjects      []string            `json:"subjects"`
-	Namespaces    []string            `json:"namespaces"`
-	Apps          []string            `json:"apps"`
-	Actions       []string            `json:"actions"`
-	Resources     map[string][]string `json:"resources,omitempty"`
-	Images        []string            `json:"images,omitempty"`
-	Hosts         []string            `json:"hosts,omitempty"`
-	MaxReplicas   int                 `json:"maxReplicas,omitempty"`
-	Jobs          []JobTemplate       `json:"jobs,omitempty"`
+	Environments  []EnvironmentTemplate `json:"environments,omitempty"`
+	TrafficLimits *TrafficLimits        `json:"trafficLimits,omitempty"`
+	Subjects      []string              `json:"subjects"`
+	Namespaces    []string              `json:"namespaces"`
+	Apps          []string              `json:"apps"`
+	Actions       []string              `json:"actions"`
+	Resources     map[string][]string   `json:"resources,omitempty"`
+	Images        []string              `json:"images,omitempty"`
+	Hosts         []string              `json:"hosts,omitempty"`
+	MaxReplicas   int                   `json:"maxReplicas,omitempty"`
+	Jobs          []JobTemplate         `json:"jobs,omitempty"`
 }
 type JobTemplate struct {
 	Effect          *JobEffect `json:"effect,omitempty"`
@@ -288,6 +296,7 @@ type Preview struct {
 	Findings      []Finding             `json:"findings"`
 }
 type Application struct {
+	Autoscaling            *Autoscaling      `json:"autoscaling,omitempty"`
 	TemplateReconciliation *TemplatePolicy   `json:"templateReconciliation,omitempty"`
 	Rebaseline             *RebaselinePolicy `json:"rebaseline,omitempty"`
 	Labels                 map[string]string `json:"labels,omitempty"`
@@ -376,6 +385,8 @@ type Artifact struct {
 	Replicas  int               `json:"replicas"`
 	ConfigMap string            `json:"configMap,omitempty"`
 	Config    map[string]string `json:"config,omitempty"`
+
+	PodTemplate *ArtifactPodTemplate `json:"podTemplate,omitempty"`
 }
 type ArtifactSource struct {
 	Repository string            `json:"repository"`
@@ -392,6 +403,8 @@ type Registration struct {
 	Origin         string    `json:"origin"`
 	At             time.Time `json:"registeredAt"`
 	RunID          string    `json:"runId,omitempty"`
+
+	PodTemplate *ArtifactPodTemplate `json:"podTemplate,omitempty"`
 }
 type RiskPolicy struct {
 	OnBreach               string `json:"onBreach"`
@@ -430,19 +443,20 @@ type OriginalBackend struct {
 	SelectorDigest string `json:"selectorDigest"`
 }
 type VersionRef struct {
-	Template       *TemplateBinding `json:"template,omitempty"`
-	VersionEnv     string           `json:"versionEnv,omitempty"`
-	VersionPin     string           `json:"versionPin,omitempty"`
-	InitContainer  string           `json:"initContainer,omitempty"`
-	Adopted        *Adoption        `json:"adopted,omitempty"`
-	Version        string           `json:"version"`
-	Image          string           `json:"image"`
-	Replicas       int              `json:"replicas"`
-	ConfigMap      string           `json:"configMap,omitempty"`
-	ConfigDigest   string           `json:"configDigest,omitempty"`
-	ArtifactDigest string           `json:"artifactDigest"`
-	Slot           Slot             `json:"slot"`
-	RunID          string           `json:"runId"`
+	InheritedEnvFromDigest string           `json:"inheritedEnvFromDigest,omitempty"`
+	Template               *TemplateBinding `json:"template,omitempty"`
+	VersionEnv             string           `json:"versionEnv,omitempty"`
+	VersionPin             string           `json:"versionPin,omitempty"`
+	InitContainer          string           `json:"initContainer,omitempty"`
+	Adopted                *Adoption        `json:"adopted,omitempty"`
+	Version                string           `json:"version"`
+	Image                  string           `json:"image"`
+	Replicas               int              `json:"replicas"`
+	ConfigMap              string           `json:"configMap,omitempty"`
+	ConfigDigest           string           `json:"configDigest,omitempty"`
+	ArtifactDigest         string           `json:"artifactDigest"`
+	Slot                   Slot             `json:"slot"`
+	RunID                  string           `json:"runId"`
 }
 type ApplicationState struct {
 	Mode           string      `json:"mode"`
@@ -454,6 +468,7 @@ type ApplicationState struct {
 	LastRelease    string      `json:"lastReleaseId,omitempty"`
 }
 type ReleaseRecord struct {
+	Autoscaling                *Autoscaling          `json:"autoscaling,omitempty"`
 	TemplateReconciliation     *RebaselinePlan       `json:"templateReconciliation,omitempty"`
 	BaselineTemplateTransition *TemplateChange       `json:"baselineTemplateTransition,omitempty"`
 	Rebaseline                 *RebaselinePlan       `json:"rebaseline,omitempty"`
@@ -516,6 +531,8 @@ type ChangeSummary struct {
 	Fields   []string `json:"fields,omitempty"`
 }
 type Proposal struct {
+	ReviewedTemplate *TemplateBinding `json:"reviewedTemplate,omitempty"`
+
 	TemplateReconciliation     *RebaselinePlan `json:"templateReconciliation,omitempty"`
 	BaselineTemplateTransition *TemplateChange `json:"baselineTemplateTransition,omitempty"`
 	Rebaseline                 *RebaselinePlan `json:"rebaseline,omitempty"`
@@ -674,6 +691,7 @@ type Record struct {
 }
 type Patch map[string]any
 type Change struct {
+	DynamicReplicas bool     `json:"dynamicReplicas,omitempty"`
 	Drain           *Drain   `json:"drain,omitempty"`
 	Resource        Resource `json:"resource"`
 	UID             string   `json:"uid,omitempty"`
@@ -790,6 +808,14 @@ type Run struct {
 	Created        time.Time      `json:"createdAt"`
 	EndedAt        *time.Time     `json:"endedAt,omitempty"`
 }
+
+// AdoptionClaim records the reservation before any binding is created.
+// A missing scope denotes the target namespace in existing records.
+type AdoptionClaim struct {
+	Resource
+	BindingNamespace string `json:"bindingNamespace,omitempty"`
+}
+
 type TargetState struct {
 	ExternalPins    map[string]ExternalPin `json:"externalPins,omitempty"`
 	RollbackLimits  []RollbackLimit        `json:"rollbackLimits,omitempty"`
@@ -803,7 +829,7 @@ type TargetState struct {
 	OpenDrift       string                 `json:"openDrift,omitempty"`
 	CapacityWarning bool                   `json:"capacityWarning,omitempty"`
 	HistoryFloor    string                 `json:"historyFloor,omitempty"`
-	AdoptionClaims  []Resource             `json:"adoptionClaims,omitempty"`
+	AdoptionClaims  []AdoptionClaim        `json:"adoptionClaims,omitempty"`
 	Catalog         []Registration         `json:"catalog,omitempty"`
 	TraceParent     string                 `json:"traceParent,omitempty"`
 	Application     *ApplicationState      `json:"application,omitempty"`
@@ -818,10 +844,13 @@ type Binding struct {
 	Resource Resource `json:"resource"`
 }
 type BindingState struct {
-	Config     *ConfigProof     `json:"config,omitempty"`
-	Original   *OriginalBackend `json:"original,omitempty"`
-	RetiredUID string           `json:"retiredUid,omitempty"`
-	UID        string           `json:"uid,omitempty"`
+	BundleGVK       GVK              `json:"bundleGVK,omitzero"`
+	BundleNamespace string           `json:"bundleNamespace,omitempty"`
+	Created         bool             `json:"created,omitempty"`
+	Config          *ConfigProof     `json:"config,omitempty"`
+	Original        *OriginalBackend `json:"original,omitempty"`
+	RetiredUID      string           `json:"retiredUid,omitempty"`
+	UID             string           `json:"uid,omitempty"`
 }
 type RunRef struct {
 	ID      string `json:"runId"`
@@ -956,13 +985,14 @@ type RunSummary struct {
 	Configs        []string       `json:"configs,omitempty"`
 }
 type Archive struct {
-	Dead     []DeadLetter    `json:"dead,omitempty"`
-	Target   Target          `json:"target"`
-	Kind     string          `json:"kind"`
-	Previous string          `json:"previous,omitempty"`
-	Pins     []Registration  `json:"pins,omitempty"`
-	Events   []DeliveryEvent `json:"events,omitempty"`
-	Run      *RunSummary     `json:"run,omitempty"`
+	Retired  []EnvironmentResource `json:"retired,omitempty"`
+	Dead     []DeadLetter          `json:"dead,omitempty"`
+	Target   Target                `json:"target"`
+	Kind     string                `json:"kind"`
+	Previous string                `json:"previous,omitempty"`
+	Pins     []Registration        `json:"pins,omitempty"`
+	Events   []DeliveryEvent       `json:"events,omitempty"`
+	Run      *RunSummary           `json:"run,omitempty"`
 }
 type PendingWork struct {
 	Available      *bool      `json:"available,omitempty"`

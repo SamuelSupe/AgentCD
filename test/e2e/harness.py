@@ -6,6 +6,7 @@ import pathlib
 import select
 import ssl
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -67,7 +68,7 @@ def refresh_request_tag():
     return tag
 
 
-def http(path, body=None, key=None, method=None, status=None, token=None, timeout=30):
+def http(path, body=None, key=None, method=None, status=None, token=None, timeout=30, *, poll=False):
     server = os.environ["AGENTCD_SERVER"]
     token = pathlib.Path(token or os.environ["AGENTCD_TOKEN_FILE"]).read_text().strip()
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -76,11 +77,25 @@ def http(path, body=None, key=None, method=None, status=None, token=None, timeou
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(server + "/v1/" + path, data, headers, method=method)
     ctx = ssl.create_default_context(cafile=os.environ["AGENTCD_CA"])
-    try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as response:
-            result, code = json.load(response), response.status
-    except urllib.error.HTTPError as e:
-        result, code = json.load(e), e.code
+    # Polling may span an election. Never replay writes or hide a status assertion.
+    end = time.monotonic() + timeout
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=max(.1, end - time.monotonic())) as response:
+                result, code = json.load(response), response.status
+            break
+        except urllib.error.HTTPError as e:
+            with e:
+                result, code = json.load(e), e.code
+            fault = result.get("error") or {}
+            if (not poll or req.get_method() != "GET" or status is not None or attempt == 3 or code != 503
+                    or not fault.get("retryable") or fault.get("code") not in ("RECOVERING", "UNAVAILABLE")):
+                break
+            delay = max(1 << attempt, int(e.headers.get("Retry-After", "0")))
+            if time.monotonic() + delay >= end:
+                break
+            print(f"Polling {path.split('?')[0]} after {fault['code']} in {delay}s", file=sys.stderr)
+            time.sleep(delay)
     if (status is not None and code != status) or (status is None and not 200 <= code < 300):
         raise AssertionError((path, code, result.get("error"), status))
     return result
@@ -106,8 +121,8 @@ def wait_for(label, read, predicate, seconds=45, interval=.25):
         time.sleep(interval)
 
 
-def run(run_id):
-    return http("runs/" + run_id + "/context?view=full")
+def run(run_id, token=None):
+    return http("runs/" + run_id + "/context?view=full", token=token, poll=True)
 
 
 def drain_events(call, target):

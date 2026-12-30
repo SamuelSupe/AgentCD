@@ -62,6 +62,37 @@ func testKube(t *testing.T, handler http.HandlerFunc) Kube {
 	return db
 }
 
+func TestApplicationPreviewUsesServerDryRunForCreateAndDelete(t *testing.T) {
+	db := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("dryRun") != metav1.DryRunAll {
+			t.Error("missing server dry-run")
+		}
+		switch r.Method {
+		case "DELETE":
+			var opts metav1.DeleteOptions
+			if err := json.NewDecoder(r.Body).Decode(&opts); err != nil || !slices.Equal(opts.DryRun, []string{metav1.DryRunAll}) {
+				t.Error("delete preview must include dryRun in the body", err)
+			}
+			if p := opts.Preconditions; p == nil || p.UID == nil || *p.UID != "decl" || p.ResourceVersion == nil || *p.ResourceVersion != "7" {
+				t.Errorf("unguarded preview: %+v", p)
+			}
+		case "POST":
+			if r.URL.Query().Get("fieldValidation") != "Strict" {
+				t.Error("template fields must be validated")
+			}
+		default:
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		fmt.Fprint(w, `{}`)
+	})
+	if err := db.PreviewApplication(t.Context(), "shop.orders", json.RawMessage(`{"strategy":"blueGreen"}`), Record{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PreviewApplication(t.Context(), "shop.orders", nil, Record{UID: "decl", Version: "7"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestKubeStatusAndDeletePreconditions(t *testing.T) {
 	const value int64 = 9007199254740993
 	type state struct {

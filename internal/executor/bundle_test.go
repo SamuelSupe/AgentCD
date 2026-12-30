@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	v "agentcd/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -33,6 +35,8 @@ type bundleMockServer struct {
 	nextUID          int
 	srv              *httptest.Server
 	client           dynamic.Interface
+	beforeWrite      func(string)
+	beforeRead       func(string)
 }
 
 func newBundleMockServer(t *testing.T) *bundleMockServer {
@@ -88,6 +92,9 @@ func newBundleMockServer(t *testing.T) *bundleMockServer {
 
 		switch r.Method {
 		case http.MethodGet:
+			if bm.beforeRead != nil {
+				bm.beforeRead(key)
+			}
 			o, ok := bm.objects[key]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -97,15 +104,52 @@ func newBundleMockServer(t *testing.T) *bundleMockServer {
 			_ = json.NewEncoder(w).Encode(o)
 			return
 
-		case http.MethodPatch:
+		case http.MethodPost, http.MethodPatch:
 			var body M
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if r.Header.Get("Content-Type") == "application/json-patch+json" {
+				var changes []struct {
+					Op, Path string
+					Value    any
+				}
+				if err := json.NewDecoder(r.Body).Decode(&changes); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				meta := M{}
+				for _, change := range changes {
+					if change.Op != "replace" || (change.Path != "/metadata/managedFields" && change.Path != "/metadata/resourceVersion") {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					meta[strings.TrimPrefix(change.Path, "/metadata/")] = change.Value
+				}
+				body = M{"metadata": meta}
+			} else if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			dryRun := r.URL.Query().Get("dryRun") == "All"
 			bm.lastFieldMgr = r.URL.Query().Get("fieldManager")
+			meta := at[M](body, "metadata")
+			if r.Method == http.MethodPost {
+				name = at[string](meta, "name")
+				key = plural + "/" + ns + "/" + name
+			}
+			if !dryRun && bm.beforeWrite != nil {
+				bm.beforeWrite(key)
+			}
 			existing := bm.objects[key]
+			if r.Method == http.MethodPost && existing != nil {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"AlreadyExists","code":409}`))
+				return
+			}
+			if expected := at[string](meta, "uid"); expected != "" && expected != at[string](at[M](existing, "metadata"), "uid") ||
+				meta["resourceVersion"] != nil && meta["resourceVersion"] != at[M](existing, "metadata")["resourceVersion"] {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Conflict","code":409}`))
+				return
+			}
 			var merged M
 			if existing != nil {
 				merged = deepMergeMap(existing, body)
@@ -129,8 +173,15 @@ func newBundleMockServer(t *testing.T) *bundleMockServer {
 			return
 
 		case http.MethodDelete:
-			bm.deleteCalls = append(bm.deleteCalls, key)
-			delete(bm.objects, key)
+			var opts metav1.DeleteOptions
+			if json.NewDecoder(r.Body).Decode(&opts) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !slices.Contains(opts.DryRun, metav1.DryRunAll) {
+				bm.deleteCalls = append(bm.deleteCalls, key)
+				delete(bm.objects, key)
+			}
 			_ = json.NewEncoder(w).Encode(M{"apiVersion": "v1", "kind": "Status", "status": "Success"})
 			return
 		}
@@ -275,9 +326,20 @@ func TestBundlePreviewApplyAdoptPruneAndRollback(t *testing.T) {
 		t.Fatalf("expected 4 adopted resources, got %d", len(adoptedRef.Resources))
 	}
 
-	// 5. BundleRollback to an earlier version (without CronJob) retains protected PVC and prunes non-protected CronJob.
+	// 5. The same UID is not eligible for cleanup under adoption alone.
 	manifestsV0 := manifestsV1[1:] // drop CronJob
-	currentTracked := append([]v.BundleManifestDigest{}, adoptedRef.Resources...)
+	if result, err := k2.BundleRollback(t.Context(), bundle, "v0.9.0", "sha256:0000", manifestsV0, adoptedRef.Resources, true, "op-adopted"); err != nil || result.Pruned != 0 || len(bm.deleteCalls) != 1 {
+		t.Fatalf("rollback pruned adopted resources: %+v, %v", result, err)
+	}
+	// The original manager has creation evidence for the CronJob.
+	var currentTracked []v.BundleManifestDigest
+	for _, d := range summary.Diffs {
+		if d.Op == v.BundleOpCreate {
+			currentTracked = append(currentTracked, v.BundleManifestDigest{
+				GVK: d.GVK, Namespace: d.Namespace, Name: d.Name, UID: d.UID, Digest: d.AfterDigest, Created: true,
+			})
+		}
+	}
 	currentTracked = append(currentTracked, v.BundleManifestDigest{
 		GVK: v.GVK{Group: "", Version: "v1", Kind: "PersistentVolumeClaim"}, Namespace: "shop", Name: "db-data-0", UID: "uid-pvc-0",
 	})
@@ -290,6 +352,116 @@ func TestBundlePreviewApplyAdoptPruneAndRollback(t *testing.T) {
 	}
 	if bm.protectedDeletes.Load() != 0 || bm.secretRequests.Load() != 0 {
 		t.Fatalf("security violation: protectedDeletes=%d secretRequests=%d", bm.protectedDeletes.Load(), bm.secretRequests.Load())
+	}
+
+	// A different CronJob has taken the pruned name. Reverse SSA must not
+	// claim its new UID or write the previous manifest over it.
+	bm.put("cronjobs", "shop", "nightly", M{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": M{"name": "nightly", "namespace": "shop", "uid": "replacement"},
+		"spec":     M{"schedule": "0 3 * * *"},
+	})
+	writes := atomic.LoadInt32(&bm.writeCalls)
+	_, err = k.BundleRollback(t.Context(), bundle, "v1.0.0", "sha256:1111", manifestsV1[:1], nil, false, "op-restore")
+	var fault *v.Error
+	if !errors.As(err, &fault) || fault.Code != v.CodeOwnershipConflict || atomic.LoadInt32(&bm.writeCalls) != writes {
+		t.Fatalf("expected unchanged replacement and ownership conflict, got err=%v, writes=%d", err, bm.writeCalls-writes)
+	}
+}
+
+func TestBundleWriteRacesDoNotClaimOrChangeReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial bool
+		nextUID string
+		state   v.BindingState
+	}{
+		{"recreate pruned", false, "replacement", v.BindingState{RetiredUID: "old"}},
+		{"repair missing", false, "replacement", v.BindingState{UID: "old", BundleGVK: v.GVK{Version: "v1", Kind: "ConfigMap"}, BundleNamespace: "shop"}},
+		{"replaced during update", true, "replacement", v.BindingState{UID: "old"}},
+		{"deleted during update", true, "", v.BindingState{UID: "old"}},
+		{"modified during update", true, "old", v.BindingState{UID: "old"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bm, db := newBundleMockServer(t), newSecPropStore()
+			k := &Kubernetes{Client: bm.client, DB: db}
+			bundle := sampleBundleSpec()
+			r := res("ConfigMap", "settings")
+			db.seedBinding(bundle.Target, r, tc.state)
+			manifest := mustUnstructured(M{"apiVersion": "v1", "kind": "ConfigMap", "metadata": M{"name": r.Name, "namespace": "shop"}, "data": M{"mode": "intended"}})
+			if tc.initial {
+				initial := manifest.DeepCopy()
+				initial.SetUID("old")
+				initial.SetResourceVersion("1")
+				bm.put("configmaps", "shop", r.Name, initial.Object)
+			}
+			bm.beforeWrite = func(key string) {
+				bm.beforeWrite = nil
+				delete(bm.objects, key)
+				if tc.nextUID != "" {
+					bm.objects[key] = M{"apiVersion": "v1", "kind": "ConfigMap", "metadata": M{"name": r.Name, "namespace": "shop", "uid": tc.nextUID, "resourceVersion": "2"}, "data": M{"mode": "external"}}
+				}
+			}
+			_, err := k.BundleApply(t.Context(), bundle, "v1", "digest", []*obj{manifest}, nil, "op")
+			if !apierrors.IsConflict(err) && !apierrors.IsAlreadyExists(err) && !isFault(err, v.CodeOwnershipConflict) {
+				t.Fatalf("expected conflict, got %v", err)
+			}
+			_, state, found := k.bindingOf(t.Context(), bundle.Target, r)
+			if !found || state.UID != tc.state.UID || state.RetiredUID != tc.state.RetiredUID || atomic.LoadInt32(&bm.writeCalls) != 0 {
+				t.Fatalf("unexpected change: binding=%+v writes=%d", state, bm.writeCalls)
+			}
+		})
+	}
+}
+
+func TestBundleRecoverInterruptedCreate(t *testing.T) {
+	bm, db := newBundleMockServer(t), newSecPropStore()
+	k := &Kubernetes{Client: bm.client, DB: db}
+	bundle := sampleBundleSpec()
+	r := res("ConfigMap", "settings")
+	db.seedBinding(bundle.Target, r, v.BindingState{RetiredUID: "old"})
+	manifest := mustUnstructured(M{"apiVersion": "v1", "kind": "ConfigMap", "metadata": M{"name": r.Name, "namespace": "shop"}, "data": M{"mode": "initial"}})
+	live := manifest.DeepCopy()
+	live.SetUID("new")
+	live.SetResourceVersion("2")
+	setMarker(live, "op")
+	bm.put("configmaps", "shop", r.Name, live.Object)
+	apply := func() error {
+		_, err := k.BundleApply(t.Context(), bundle, "v1", "digest", []*obj{manifest}, nil, "op")
+		return err
+	}
+	if err := apply(); !isFault(err, v.CodeOwnershipConflict) || atomic.LoadInt32(&bm.writeCalls) != 0 {
+		t.Fatalf("a copied operation annotation must not authorize a replacement: %v", err)
+	}
+
+	// Simulate a POST that committed before the binding update and a
+	// concurrent status write before the ownership conversion.
+	at[M](live.Object, "metadata")["managedFields"] = []any{
+		M{"manager": bundleFieldManager(bundle), "operation": "Update", "apiVersion": "v1", "fieldsType": "FieldsV1", "fieldsV1": M{"f:data": M{"f:mode": M{}}}},
+		M{"manager": "external", "operation": "Update", "apiVersion": "v1", "fieldsType": "FieldsV1", "fieldsV1": M{"f:metadata": M{"f:labels": M{"f:other": M{}}}}},
+	}
+	bm.beforeWrite = func(key string) {
+		bm.beforeWrite = nil
+		at[M](bm.objects[key], "metadata")["resourceVersion"] = "3"
+	}
+	if err := apply(); err != nil {
+		t.Fatal(err)
+	}
+	_, state, found := k.bindingOf(t.Context(), bundle.Target, r)
+	if !found || state.UID != "new" || state.RetiredUID != "" || !state.Created {
+		t.Fatalf("did not rebind the created object: %+v", state)
+	}
+	recovered, err := k.BundleApply(t.Context(), bundle, "v1", "digest", []*obj{manifest}, nil, "op")
+	if err != nil || recovered.Created != 1 || recovered.Diffs[0].UID != "new" {
+		t.Fatalf("lost creation evidence after resuming the same operation: %+v %v", recovered, err)
+	}
+	got, err := k.getBundleObject(t.Context(), manifest.GroupVersionKind(), "shop", r.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := got.GetManagedFields()
+	if len(owners) != 2 || owners[0].Manager != bundleFieldManager(bundle) || owners[0].Operation != "Apply" || owners[1].Manager != "external" || owners[1].Operation != "Update" {
+		t.Fatalf("expected only bundle ownership to convert to Apply: %+v", owners)
 	}
 }
 

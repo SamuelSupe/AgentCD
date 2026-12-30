@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	reconcileTemplate = "reconcileTemplate"
-	execReleaseReview = "a release inheriting an exec startup probe requires independent or dual approval of the candidate image and probe digest"
+	reconcileTemplate     = "reconcileTemplate"
+	templateReleaseReview = "inherited artifact Pod settings or an exec startup probe require independent or dual approval of the candidate image and template"
 )
 
 type templateDriver interface {
@@ -149,12 +149,11 @@ func checkTemplateDeployment(ctx context.Context, auth policy.Access, actor stri
 	return nil
 }
 
-// Approval of an existing probe does not authorize running the same argv
-// in a new candidate. Each release must bind the digest and candidate image.
-func (a application) needsExecReleaseReview() bool {
+// Each release must bind the inherited settings and candidate image.
+func (a application) needsTemplateReleaseReview() bool {
 	stable := a.state.Stable
 	return stable != nil && stable.Template != nil &&
-		(stable.Template.Policy.ExecStartupProbe != nil || stable.Template.HasExecStartupProbe) &&
+		(stable.Template.Policy.ExecStartupProbe != nil || stable.Template.HasExecStartupProbe || stable.Template.PodTemplate != nil) &&
 		a.spec.Approval.Required() == 0
 }
 

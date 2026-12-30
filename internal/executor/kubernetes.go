@@ -101,6 +101,8 @@ type (
 		Bundle               *v.ManifestBundle
 		BundleObjects        []*unstructured.Unstructured
 		BundlePruneList      []v.BundleResourceDiff
+		BundleExpected       []v.BundleManifestDigest
+		AppliedBundle        []v.BundleManifestDigest
 		BundlePrevious       []v.BundleManifestDigest
 		BundlePreviousDigest string
 		Checkpoint           func(v.Operation) (bool, error)
@@ -113,7 +115,9 @@ type (
 	}
 	BoundResource struct {
 		v.Binding
-		UID string
+		UID       string
+		GVK       v.GVK
+		Namespace string
 	}
 	Inspection interface {
 		Live() any
@@ -361,7 +365,9 @@ func binding(ctx context.Context, db store.Store, t v.Target, ch *v.Change, conf
 	rec = c.Must(store.Ensure(ctx, db, store.Bindings, r.BindingName(t.Namespace), v.Binding{Target: t, Resource: r}))
 	c.Check(rec.Decode(nil, &state))
 	c.Ensure((state.UID == "" || state.UID == id) && (state.RetiredUID == "" || id == "" || ch.Created), v.Err(409, "UID_CHANGED", "%s was removed or replaced", r))
-	c.DoIf(confirmed && id != "" && state.UID == "", func() { rec = c.Must(db.Update(ctx, store.Bindings, rec, v.BindingState{UID: id, Config: proof})) })
+	c.DoIf(confirmed && id != "" && state.UID == "", func() {
+		rec = c.Must(db.Update(ctx, store.Bindings, rec, v.BindingState{UID: id, Config: proof, Created: ch.Created && ch.CreatedDigest != ""}))
+	})
 	return rec, state
 }
 func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
@@ -408,18 +414,6 @@ func (k *Kubernetes) Prepare(ctx context.Context, t *Task) (err error) {
 		if t.InRestore && t.Undo == nil && a.Type == "scale" && t.Release != nil && t.Release.Stable != nil {
 			c.Ensure(!missing, drift(r, "rollback stable Deployment disappeared"))
 			k.owned(ctx, t.Target, r, o)
-			cont := taskContainer(t, o)
-			if cont != "" {
-				ctr := container(o, cont, true)
-				c.Ensure(ctr["image"] == t.Release.Stable.Image, drift(r, "rollback stable Deployment image changed while idle"))
-				if cm := t.Release.Stable.ConfigMap; cm != "" {
-					hasCM := slices.ContainsFunc(c.As[[]any](ctr["envFrom"]), func(raw any) bool {
-						return at[string](at[M](c.As[M](raw), "configMapRef"), "name") == cm
-					})
-					c.Ensure(hasCM, drift(r, "rollback stable Deployment config changed while idle"))
-				}
-				verifyDeploymentPin(*t.Release.Stable, cont, o)
-			}
 		}
 		k.verifyDeploymentTemplate(ctx, t, o)
 		t.Op.Change = propose(t, r, o, missing)
@@ -433,6 +427,10 @@ func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 	a := t.Action
 	c.Ensure(!isProtectedKindOrResource(r.Kind, ""), v.Err(403, v.CodeProtectedResource, "%s is protected and cannot be mutated or removed", r.Kind))
 	ch := &v.Change{Resource: r, Marker: t.Op.ID, Container: a.Container, Created: missing, Drain: c.Pick(a.DrainSeconds > 0, &v.Drain{Seconds: a.DrainSeconds}, nil)}
+	ch.DynamicReplicas = r.Kind == "Deployment" && t.Release != nil && t.Release.Autoscaling != nil
+	if a.Type == v.RetargetAutoscaler {
+		validateRetarget(t, o)
+	}
 	if missing {
 		c.Ensure(t.Undo == nil, drift(r, "object no longer exists"))
 		c.Ensure(c.OneOf(a.Type, "deploy", "config", "service", "ingress", "traffic"), apierrors.NewNotFound(resources[r.Kind].GroupResource(), r.Name))
@@ -443,18 +441,33 @@ func propose(t *Task, r v.Resource, o *obj, missing bool) *v.Change {
 	}
 	if old := t.Undo; old != nil {
 		ch.Container, ch.Before, ch.After = old.Container, old.After, old.Before
+		if old.DynamicReplicas {
+			ch.Before = maps.Clone(old.After)
+			delete(ch.Before, "replicas")
+		}
 		c.Ensure(old.UID == ch.UID, drift(r, "UID changed"))
-		compare(o, old.Container, old.After)
+		compare(o, old.Container, ch.Before)
 		c.DoIf(old.Created, func() {
 			ch.After = nil
 			c.Ensure(r.Kind != "StatefulSet" && r.Kind != "DaemonSet" && !isProtectedKindOrResource(r.Kind, ""), v.Err(403, v.CodeProtectedResource, "removal of %s is prohibited", r.Kind))
-			c.Ensure(r.Kind == "ConfigMap" || old.CreatedDigest != "" && objectDigest(o) == old.CreatedDigest, drift(r, "created object changed, refusing removal"))
+			c.Ensure(r.Kind == "ConfigMap" || old.CreatedDigest != "" && changeDigest(o, old) == old.CreatedDigest, drift(r, "created object changed, refusing removal"))
 			c.DoIf(r.Kind != "ConfigMap", func() { ch.CreatedDigest, ch.Remove = old.CreatedDigest, true })
 		})
 	} else {
 		c.Ensure(t.Release != nil || a.VersionEnv == "" && a.VersionPin == "" && a.InitContainer == "", v.Err(422, "INVALID_PLAN", "managed version pins require a managed release"))
 		c.DoIf(c.OneOf(a.Type, "image", "deploy", "configure", "statefulPatch", "daemonPatch"), func() { ch.Container = at[string](container(o, a.Container, true), "name") })
 		ch.After = desired(o, t.Target, a, t.Op.ID, missing, t.legacyTargetName)
+		if ch.DynamicReplicas && !missing {
+			validateSlotCapacity(o, requiredReady(t, ""), t.Release.Risk.MaxReplicas)
+			delete(ch.After, "replicas")
+		}
+		if a.Type == "deploy" && t.Release != nil {
+			if b := t.Release.Candidate.Template; b != nil && b.PodTemplate != nil {
+				c.Ensure(t.Release.ApprovalPolicy.Required() > 0 && workflow.SHA256Digest(b.ReviewedDigest),
+					templateConflict("a reviewed Pod template and independent approval are required"))
+				ch.After["podTemplate"] = artifactPodFields(o, a.Container, b.PodTemplate)
+			}
+		}
 		if !missing {
 			ch.Before = values(o, a.Container, ch.After)
 		} else if a.Type == "deploy" && a.VersionEnv != "" {
@@ -500,7 +513,17 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 					o := k.mustGet(ctx, t.Target, r)
 					c.Ensure(t.Op.ObservedUID == "" || uid(o) == t.Op.ObservedUID, drift(r, "UID changed during readiness observation"))
 					verifyExpected(o, r, t.Expected)
+					if t.InRestore && r.Kind == "DaemonSet" {
+						c.Ensure(t.Release != nil && t.Release.Stable != nil, drift(r, "missing stable DaemonSet release"))
+						c.Ensure(daemonStrategyType(o) == "OnDelete", drift(r, "DaemonSet updateStrategy changed during rollback"))
+						result = daemonFacts(o)
+						delete(result, "containers")
+						return daemonStableReady(o) && stablePodIssue(o, k.daemonPods(ctx, t.Target, o), v.Application{Container: t.Action.Container}, *t.Release.Stable) == ""
+					}
 					result = deploymentFacts(o)
+					if t.Release != nil && t.Release.Autoscaling != nil {
+						result["definition"] = objectDigest(withoutScale(o, t.Release.Autoscaling))
+					}
 					restore := t.Expected != nil && t.Expected.Restore != nil
 					c.DoIf(restore || t.Action.Type == "ready" && v.Size(result) > v.MaxResult, func() { delete(result, "containers") }, func() { c.PutIf(result, !restore, "containersOmitted", true) })
 					if t.Action.Type != "ready" {
@@ -546,7 +569,7 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 			case "daemonWave":
 				k.execDaemonWave(ctx, t)
 			case "bundleApply":
-				k.execBundleApply(ctx, t)
+				k.execBundleApply(ctx, t, recovering)
 			default:
 				Succeed(&t.Op, k.execWrite(ctx, t, recovering))
 			}
@@ -568,7 +591,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 		defer cancel()
 		c.DoIf(!recovering, func() {
 			o := k.mustGet(ctx, t.Target, ch.Resource)
-			c.Ensure(uid(o) == ch.UID && objectDigest(o) == ch.CreatedDigest, drift(ch.Resource, "UID or definition changed before removal"))
+			c.Ensure(uid(o) == ch.UID && changeDigest(o, ch) == ch.CreatedDigest, drift(ch.Resource, "UID or definition changed before removal"))
 			k.checkRouting(ctx, t, ch)
 			derr := k.client(t.Target, ch.Resource.Kind).Delete(ctx, ch.Resource.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: new(o.GetUID()), ResourceVersion: new(o.GetResourceVersion())}, PropagationPolicy: new(metav1.DeletePropagationForeground)})
 			c.Ensure(derr == nil || !definitive(derr) || apierrors.IsNotFound(derr), derr)
@@ -599,10 +622,19 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			o = k.mustGet(ctx, t.Target, ch.Resource)
 			c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "UID changed or deletion in progress"))
 			compare(o, ch.Container, ch.Before)
+			if t.Action.Type == "statefulPartition" && !t.InRestore {
+				k.verifyStatefulAdvance(ctx, t, o)
+			}
 		}
-		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && c.OneOf(ch.Resource.Kind, "Deployment", "Service", "StatefulSet", "DaemonSet")
+		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && c.OneOf(ch.Resource.Kind, "Deployment", "Service", "StatefulSet", "DaemonSet", v.HorizontalPodAutoscaler, v.ScaledObject)
 		for tries := 1; ; tries++ {
 			before := o
+			if ch.DynamicReplicas && !ch.Created && t.Undo == nil {
+				validateSlotCapacity(before, requiredReady(t, ""), t.Release.Risk.MaxReplicas)
+			}
+			if t.Action.Type == v.RetargetAutoscaler {
+				validateRetarget(t, before)
+			}
 			c.DoIf(retryStatusOnly, func() { o = before.DeepCopy() })
 			var vctBefore string
 			if ch.Resource.Kind == "StatefulSet" {
@@ -613,15 +645,19 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 				verifyStatefulImmutableClaims(vctBefore, o)
 			}
 			k.verifyDeploymentTemplate(ctx, t, o)
-			if t.InRestore && t.Undo == nil && t.Action.Type == "scale" && t.Release != nil && t.Release.Stable != nil {
-				verifyDeploymentPin(*t.Release.Stable, taskContainer(t, o), o)
-			}
 			k.checkRouting(ctx, t, ch)
 			c.DoIf(t.Expected != nil && c.OneOf(ch.Resource.Kind, "Ingress", "Service", "HTTPRoute"), func() {
 				c.Pick(t.Expected.Restore != nil, func() { c.Check(k.Verify(ctx, t.Expected)) }, func() { k.verifyReadiness(ctx, t.Expected) })()
 			})
 			setMarker(o, t.Op.ID)
-			o, err = c.Pick(ch.Created, func() (*obj, error) { return api.Create(ctx, o, metav1.CreateOptions{FieldManager: "agentcd"}) }, func() (*obj, error) { return api.Update(ctx, o, metav1.UpdateOptions{FieldManager: "agentcd"}) })()
+			switch {
+			case ch.Created:
+				o, err = api.Create(ctx, o, metav1.CreateOptions{FieldManager: "agentcd"})
+			case t.Action.Type == v.RetargetAutoscaler:
+				o, err = patchScaler(ctx, api, o)
+			default:
+				o, err = api.Update(ctx, o, metav1.UpdateOptions{FieldManager: "agentcd"})
+			}
 			if !retryStatusOnly || !apierrors.IsConflict(err) || tries >= 3 {
 				break
 			}
@@ -633,7 +669,7 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 		}
 		c.Ensure(err == nil || !definitive(err), err)
 		reconcile = err != nil
-		c.DoIf(err == nil && ch.Created, func() { ch.CreatedDigest = objectDigest(o) })
+		c.DoIf(err == nil && ch.Created, func() { ch.CreatedDigest = changeDigest(o, ch) })
 	}
 	t.discard = nil
 	c.DoIf(reconcile, func() {
@@ -647,6 +683,9 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 		proof = &v.ConfigProof{RunID: t.Release.Candidate.RunID, Marker: ch.Marker, Digest: configProofDigest(o), Created: o.GetCreationTimestamp().Time}
 	})
 	ensureUnk(c.Try(func() { binding(ctx, k.DB, t.Target, ch, true, proof) }) == nil, "write observed, resource binding not confirmed")
+	if t.Action.Type == v.RetargetAutoscaler && ch.Resource.Kind == v.ScaledObject {
+		k.waitScalerChild(ctx, t, o)
+	}
 	out := M{"uid": ch.UID, "resourceVersion": o.GetResourceVersion(), "generation": o.GetGeneration(), "resource": ch.Resource.String()}
 	c.DoIf(ch.Resource.Kind == "HTTPRoute" && t.Action.Traffic != nil, func() {
 		out["requestedPercent"], out["gateway"], out["headerOverride"] = *t.Action.Traffic.Percent, t.Action.Traffic.Gateway, t.Action.Traffic.Header != nil
@@ -696,7 +735,11 @@ func (k *Kubernetes) verifyReadiness(ctx context.Context, expected *v.Run) {
 		r := res("Deployment", name)
 		c.Ensure(name != "" && id != "" && gate.Result["generation"] != nil, drift(r, "missing readiness evidence for "+gate.StepID))
 		o := k.getOpt(ctx, expected.Target, r)
-		c.Ensure(uid(o) == id && v.JSONEqual(o.GetGeneration(), gate.Result["generation"]) && deploymentFacts(o)["ready"] == true, drift(r, "workload missing, changed or unready after "+gate.StepID))
+		same := o != nil && v.JSONEqual(o.GetGeneration(), gate.Result["generation"])
+		if digest := at[string](gate.Result, "definition"); digest != "" && o != nil {
+			same = digest == objectDigest(withoutScale(o, &v.Autoscaling{}))
+		}
+		c.Ensure(uid(o) == id && same && deploymentFacts(o)["ready"] == true, drift(r, "workload missing, changed or unready after "+gate.StepID))
 	}
 }
 func (k *Kubernetes) routeReadyNow(ctx context.Context, t *Task) bool {
@@ -1243,13 +1286,21 @@ func collectConfigRefs(value any, names map[string]bool) {
 		}
 	}
 }
-func (k *Kubernetes) ConfigUsers(ctx context.Context, t v.Target) (names map[string]bool, err error) {
+func (k *Kubernetes) ConfigUsers(ctx context.Context, t v.Target) (map[string]bool, error) {
+	return k.configUsersExcept(ctx, t, nil)
+}
+
+func (k *Kubernetes) configUsersExcept(ctx context.Context, t v.Target, exclude func(*obj) bool) (names map[string]bool, err error) {
 	defer c.Catch(&err)
 	names = map[string]bool{}
-	for _, gvr := range []schema.GroupVersionResource{resources["Pod"], resources["Deployment"], resources["ReplicaSet"], resources["Job"], {Version: "v1", Resource: "replicationcontrollers"}, {Version: "v1", Resource: "podtemplates"}, {Group: "apps", Version: "v1", Resource: "daemonsets"}, {Group: "apps", Version: "v1", Resource: "statefulsets"}, {Group: "batch", Version: "v1", Resource: "cronjobs"}} {
+	// Visit controllers before their children to resolve the uninstall inventory by UID.
+	for _, gvr := range []schema.GroupVersionResource{resources["Deployment"], resources["ReplicaSet"], resources["Pod"], resources["Job"], {Version: "v1", Resource: "replicationcontrollers"}, {Version: "v1", Resource: "podtemplates"}, {Group: "apps", Version: "v1", Resource: "daemonsets"}, {Group: "apps", Version: "v1", Resource: "statefulsets"}, {Group: "batch", Version: "v1", Resource: "cronjobs"}} {
 		for opts := (metav1.ListOptions{Limit: 128}); ; {
 			batch := c.Must(k.Client.Resource(gvr).Namespace(t.Namespace).List(ctx, opts))
 			for i := range batch.Items {
+				if exclude != nil && exclude(&batch.Items[i]) {
+					continue
+				}
 				collectConfigRefs(batch.Items[i].Object["spec"], names)
 				collectConfigRefs(batch.Items[i].Object["template"], names)
 			}
@@ -1468,6 +1519,8 @@ func mergeContainerPorts(o *obj, cont string, ports []v.PortSpec) []any {
 func desired(o *obj, t v.Target, a v.Action, id string, creating bool, legacyTargetName string) v.Patch {
 	p := v.Patch{}
 	switch a.Type {
+	case v.RetargetAutoscaler:
+		p["scaleTarget"] = a.ScaleTarget
 	case "deploy":
 		p["track"], p["application"], p["image"], p["replicas"] = a.Track, t.App, a.Image, int64(*a.Replicas)
 		if len(a.Ports) > 0 {
@@ -1577,6 +1630,8 @@ func slot(o *obj, cont, key string, write bool) (M, string) {
 	spec := at[M](o.Object, "spec")
 	c.Ensure(spec != nil, v.Err(422, "UNSUPPORTED_RESOURCE", "missing spec"))
 	switch key {
+	case "scaleTarget":
+		return ensureMap(spec, "scaleTargetRef", write), "name"
 	case "track", "application", "restart":
 		return ensureMap(ensureMap(ensureMap(spec, "template", write), "metadata", write), c.Pick(key == "restart", "annotations", "labels"), write), c.Pick(key == "restart", restartAnnotation, c.Pick(key == "track", trackLabel, appLabel))
 	case "image", "envFrom":
@@ -1619,6 +1674,8 @@ func values(o *obj, cont string, keys v.Patch) v.Patch {
 	for key := range keys {
 		switch key {
 		case "versionPin", "initVersionPin":
+		case "podTemplate":
+			out[key] = artifactPodValues(o, cont, c.As[M](keys[key]))
 		case "configDigest":
 			out[key] = v.Digest(o.Object["data"])
 		case "updateStrategyType":
@@ -1673,6 +1730,8 @@ func apply(o *obj, cont string, patch v.Patch) {
 	for k, val := range patch {
 		switch k {
 		case "configDigest", "updateStrategyType", "versionPin", "initVersionPin":
+		case "podTemplate":
+			applyArtifactPodFields(o, cont, c.As[M](val))
 		case "partition":
 			spec := at[M](o.Object, "spec")
 			c.Ensure(spec != nil, v.Err(422, "UNSUPPORTED_RESOURCE", "missing spec"))
@@ -1789,7 +1848,60 @@ func (k *Kubernetes) routeReady(ctx context.Context, t *Task) {
 func requiredReady(t *Task, svcName string) int {
 	return max(1, t.Action.MinReady, c.Pick(t.Protect != nil && (svcName == "" || t.Protect.Contains(svcName)), c.Deref(t.Protect).MinReady, 0))
 }
+func (k *Kubernetes) checkLocalCutover(ctx context.Context, t *Task, svc *obj, newPods map[string]string, minimum int) {
+	if !isLocalTraffic(svc) {
+		return
+	}
+	name := svc.GetName()
+	mode := cmp.Or(t.Action.LocalTrafficMode, t.Protect.LocalTrafficModeFor(name))
+	if t.Undo != nil && mode == "preserveNodes" {
+		mode = "requireOverlap"
+	}
+	var oldNodes map[string]bool
+	_ = c.Try(func() {
+		oldNodes = podNodes(k.servicePods(ctx, t.Target, res("Service", name), uid(svc), mapAt(svc, "spec", "selector")))
+	})
+	checkLocalNodes(name, podNodes(newPods), minimum, &localExpectation{mode: mode, oldNodes: oldNodes})
+}
 func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
+	if t.Undo == nil && t.Action.Type == "deploy" && t.Release != nil {
+		k.verifyDeploymentConfig(ctx, t.Target, &t.Release.Candidate)
+	}
+	if rel := t.Release; t.Undo != nil && rel != nil && rel.Stable != nil &&
+		(t.Action.Type == v.RetargetAutoscaler || ch.Resource.Kind == "Service" && t.Protect.Contains(ch.Resource.Name) && !ch.Remove) {
+		k.preflightRollbackRouting(ctx, t)
+	}
+	if rel := t.Release; rel != nil && rel.Autoscaling != nil && c.OneOf(ch.Resource.Kind, "Deployment", "Service", v.HorizontalPodAutoscaler, v.ScaledObject) {
+		scaler := *rel.Autoscaling
+		live := k.getOpt(ctx, t.Target, scaler.Resource())
+		expected := scalerBefore(rel)
+		if t.Undo != nil && t.Action.Type == v.RetargetAutoscaler {
+			expected = rel.Candidate.Slot.Deployment
+		}
+		validateScaler(t.Target, scaler, live, expected, requiredReady(t, ""), rel.Risk.MaxReplicas)
+		if rel.Stable != nil {
+			k.owned(ctx, t.Target, scaler.Resource(), live)
+		}
+		k.checkScalerPeers(ctx, t.Target, scaler, live, scalerBefore(rel), rel.Candidate.Slot.Deployment)
+		if ch.Resource == scaler.Resource() && t.Undo == nil {
+			// Endpoint checks may predate a worker restart. Confirm every
+			// official switch again before transferring capacity control.
+			c.Ensure(t.Expected != nil, drift(ch.Resource, "missing route evidence for autoscaling"))
+			k.verifyDeploymentRoutes(ctx, &v.Run{Target: t.Target, Plan: t.Expected.Plan, Steps: t.Expected.Steps, Release: rel})
+		}
+		if ch.Resource == scaler.Resource() || ch.Resource.Kind == "Service" && !ch.Remove {
+			destination := &rel.Candidate
+			if t.Undo != nil {
+				destination = rel.Stable
+			}
+			if destination != nil {
+				r := res("Deployment", destination.Slot.Deployment)
+				dep := k.mustGet(ctx, t.Target, r)
+				k.owned(ctx, t.Target, r, dep)
+				validateSlotCapacity(dep, requiredReady(t, ""), rel.Risk.MaxReplicas)
+			}
+		}
+	}
 	for _, b := range t.Baselines {
 		if r := b.Resource; r.Kind == "Service" && t.Protect.Contains(r.Name) || referencesObject(t.Action, r) {
 			o := k.getOpt(ctx, t.Target, r)
@@ -1837,18 +1949,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 			c.Ensure(len(newPods) >= minR, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks %d ready Pods", ch.Resource.Name, minR))
 		}
 		if !ch.Created && minR > 0 {
-			curSvc := k.mustGet(ctx, t.Target, ch.Resource)
-			if isLocalTraffic(curSvc) {
-				mode := cmp.Or(t.Action.LocalTrafficMode, t.Protect.LocalTrafficModeFor(ch.Resource.Name))
-				if t.Undo != nil && mode == "preserveNodes" {
-					mode = "requireOverlap"
-				}
-				var oldNodes map[string]bool
-				_ = c.Try(func() {
-					oldNodes = podNodes(k.servicePods(ctx, t.Target, ch.Resource, ch.UID, mapAt(curSvc, "spec", "selector")))
-				})
-				checkLocalNodes(ch.Resource.Name, podNodes(newPods), minR, &localExpectation{mode: mode, oldNodes: oldNodes})
-			}
+			k.checkLocalCutover(ctx, t, k.mustGet(ctx, t.Target, ch.Resource), newPods, minR)
 		}
 		if t.Undo == nil && t.Protect != nil && len(t.Protect.AllServices()) > 1 && t.Protect.Contains(ch.Resource.Name) && len(targetSel) > 0 {
 			for _, otherName := range t.Protect.AllServices() {
@@ -1907,7 +2008,7 @@ func compare(o *obj, cont string, expected v.Patch) {
 	c.Ensure(len(changed) == 0, drift(res(o.GetKind(), o.GetName()), "different managed fields: "+strings.Join(changed, ", ")))
 }
 func fieldKey(ch *v.Change, name string) managedKey {
-	return c.Pick(name == "image" || name == "envFrom" || name == "containerPort" || name == "containerPorts" || name == "versionPin" || name == "initVersionPin", managedKey{ch.Resource, ch.Container}, managedKey{resource: ch.Resource})
+	return c.Pick(name == "image" || name == "envFrom" || name == "containerPort" || name == "containerPorts" || name == "versionPin" || name == "initVersionPin" || name == "podTemplate", managedKey{ch.Resource, ch.Container}, managedKey{resource: ch.Resource})
 }
 func managedFields(r *v.Run) map[managedKey]snapshot {
 	last := map[managedKey]snapshot{}
@@ -1919,6 +2020,9 @@ func managedFields(r *v.Run) map[managedKey]snapshot {
 			} else {
 				c.DoIf(ch.Created, func() { delete(last, managedKey{resource: ch.Resource}) })
 				for name, value := range ch.After {
+					if ch.DynamicReplicas && name == "replicas" {
+						continue
+					}
 					if ch.Resource.Kind == "DaemonSet" && name == "wave" {
 						continue
 					}
@@ -2162,7 +2266,7 @@ func podReady(o *obj) bool {
 }
 func depReady(o *obj) bool {
 	d := integer(o, "spec", "replicas")
-	return !del(o) && integer(o, "status", "observedGeneration") >= o.GetGeneration() && integer(o, "status", "availableReplicas") == d && integer(o, "status", "updatedReplicas") == d && integer(o, "status", "replicas") == d
+	return !del(o) && field(o, "spec", "paused") != true && integer(o, "status", "observedGeneration") >= o.GetGeneration() && integer(o, "status", "availableReplicas") == d && integer(o, "status", "updatedReplicas") == d && integer(o, "status", "replicas") == d
 }
 func (k *Kubernetes) podsForSelector(ctx context.Context, t v.Target, sel M, depUID string) (ready map[string]string, err error) {
 	defer c.Catch(&err)
@@ -2189,7 +2293,7 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 	if len(selected) > 0 {
 		owners = k.podOwners(ctx, t, map[string]bool{depUID: true}, c.Pick(len(selected) > 1, "", setName))
 		c.EachMap(selected, func(id string, _ bool) {
-			c.Ensure(owners[id] != nil, v.Err(409, "FOREIGN_BACKEND", "Service also selects Pods outside the adopted Deployment"))
+			c.Ensure(owners[id] != nil, v.Err(409, "FOREIGN_BACKEND", "Service selects Pods outside the expected Deployment"))
 		})
 	}
 	return ready, items, owners
@@ -2334,26 +2438,50 @@ func (view *workloadView) owned(ctx context.Context, t v.Target, r v.Resource, o
 }
 func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundResource) (out Inspection, err error) {
 	defer c.Catch(&err)
-	view, objects, pods, allowed := &workloadView{Kubernetes: k, target: t, objects: make(map[v.Resource]observedObject, len(bindings))}, []M{}, []M{}, map[string]bool{}
+	view, objects, pods := &workloadView{Kubernetes: k, target: t, objects: make(map[v.Resource]observedObject, len(bindings))}, []M{}, []M{}
+	owners, hasDeployment := map[string]map[string]bool{}, map[string]bool{}
+	bundle := false
 	for _, b := range bindings {
 		if b.Target == t {
-			r := b.Resource
-			if _, known := resources[r.Kind]; !known {
-				objects = append(objects, M{"resource": r.String(), "expectedUid": b.UID})
-				continue
-			}
-			o, gerr := k.get(ctx, t, r)
-			view.objects[r] = observedObject{o, b.UID, gerr}
+			r, scope := b.Resource, t
 			facts := M{"resource": r.String(), "expectedUid": b.UID}
 			objects = append(objects, facts)
-			if apierrors.IsNotFound(gerr) {
+			var o *obj
+			var gerr error
+			if b.GVK.Kind != "" {
+				bundle, scope.Namespace = true, b.Namespace
+				facts["gvk"], facts["namespace"] = b.GVK, b.Namespace
+				o, gerr = k.getBundleObject(ctx, schemaFromGVK(b.GVK), b.Namespace, r.Name)
+			} else {
+				if _, known := resources[r.Kind]; !known {
+					continue
+				}
+				o, gerr = k.get(ctx, t, r)
+				view.objects[r] = observedObject{o, b.UID, gerr}
+			}
+			if apierrors.IsNotFound(gerr) || o == nil && gerr == nil {
 				facts["missing"] = true
 			} else if c.Check(gerr); b.UID == "" || uid(o) != b.UID {
 				facts["uidChanged"] = true
 			} else {
-				facts["uid"], facts["resourceVersion"], allowed[b.UID] = b.UID, o.GetResourceVersion(), true
+				facts["uid"], facts["resourceVersion"] = b.UID, o.GetResourceVersion()
+				if b.GVK.Kind != "" {
+					facts["manifestDigest"] = bundleObjectDigest(o)
+					if native, ok := resources[r.Kind]; !ok || native.Group != b.GVK.Group {
+						continue
+					}
+				}
+				if c.OneOf(r.Kind, "Deployment", "StatefulSet", "DaemonSet") {
+					if owners[scope.Namespace] == nil {
+						owners[scope.Namespace] = map[string]bool{}
+					}
+					owners[scope.Namespace][b.UID] = true
+				}
 				switch r.Kind {
+				case v.HorizontalPodAutoscaler, v.ScaledObject:
+					facts["scaleTarget"] = textAt(o, "spec", "scaleTargetRef", "name")
 				case "Deployment":
+					hasDeployment[scope.Namespace] = true
 					facts["status"] = deploymentFacts(o)
 				case "StatefulSet":
 					facts["status"] = statefulFacts(o)
@@ -2362,7 +2490,7 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 				case "ConfigMap":
 					facts["digest"] = v.Digest(o.Object["data"])
 				case "Service":
-					facts["selector"], facts["ports"], facts["endpoints"] = field(o, "spec", "selector"), field(o, "spec", "ports"), k.endpoints(ctx, t, o)
+					facts["selector"], facts["ports"], facts["endpoints"] = field(o, "spec", "selector"), field(o, "spec", "ports"), k.endpoints(ctx, scope, o)
 				case "HTTPRoute":
 					facts["rules"], facts["hostnames"], facts["parentRefs"], facts["accepted"] = field(o, "spec", "rules"), field(o, "spec", "hostnames"), field(o, "spec", "parentRefs"), routeAccepted(o)
 				case "Ingress":
@@ -2371,10 +2499,22 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 			}
 		}
 	}
-	sets := k.podOwners(ctx, t, allowed, "")
-	for i, list := 0, c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{})); i < len(list.Items) && len(pods) < 100; i++ {
-		if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil || allowed[owner(o, "StatefulSet")] || allowed[owner(o, "DaemonSet")] {
-			pods = append(pods, M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")})
+	for _, ns := range slices.Sorted(maps.Keys(owners)) {
+		if len(pods) >= 100 {
+			break
+		}
+		scope, allowed := t, owners[ns]
+		scope.Namespace = ns
+		var sets map[string]*obj
+		if hasDeployment[ns] {
+			sets = k.podOwners(ctx, scope, allowed, "")
+		}
+		for i, list := 0, c.Must(k.client(scope, "Pod").List(ctx, metav1.ListOptions{})); i < len(list.Items) && len(pods) < 100; i++ {
+			if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil || allowed[owner(o, "StatefulSet")] || allowed[owner(o, "DaemonSet")] {
+				facts := M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")}
+				c.PutIf(facts, bundle, "namespace", any(ns))
+				pods = append(pods, facts)
+			}
 		}
 	}
 	view.live = M{"resources": objects, "pods": pods, "podLimit": 100}
@@ -2406,7 +2546,7 @@ func (k *Kubernetes) AdoptionCandidate(ctx context.Context, app v.Application, s
 	}
 	if dep := k.getOpt(ctx, app.Target, res("Deployment", slot.Deployment)); unowned(dep, app.Target.App) {
 		if ct := container(dep, app.Container, false); ct != nil {
-			return &v.AdoptionCandidate{Slot: slot, UID: uid(dep), Image: at[string](ct, "image"), Replicas: int(integer(dep, "spec", "replicas")), Ready: depReady(dep) && field(dep, "spec", "paused") != true}, nil
+			return &v.AdoptionCandidate{Slot: slot, UID: uid(dep), Image: at[string](ct, "image"), Replicas: int(integer(dep, "spec", "replicas")), Ready: depReady(dep)}, nil
 		}
 	}
 	return nil, nil
@@ -2435,7 +2575,11 @@ func (k *Kubernetes) inspectAdoption(ctx context.Context, app v.Application, ver
 	c.Ensure(k.getOpt(ctx, app.Target, res("Service", app.PreviewService)) == nil, adoptErr(res("Service", app.PreviewService), "preview Service must be absent"))
 	ct := container(dep, app.Container, true)
 	for _, art := range app.Versions {
-		if (version == "" || art.Version == version) && ct["image"] == art.Image && int64(art.Replicas) == integer(dep, "spec", "replicas") {
+		if art.PodTemplate != nil {
+			// Adoption and rebaseline do not authorize or apply a template overlay.
+			continue
+		}
+		if (version == "" || art.Version == version) && ct["image"] == art.Image && (app.Autoscaling != nil || int64(art.Replicas) == integer(dep, "spec", "replicas")) {
 			c.Ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
 			ref.Version, ref.Image, ref.Replicas, ref.ConfigMap, ref.ArtifactDigest, ref.ConfigDigest = art.Version, art.Image, art.Replicas, art.ConfigMap, v.Digest(art), c.Pick(art.ConfigMap != "", v.Digest(art.Config), "")
 		}
@@ -2450,6 +2594,7 @@ func (k *Kubernetes) inspectAdoption(ctx context.Context, app v.Application, ver
 			singleManagedPin(mapAt(dep, "spec", "template", "spec"), app.Container, ref)
 		}
 	}
+	ref.InheritedEnvFromDigest = inheritedEnvFromDigest(ct, ref.ConfigMap, app.Secret)
 	ref.Adopted = k.inspectOriginal(ctx, app, ref, dep, nil, proof)
 	return ref
 }
@@ -2471,21 +2616,28 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		if proof != nil {
 			proof.track(o)
 		}
-		state.Resources = append(state.Resources, baseline(r, o))
+		state.Resources = append(state.Resources, managedBaseline(r, o, app.Autoscaling))
 		return o
 	}
 	load := func(kind, name string) *obj { return add(res(kind, name), k.getOpt(ctx, t, res(kind, name))) }
 	d := res("Deployment", ref.Slot.Deployment)
 	add(d, dep)
-	c.Ensure(depReady(dep) && field(dep, "spec", "paused") != true, adoptErr(d, "Deployment must be ready and unpaused"))
+	c.Ensure(depReady(dep), adoptErr(d, "Deployment must be ready and unpaused"))
 	if proof != nil {
 		proof.deployment(app, ref, dep)
+	}
+	if scaler := app.Autoscaling; scaler != nil {
+		target := load(scaler.Kind, scaler.Name)
+		validateScaler(t, *scaler, target, d.Name, app.MinReady, app.Risk.MaxReplicas)
+		k.checkScalerPeers(ctx, t, *scaler, target, app.Slots[0].Deployment, app.Slots[1].Deployment)
+		ref.Replicas = int(integer(dep, "spec", "replicas"))
+		c.Ensure(ref.Replicas >= app.MinReady && ref.Replicas <= app.Risk.MaxReplicas, adoptErr(d, "live capacity outside application limits"))
 	}
 	coreVersionEnv := ref.VersionEnv
 	if proof != nil {
 		coreVersionEnv = proof.Proposed.VersionEnv
 	}
-	if coreDig, err := deploymentCoreDigest(dep, app.Container, coreVersionEnv); err == nil {
+	if coreDig, err := deploymentCoreDigest(withoutScale(dep, app.Autoscaling), app.Container, coreVersionEnv); err == nil {
 		state.CoreDigest = coreDig
 	}
 	for key, want := range map[string]string{appLabel: t.App, trackLabel: ref.Slot.Track, instanceLabel: d.Name} {
@@ -2515,12 +2667,13 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		sel, wantPorts := mapAt(svc, "spec", "selector"), app.ServicePorts(svcSpec.Name)
 		c.Ensure(len(sel) > 0 && isSupportedService(svc, true) && matchServicePorts(svc, wantPorts, legacyNamed), adoptErr(sr, "Service selector, type or port does not match the application"))
 		pods, selected, owners := k.selectedPods(ctx, t, sel, uid(dep))
-		c.DoIf(report != nil && len(svcs) == 0, func() { report.runningPods(pods, selected) })
+		c.DoIf(report != nil && len(svcs) == 0, func() { report.runningPods(dep, pods, selected) })
 		confirmed := ref
 		if proof != nil {
 			confirmed = proof.Proposed
 		}
 		k.verifyTemplate(ctx, t, confirmed, app.Container, dep, selected, report, proof)
+		verifyRunningArtifact(confirmed, app.Container, dep, selected, proof)
 		verifyRunningPin(ref, app.Container, dep, selected, report, true)
 		c.Ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
 		if proof != nil {
@@ -2607,7 +2760,7 @@ func (k *Kubernetes) newObject(ctx context.Context, t *Task) *obj {
 	for _, b := range t.Release.Stable.Adopted.Resources {
 		if b.Resource.Kind == "Deployment" || b.Resource.Kind == "Service" {
 			o := k.mustGet(ctx, t.Target, b.Resource)
-			c.Ensure(baseline(b.Resource, o) == b && !del(o) && metav1.GetControllerOf(o) == nil, drift(b.Resource, "adoption baseline changed"))
+			c.Ensure(managedBaseline(b.Resource, o, t.Release.Autoscaling) == b && !del(o) && metav1.GetControllerOf(o) == nil, drift(b.Resource, "adoption baseline changed"))
 			k.owned(ctx, t.Target, b.Resource, o)
 			if b.Resource.Kind == "Deployment" {
 				dep = o
@@ -2647,29 +2800,31 @@ func (k *Kubernetes) verifyReadyPods(ctx context.Context, t *Task, dep *obj) boo
 	if t.Release == nil {
 		return true
 	}
-	var ref *v.VersionRef
-	strict := true
-	if !t.InRestore {
-		if r := &t.Release.Candidate; r.Slot.Deployment == dep.GetName() && hasVersionPin(r) {
-			ref = r
-		}
-	} else if r := t.Release.Stable; r != nil && r.Slot.Deployment == dep.GetName() && hasVersionPin(r) {
-		ref = r
+	ref := &t.Release.Candidate
+	if t.InRestore {
+		ref = t.Release.Stable
 	}
-	if ref == nil {
+	if ref == nil || ref.Slot.Deployment != dep.GetName() {
 		return true
 	}
 	cont := taskContainer(t, dep)
 	verifyDeploymentPin(*ref, cont, dep)
+	verifyManagedReferences(t, ref, dep)
 	sel := mapAt(dep, "spec", "selector", "matchLabels")
 	c.Ensure(len(sel) > 0, drift(res("Deployment", dep.GetName()), "missing Deployment matchLabels selector"))
 	ready, pods, _ := k.selectedPods(ctx, t.Target, sel, uid(dep))
 	want := int(integer(dep, "spec", "replicas"))
-	if len(pods) == 0 && want > 0 {
+	// A completed Deployment may still select terminating Pods from the
+	// previous ReplicaSet. Wait for them to leave before checking the new
+	// settings and switching the Service. Ownership was checked above.
+	if len(pods) != want || len(ready) != want {
 		return false
 	}
-	verifyRunningPin(*ref, cont, dep, pods, nil, strict)
-	return len(ready) >= want && len(pods) == want
+	verifyRunningArtifact(*ref, cont, dep, pods, nil)
+	verifyRunningPin(*ref, cont, dep, pods, nil, true)
+	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
+	k.verifyDeploymentConfig(ctx, t.Target, ref)
+	return true
 }
 func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	defer c.Catch(&err)
@@ -2686,6 +2841,22 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 			return nil
 		}
 	}
+	if rel := r.Release; rel != nil && rel.Autoscaling != nil {
+		scaler := *rel.Autoscaling
+		observed := k.mustGet(ctx, r.Target, scaler.Resource())
+		k.owned(ctx, r.Target, scaler.Resource(), observed)
+		minimum := c.Deref(r.Plan.Protect).MinReady
+		if i := workflow.Index(r.Plan, "autoscaling"); i >= 0 {
+			minimum = r.Plan.Steps[i].Action.MinReady
+		}
+		validateScaler(r.Target, scaler, observed, rel.Candidate.Slot.Deployment, minimum, rel.Risk.MaxReplicas)
+		k.checkScalerPeers(ctx, r.Target, scaler, observed, scalerBefore(rel), rel.Candidate.Slot.Deployment)
+		validateSlotCapacity(k.mustGet(ctx, r.Target, res("Deployment", rel.Candidate.Slot.Deployment)), minimum, rel.Risk.MaxReplicas)
+	}
+	k.verifyDeploymentRoutes(ctx, r)
+	return nil
+}
+func (k *Kubernetes) verifyDeploymentRoutes(ctx context.Context, r *v.Run) {
 	ready := workflow.Latest(r, "ready")
 	c.Ensure(workflow.Done(ready), v.Err(409, "NOT_READY", "candidate readiness is missing"))
 	k.verifyReadiness(ctx, &v.Run{Target: r.Target, Steps: []v.Attempt{*ready}})
@@ -2695,7 +2866,7 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	}
 	if r.Release != nil && hasVersionPin(&r.Release.Candidate) {
 		dep := k.mustGet(ctx, r.Target, res("Deployment", r.Release.Candidate.Slot.Deployment))
-		c.Ensure(k.verifyReadyPods(ctx, &Task{Target: r.Target, Release: r.Release, ApplicationContainer: appContainer}, dep),
+		c.Ensure(k.verifyReadyPods(ctx, &Task{Target: r.Target, Release: r.Release, Expected: r, ApplicationContainer: appContainer}, dep),
 			v.Err(409, "NOT_READY", "candidate Pods do not match the confirmed version pin"))
 	}
 	pending := PendingBaselines(r)
@@ -2705,8 +2876,8 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded {
 			if a.Type == "traffic" {
 				j := workflow.Index(r.Plan, a.StepID)
-				c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Release: r.Release, ApplicationContainer: appContainer, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
-				return nil
+				c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Release: r.Release, Expected: r, ApplicationContainer: appContainer, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+				return
 			}
 			if (a.StepID == "switch" || strings.HasPrefix(a.StepID, "switch-")) && a.Change != nil && !seenSvc[a.Change.Resource.Name] {
 				seenSvc[a.Change.Resource.Name] = true
@@ -2720,9 +2891,8 @@ func (k *Kubernetes) VerifyGate(ctx context.Context, r *v.Run) (err error) {
 	}
 	for _, a := range switches {
 		j := workflow.Index(r.Plan, a.StepID)
-		c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Release: r.Release, ApplicationContainer: appContainer, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
+		c.Ensure(j >= 0 && a.Change != nil && k.routeReadyNow(ctx, &Task{Target: r.Target, Release: r.Release, Expected: r, ApplicationContainer: appContainer, Action: r.Plan.Steps[j].Action, DrainRoutes: []*v.Change{a.Change}, Protect: r.Plan.Protect, Baselines: pending}), v.Err(409, "NOT_READY", "routing or backend readiness changed while waiting"))
 	}
-	return nil
 }
 func (k *Kubernetes) owned(ctx context.Context, t v.Target, r v.Resource, o *obj) {
 	_, s, ok := k.bindingOf(ctx, t, r)
@@ -2838,7 +3008,13 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 			legacyTargetName = containerPortName(o, app.Container, app.Port)
 		}
 		if cerr := c.Try(func() {
-			compare(o, a.Container, desired(o, t, a, "", false, legacyTargetName))
+			want := desired(o, t, a, "", false, legacyTargetName)
+			if app.Autoscaling != nil && a.Type == "deploy" {
+				delete(want, "replicas")
+				n := int(integer(o, "spec", "replicas"))
+				c.Ensure(n >= app.MinReady && n <= app.Risk.MaxReplicas, drift(a.Resource(), "live capacity outside application limits"))
+			}
+			compare(o, a.Container, want)
 		}); cerr != nil {
 			if isFault(cerr, "ARTIFACT_MISMATCH", "AMBIGUOUS_VERSION") {
 				c.Check(drift(a.Resource(), cerr.Error()))
@@ -2847,16 +3023,22 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 		}
 		if a.Type == "deploy" {
 			c.Ensure(depReady(o), drift(a.Resource(), "stable Deployment is not ready"))
-		} else if ref.Template == nil && !hasVersionPin(&ref) {
-			k.readyService(ctx, t, o, app.MinReady, a.EffectivePorts(), nil)
+			c.Ensure(inheritedEnvFromDigest(container(o, app.Container, true), ref.ConfigMap, app.Secret) == ref.InheritedEnvFromDigest,
+				drift(a.Resource(), "inherited configuration changed"))
 		} else {
 			ready, selected, _ := k.selectedPods(ctx, t, mapAt(o, "spec", "selector"), uid(dep))
+			verifyRunningArtifact(ref, app.Container, dep, selected, nil)
 			k.verifyTemplate(ctx, t, ref, app.Container, dep, selected, nil, nil)
 			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
 			k.verifyEndpoints(ctx, t, o, app.MinReady, ready, a.EffectivePorts(), nil)
 		}
 	}
 	c.Ensure(ref.ConfigMap == "" || matchesConfig(load(res("ConfigMap", ref.ConfigMap)), ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "stable configuration changed"))
+	if scaler := app.Autoscaling; scaler != nil {
+		o := load(scaler.Resource())
+		validateScaler(t, *scaler, o, ref.Slot.Deployment, app.MinReady, app.Risk.MaxReplicas)
+		k.checkScalerPeers(ctx, t, *scaler, o, app.Slots[0].Deployment, app.Slots[1].Deployment)
+	}
 	c.DoIf(app.Route != nil, func() { stableRoute(app, load(res("HTTPRoute", app.Route.Name))) })
 	return nil
 }
@@ -2917,21 +3099,21 @@ func unprefixedConfig(ct M) (name string) {
 	}
 	return name
 }
-func (x *stableCheck) runningPods(ready map[string]string, pods []obj) {
+func (x *stableCheck) runningPods(dep *obj, ready map[string]string, pods []obj) {
 	type rev struct{ image, config string }
-	counts, mismatched, app, ref := map[rev]v.PodVersion{}, 0, x.app, x.ref
+	counts, mismatched, stale, app, ref := map[rev]v.PodVersion{}, 0, 0, x.app, x.ref
+	main := container(dep, app.Container, false)
 	for i := range pods {
 		if p := &pods[i]; !del(p) {
-			var g rev
-			if cs := sliceAt(p, "spec", "containers"); len(cs) > 0 {
-				if idx := slices.IndexFunc(cs, func(item any) bool { return c.As[M](item)["name"] == app.Container }); idx >= 0 {
-					ct := c.As[M](cs[idx])
-					g.image, g.config = at[string](ct, "image"), unprefixedConfig(ct)
-				}
-			}
-			mismatched += c.Pick(g.image != ref.Image || g.config != ref.ConfigMap, 1, 0)
+			ct := podContainer(p, app.Container, "spec", "containers")
+			g := rev{at[string](ct, "image"), x.artifactConfig(ct)}
+			mismatched += c.Pick(g.image != ref.Image || g.config != ref.ConfigMap || !v.JSONEqual(ct["envFrom"], main["envFrom"]), 1, 0)
 			pv := counts[g]
 			_, isReady := ready[uid(p)]
+			if isReady && !verifyPodRuntimeImage(p, app.Container, g.image) {
+				stale++
+				isReady = false
+			}
 			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(isReady, 1, 0)
 			counts[g] = pv
 		}
@@ -2948,6 +3130,19 @@ func (x *stableCheck) runningPods(ready map[string]string, pods []obj) {
 		x.diff(true, res("Deployment", ref.Slot.Deployment), x.dep, "runningPodMismatch", 0, mismatched, false, !x.ready || x.ObservedImage != ref.Image || x.ObservedConfig != ref.ConfigMap)
 		x.Health, x.ready = "Unhealthy", false
 	})
+	if stale > 0 {
+		x.diff(true, res("Deployment", ref.Slot.Deployment), x.dep, "runningPodRuntime", 0, stale, false, false)
+		x.Health, x.ready, x.ObservedVersion = "Unhealthy", false, ""
+	}
+}
+
+// Shared references are not versioned artifacts. Older adoptions retain a
+// fingerprint of the entire original Deployment in lieu of a separate digest.
+func (x *stableCheck) artifactConfig(ct M) string {
+	if x.ref.ConfigMap == "" && (x.ref.Adopted != nil || inheritedEnvFromDigest(ct, "", x.app.Secret) == x.ref.InheritedEnvFromDigest) {
+		return ""
+	}
+	return unprefixedConfig(ct)
 }
 func (k *Kubernetes) ObserveStable(ctx context.Context, app v.Application, ref v.VersionRef) (out v.Inspection, err error) {
 	defer c.Catch(&err)
@@ -2963,11 +3158,16 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		return k.observeDaemonStable(ctx, app, ref)
 	}
 	x := stableCheck{k: k, app: app, ref: ref, Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}
-	if r := res("ConfigMap", ref.ConfigMap); ref.ConfigMap != "" {
-		if cfg := x.load(ctx, r); cfg != nil {
-			x.diff(cfg.Object["immutable"] != true, r, cfg, "immutable", true, false, false, false)
-			d := v.Digest(c.Pick[any](cfg.Object["binaryData"] != nil, []any{cfg.Object["data"], cfg.Object["binaryData"]}, cfg.Object["data"]))
-			x.diff(d != ref.ConfigDigest, r, cfg, "configDigest", ref.ConfigDigest, d, false, false)
+	if scaler := app.Autoscaling; scaler != nil {
+		if o := x.load(ctx, scaler.Resource()); o != nil {
+			err := c.Try(func() {
+				validateScaler(app.Target, *scaler, o, ref.Slot.Deployment, app.MinReady, app.Risk.MaxReplicas)
+				k.checkScalerPeers(ctx, app.Target, *scaler, o, app.Slots[0].Deployment, app.Slots[1].Deployment)
+			})
+			c.Ensure(err == nil || isFault(err), err)
+			if err != nil {
+				x.diff(true, scaler.Resource(), o, "autoscaling", ref.Slot.Deployment, err.Error(), false, false)
+			}
 		}
 	}
 	adoptedChecked, adoptedErr := false, error(nil)
@@ -2983,15 +3183,13 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		switch a.Type {
 		case "deploy":
 			replicas := int(integer(o, "spec", "replicas"))
-			x.dep, x.ready, x.ObservedReplicas = o, depReady(o) && field(o, "spec", "paused") != true && replicas >= app.MinReady, &replicas
+			x.dep, x.ready, x.ObservedReplicas = o, depReady(o) && replicas >= app.MinReady, &replicas
 			if ct := container(o, a.Container, false); ct != nil {
-				img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
+				img, cfg := at[string](ct, "image"), x.artifactConfig(ct)
 				x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
-				x.ObservedVersion = c.Pick(x.ObservedImage == ref.Image && cfg == ref.ConfigMap, ref.Version, "")
-				x.diff(ref.Adopted == nil && slices.ContainsFunc(at[[]any](ct, "envFrom"), func(raw any) bool {
-					e := c.As[M](raw)
-					return e["configMapRef"] != nil && ref.ConfigMap == "" || e["secretRef"] != nil && app.Secret == ""
-				}), r, o, "extraConfiguration", "none", "unmanaged reference", false, false)
+				extra := ref.Adopted == nil && inheritedEnvFromDigest(ct, ref.ConfigMap, app.Secret) != ref.InheritedEnvFromDigest
+				x.ObservedVersion = c.Pick(!extra && x.ObservedImage == ref.Image && cfg == ref.ConfigMap, ref.Version, "")
+				x.diff(extra, r, o, "extraConfiguration", "confirmed references", "changed references", false, false)
 			}
 			x.diff(!x.ready, r, o, "readiness", "ready", "not ready", false, true)
 			x.diff(field(o, "spec", "paused") == true, r, o, "paused", false, true, false, false)
@@ -3021,6 +3219,10 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		var want, got v.Patch
 		if c.Try(func() {
 			want = desired(o, app.Target, a, "", a.Type == "traffic", containerPortName(x.dep, app.Container, app.Port))
+			if app.Autoscaling != nil && a.Type == "deploy" {
+				delete(want, "replicas")
+				x.diff(*x.ObservedReplicas > app.Risk.MaxReplicas, r, o, "maxReplicas", app.Risk.MaxReplicas, *x.ObservedReplicas, false, false)
+			}
 			c.DoIf(ref.Adopted != nil && a.Type == "deploy", func() { delete(want, "track") }, func() { delete(want, "application") })
 			got = values(o, a.Container, want)
 		}) != nil {
@@ -3054,7 +3256,7 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 					pods, live, _ := x.k.selectedPods(ctx, app.Target, c.As[M](want["selector"]), uid(x.dep))
 					if !podsReported {
 						podsReported = true
-						x.runningPods(pods, live)
+						x.runningPods(x.dep, pods, live)
 					}
 					x.k.verifyTemplate(ctx, app.Target, ref, app.Container, x.dep, live, &x, nil)
 					verifyRunningPin(ref, app.Container, x.dep, live, &x, true)
@@ -3069,9 +3271,28 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 		}
 	}
 	x.serving = seenService && allServing
+	// A matching reference in the template cannot establish the ConfigMap's
+	// identity. Invalidate the inferred version if the live check fails.
+	x.observeConfig(ctx)
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
 }
+func (x *stableCheck) observeConfig(ctx context.Context) {
+	if x.ref.ConfigMap == "" {
+		return
+	}
+	before := len(x.Differences)
+	r := res("ConfigMap", x.ref.ConfigMap)
+	if cfg := x.load(ctx, r); cfg != nil {
+		x.diff(cfg.Object["immutable"] != true, r, cfg, "immutable", true, false, false, false)
+		d := v.Digest(c.Pick[any](cfg.Object["binaryData"] != nil, []any{cfg.Object["data"], cfg.Object["binaryData"]}, cfg.Object["data"]))
+		x.diff(d != x.ref.ConfigDigest, r, cfg, "configDigest", x.ref.ConfigDigest, d, false, false)
+	}
+	if len(x.Differences) != before {
+		x.ObservedVersion = ""
+	}
+}
+
 func (x *stableCheck) load(ctx context.Context, r v.Resource) *obj {
 	t, live := x.app.Target, x.k.getOpt(ctx, x.app.Target, r)
 	if live == nil {
@@ -3086,7 +3307,7 @@ func (x *stableCheck) load(ctx context.Context, r v.Resource) *obj {
 	}
 	x.diff(!unowned(live, t.App), r, live, "ownership", "managed", "foreign controller or label", false, false)
 	if x.ref.Adopted != nil {
-		cur := baseline(r, live)
+		cur := managedBaseline(r, live, x.app.Autoscaling)
 		x.diff(!slices.Contains(x.ref.Adopted.Resources, cur), r, live, "adoptedFingerprint", "confirmed baseline", cur.Digest, false, false)
 	}
 	return live
@@ -3249,14 +3470,23 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 	})
 	c.DoIf(a.Traffic != nil, func() { x.load(ctx, res("Gateway", a.Traffic.Gateway)) }, func() { c.Check(x.k.GatewayStatus(ctx, p.Target, a.Traffic.Gateway)) })
 	o := x.load(ctx, r)
-	c.DoIf(p.Release != nil && !a.ReadOnly() && o != nil && token(o) != "<preview>", func() { x.k.owned(ctx, p.Target, r, o) })
+	if a.Type == v.RetargetAutoscaler && p.Release != nil && p.Release.Autoscaling != nil {
+		c.Ensure(o != nil, drift(r, "autoscaler must already exist"))
+		x.k.checkScalerPeers(ctx, p.Target, *p.Release.Autoscaling, o, scalerBefore(p.Release), p.Release.Candidate.Slot.Deployment)
+	}
+	c.DoIf(p.Release != nil && !a.ReadOnly() && o != nil && token(o) != "<preview>" && (a.Type != v.RetargetAutoscaler || p.Release.Stable != nil), func() { x.k.owned(ctx, p.Target, r, o) })
 	if a.ReadOnly() {
 		c.Ensure(o != nil, v.Err(404, "NOT_FOUND", "%s is not present at this step", r))
 		im.UID = uid(o)
 		return
 	}
-	task, live, missing := &Task{Target: p.Target, Release: p.Release, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
+	task, live, missing := &Task{Target: p.Target, Release: p.Release, Protect: p.Plan.Protect, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
 	c.DoIf(missing, func() { o = x.k.newObject(ctx, task) })
+	if missing && a.Type == "deploy" && p.Release != nil && p.Release.Stable != nil && p.Release.Stable.Adopted != nil && p.Release.Stable.InheritedEnvFromDigest == "" {
+		// newObject proved the original Deployment fingerprint before cloning.
+		p.Release.Candidate.InheritedEnvFromDigest = inheritedEnvFromDigest(container(o, a.Container, true), a.ConfigMap, a.Secret)
+	}
+	x.k.reviewArtifactPod(ctx, task, o)
 	x.k.verifyDeploymentTemplate(ctx, task, o)
 	if !missing && p.Release != nil && a.Type == "service" && a.Port != 0 {
 		if i := workflow.Index(p.Plan, "candidate"); i >= 0 {

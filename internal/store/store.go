@@ -31,6 +31,7 @@ type (
 	Record struct {
 		Name, Version, UID string
 		Spec, Status       json.RawMessage
+		DeletionBlocked    bool
 	}
 	Store interface {
 		Get(context.Context, string, string) (Record, error)
@@ -55,11 +56,14 @@ type (
 	}
 	rawRef   []byte
 	metadata struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		Version   string `json:"resourceVersion,omitempty"`
-		UID       string `json:"uid,omitempty"`
-		Continue  string `json:"continue,omitempty"`
+		Name              string                  `json:"name"`
+		Namespace         string                  `json:"namespace"`
+		Version           string                  `json:"resourceVersion,omitempty"`
+		UID               string                  `json:"uid,omitempty"`
+		Continue          string                  `json:"continue,omitempty"`
+		DeletionTimestamp string                  `json:"deletionTimestamp,omitempty"`
+		Finalizers        []string                `json:"finalizers,omitempty"`
+		OwnerReferences   []metav1.OwnerReference `json:"ownerReferences,omitempty"`
 	}
 	object struct {
 		Metadata metadata `json:"metadata"`
@@ -149,7 +153,8 @@ func translate(err error) error {
 func (o object) record() Record {
 	m := o.Metadata
 	contract.Ensure(m.Name != "" && m.UID != "" && m.Version != "" && len(o.Spec) > 0, errors.New("incomplete Kubernetes record"))
-	return Record{m.Name, m.Version, m.UID, json.RawMessage(o.Spec), json.RawMessage(o.Status)}
+	return Record{Name: m.Name, Version: m.Version, UID: m.UID, Spec: json.RawMessage(o.Spec), Status: json.RawMessage(o.Status),
+		DeletionBlocked: m.DeletionTimestamp != "" || len(m.Finalizers) > 0 || len(m.OwnerReferences) > 0}
 }
 func readJSON(ctx context.Context, req *rest.Request, hint int, into any) {
 	rc, err := req.Stream(ctx)
@@ -229,6 +234,47 @@ func (s Kube) write(ctx context.Context, verb, kind string, m metadata, key stri
 }
 func (s Kube) Create(c context.Context, k, n string, x any) (Record, error) {
 	return s.write(c, "POST", k, metadata{Name: n}, "spec", x)
+}
+
+// PreviewApplication verifies the optional Role and CRD admission before
+// persisting a request or removing any workload resources.
+func (s Kube) PreviewApplication(ctx context.Context, name string, spec json.RawMessage, old Record) error {
+	var req *rest.Request
+	if spec != nil {
+		data, err := json.Marshal(map[string]any{"apiVersion": v.Group + "/" + v.Version, "kind": Kinds[Applications],
+			"metadata": metadata{Name: name, Namespace: s.namespace}, "spec": spec})
+		if err != nil {
+			return err
+		}
+		req = s.req("POST", Applications, "").Param("fieldValidation", "Strict").Body(data)
+	} else {
+		if old.UID == "" || old.Version == "" {
+			return errors.New("missing application precondition")
+		}
+		// The API server decodes DELETE options from the body when one is supplied.
+		req = s.req("DELETE", Applications, name).Body(&metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}, Preconditions: &metav1.Preconditions{UID: new(types.UID(old.UID)), ResourceVersion: &old.Version}})
+	}
+	err := req.Param("dryRun", metav1.DryRunAll).Do(ctx).Error()
+	switch {
+	case apierrors.IsForbidden(err):
+		return v.Err(403, "FORBIDDEN", "application admission denied. Check the optional agentcd-environments RoleBinding")
+	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
+		return v.Err(422, "INVALID_APPLICATION", "the API server rejected the environment declaration")
+	case apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err):
+		return v.Err(409, "PREVIEW_STALE", "application changed during preview")
+	}
+	return err
+}
+func (s Kube) PreviewBundleRemoval(ctx context.Context, old Record) error {
+	if old.UID == "" || old.Version == "" {
+		return errors.New("missing bundle precondition")
+	}
+	opts := metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}, Preconditions: &metav1.Preconditions{UID: new(types.UID(old.UID)), ResourceVersion: &old.Version}}
+	err := s.req("DELETE", Bundles, old.Name).Body(&opts).Do(ctx).Error()
+	if apierrors.IsForbidden(err) {
+		return v.Err(403, "FORBIDDEN", "check the optional agentcd-bundle-retirement RoleBinding")
+	}
+	return translate(err)
 }
 func (s Kube) Update(c context.Context, k string, o Record, x any) (Record, error) {
 	return s.write(c, "PUT", k, metadata{Name: o.Name, Version: o.Version, UID: o.UID}, "status", x)

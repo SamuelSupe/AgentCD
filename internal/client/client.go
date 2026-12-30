@@ -150,7 +150,7 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 	token, path, q := contract.Must(c.token()), contract.Pick(op.Name == "request_get" && args.RequestID == "", "/v1/requests", op.Path), url.Values{}
 	for _, kv := range [...][2]string{
 		{"runId", args.RunID}, {"requestId", args.RequestID}, {"namespace", args.Namespace}, {"app", args.App}, {"revision", posInt(args.Revision)}, {"until", args.Until}, {"view", args.View}, {"lane", args.Lane},
-		{"after", args.After}, {"subscription", args.Subscription}, {"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion}, {"bundleVersion", args.BundleVersion}, {"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
+		{"after", args.After}, {"subscription", args.Subscription}, {"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion}, {"bundleVersion", args.BundleVersion}, {"mode", args.Mode}, {"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
 		{"policy", args.Policy}, {"destination", args.Destination}, {"eventType", args.EventType}, {"eventId", args.EventID},
 	} {
 		if strings.Contains(path, "{"+kv[0]+"}") {

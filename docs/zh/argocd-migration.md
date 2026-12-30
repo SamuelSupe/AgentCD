@@ -33,14 +33,14 @@ AgentCD 控制面（安全护栏与执行器）
 
 ### 1.2 资产切分红线（哪些迁入 AgentCD，哪些不迁）
 
-Argo CD 把集群里的所有 YAML 混在一起同步；迁移到 AgentCD 时，必须先把**业务版本交付热路径**与**基础设施静态清单**拆开：
+先盘点每个 Application 的资源、生成来源和实际写入者。为每个对象选择一条交付路径，避免重复接管。
 
 | 资源类别 | 迁移去向 | 说明 |
 | --- | --- | --- |
 | 无状态 `Deployment`、`ClusterIP` / 已有 `LoadBalancer` `Service`、专用 `HTTPRoute`、版本化不可变 `ConfigMap` | **迁入 AgentCD** | 接受蓝绿/灰度发布、外部业务门禁、超时保护与逆序回退 |
 | `Namespace`、`ServiceAccount`、`Role`/`RoleBinding`、`Secret`/`ExternalSecret`、`PDB`、`NetworkPolicy`、`Ingress`/`Gateway` 基座 | **留在静态基础设施管道**（Helm / Kustomize / Terraform / CI `kubectl apply`） | 低频基础设施变更，不需要放量门禁与业务指标评审 |
-| `StatefulSet`、`DaemonSet`、`CronJob`、挂载 `PVC` 或 `hostPath` 的工作负载 | **不迁入 AgentCD** | AgentCD 双槽克隆显式拒绝 `PVC` 与 `hostPath`，详见[支持范围与拒绝条件](onboarding.md#支持范围与拒绝条件) |
-| Argo Rollouts（`Rollout` CRD） | **先转回原生 `Deployment` 再迁** | AgentCD 仅接管原生无状态 `Deployment`，不接管第三方控制器拥有的工作负载 |
+| `StatefulSet`、`DaemonSet` 和自定义资源 | 按工作负载逐项验证 | 使用[分区、分波或 Operator 路径](applications.md#statefulset-起始序号与自定义资源)。在独立集群验证卷身份和回退。普通静态资源可经 CI 渲染为受限的 OCI ManifestBundle，先建立 API 与授权范围 |
+| Argo Rollouts（`Rollout` CRD） | **先转回原生 `Deployment` 再迁** | 双槽接管要求原生无状态 `Deployment`，不能直接接管第三方控制器拥有的子资源 |
 
 ### 1.3 Argo CD → AgentCD 心智对照表（写死）
 
@@ -100,8 +100,8 @@ Argo CD 把集群里的所有 YAML 混在一起同步；迁移到 AgentCD 时，
 | 灯色 | 现网特征 | 处置方式 |
 | --- | --- | --- |
 | **绿灯（首批直接迁）** | 原生无状态 `Deployment`（`matchLabels` 选择器、已就绪、未暂停、无 controller `ownerReference`）；无 `PVC`/`hostPath`；独占 `ClusterIP` 或已有 `LoadBalancer` Service（非 Headless、未开 `publishNotReadyAddresses`）；TCP 端口；无活跃 HPA 修改 `spec.replicas` | 直接按第 3 节零停机解绑并接管 |
-| **黄灯（微调后再迁）** | ① 现网跑可变镜像标签（如 `:v1.4.2`）；② 绑定了 HPA 动态改 `spec.replicas`；③ 同一 Service 同时选中了其他 Deployment 的 Pod（会报 `FOREIGN_BACKEND`）；④ `Deployment.spec.selector` 使用了 `matchExpressions`；⑤ 同一个 Argo App 混管了基座资源与业务 Deployment | ① 旧标签先写进静态 `spec.versions` 接管，新版本切 `@sha256:`；② 迁移前先停用或摘除 HPA 避免副本漂移；③ 拆分独占 Service；④ 改用 `matchLabels`；⑤ 按第 3.3 节“场景 B”剥离业务资源 |
-| **红灯（留给原静态管道）** | `StatefulSet` / `DaemonSet` / `CronJob`；挂载 `PVC` 或 `hostPath`；`NodePort` / `ExternalName` / 无选择器 Service；仍由 Argo `Rollout` CRD 托管 | 保留在基础设施管道，或先完成无状态化 / 切回原生 `Deployment` 再评估 |
+| **黄灯（微调后再迁）** | ① 现网跑可变镜像标签（如 `:v1.4.2`）；② 绑定了 HPA 动态改 `spec.replicas`；③ 同一 Service 同时选中了其他 Deployment 的 Pod（会报 `FOREIGN_BACKEND`）；④ `Deployment.spec.selector` 使用了 `matchExpressions`；⑤ 同一个 Argo App 混管了基座资源与业务 Deployment | ① 旧标签先写进静态 `spec.versions` 接管，新版本切 `@sha256:`；② 配置 HPA 或 KEDA 动态副本管理，授权目标切换，并在实测切流和回退后再迁移；③ 拆分独占 Service；④ 改用 `matchLabels`；⑤ 按第 3.3 节“场景 B”剥离业务资源 |
+| **红灯（留给原静态管道）** | `CronJob` 或需要挂载 `PVC`、`hostPath` 的双槽 Deployment；`NodePort` / `ExternalName` / 无选择器 Service；仍由 Argo `Rollout` CRD 托管 | 保留在基础设施管道，或先完成无状态化 / 切回原生 `Deployment` 再评估 |
 
 ---
 
@@ -216,7 +216,7 @@ agentctl artifact register shop/checkout \
 > 2. **绝对禁止在未清空 `resources-finalizer.argocd.argoproj.io` 前执行 `kubectl delete application` 或默认 `argocd app delete`**（默认级联删除会直接销毁线上 Deployment 与 Service）。
 > 3. **拆分混合型 Argo Application 时，严禁修改 Deployment 的 `spec.selector` 和 `spec.template.metadata.labels`**，只清理对象顶层 `metadata.annotations` / `metadata.labels` 的 Argo 追踪标记，确保零 Pod 重建、零断流。
 
-根据原 Argo `Application` 的组织方式，严格二选一执行：
+先排除上游重新生成。若 Application 由 ApplicationSet、父应用或其他 Git 同步器管理，先冻结相应来源，确认不会重建或恢复自动同步。专用 ApplicationSet 可以在确认保留资源并核查每个子应用的 finalizer 后以 `--cascade=orphan` 解除父子关系。共享集合不要整组移除。参见 [Argo CD 官方的删除规则](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Application-Deletion/)。
 
 #### 场景 A：整应用退场（该 Argo Application 仅含待迁移应用，或基座资源已独立管理）
 
@@ -228,24 +228,25 @@ ARGO_APP=shop-checkout
 kubectl -n "$ARGO_NS" patch application "$ARGO_APP" --type=merge \
   -p '{"spec":{"syncPolicy":{"automated":null}}}'
 
-# 2. 强制断言 automated 确已清空（jsonpath 必须返回空字符串）
-test -z "$(kubectl -n "$ARGO_NS" get application "$ARGO_APP" -o jsonpath='{.spec.syncPolicy.automated}')" \
-  && echo "OK: automated sync disabled"
+# 2. 核对自动同步已关闭，当前没有待执行或未结束的操作。
+activity=$(kubectl -n "$ARGO_NS" get application "$ARGO_APP" -o jsonpath='{.spec.syncPolicy.automated}{.operation}') || exit 1
+test -z "$activity" || exit 1
 
-# 3. 检查并幂等移除级联删除 finalizer（防止删 Application 时误删业务资源）
-kubectl -n "$ARGO_NS" get application "$ARGO_APP" -o jsonpath='{.metadata.finalizers}{"\n"}'
-kubectl -n "$ARGO_NS" patch application "$ARGO_APP" --type=merge \
-  -p '{"metadata":{"finalizers":null}}'
+# 3. 有任何 finalizer 时停止。核实来源和保留策略，完成人工非级联解绑审查后再继续。
+finalizers=$(kubectl -n "$ARGO_NS" get application "$ARGO_APP" -o jsonpath='{.metadata.finalizers[*]}') || exit 1
+test -z "$finalizers" || { echo "Review finalizers $finalizers" >&2; exit 1; }
 
-# 4. 强制断言 finalizers 为空后，再删除 Application 对象本身
-test -z "$(kubectl -n "$ARGO_NS" get application "$ARGO_APP" -o jsonpath='{.metadata.finalizers}')" \
-  && kubectl -n "$ARGO_NS" delete application "$ARGO_APP"
+# 4. 仅在上游已停止、没有进行中的同步和级联删除时移除 Application。
+kubectl -n "$ARGO_NS" delete application "$ARGO_APP" --wait || exit 1
 
 # 5. 核实业务 Deployment 与 Service 均健在且 Pod 未重启
-kubectl -n shop get deploy/checkout svc/checkout pods -l app=checkout
+kubectl -n shop get deploy/checkout svc/checkout
+kubectl -n shop get pods -l app=checkout
 ```
 
-> 若使用 `argocd` CLI，须显式加 `--cascade=false`：`argocd app delete "$ARGO_APP" --cascade=false`。但仍建议先执行上面第 1、3、4 步的 `kubectl` 断言，避免脚本误漏参数触发级联删除。
+> 若选择 `argocd` CLI，在核实保留策略后使用 `argocd app delete "$ARGO_APP" --cascade=false`，不要重复执行两种删除命令。确认 Application 不再重建后，检查并移除对象顶层的 Argo CD 追踪标记。核对 UID、Pod 重启次数和业务响应，再开始接管。
+
+交还 Argo CD 时，先确认 Git 中的配置与当前稳定版本一致。将服务切回要保留的后端，归档应用并预览解除接管或卸载。保留的 Service 仍选择待删除槽位时会返回 `SERVICE_ACTIVE`。清单包按[退出说明](applications.md#退出-manifestbundle-管理)分别处理。确认已释放绑定后再启用 Git 同步，检查新提交和实际纠偏效果。可用[双向交接验收](verification.md#真实-argo-cd-双向交接)复现。
 
 #### 场景 B：混合应用拆绑（原 Argo Application 同时管着 RBAC/Secret/PDB 等基座与业务 Deployment/Service）
 

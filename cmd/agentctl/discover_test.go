@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	v "agentcd/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
@@ -150,6 +151,10 @@ func TestDiscoverReadOnlyClassificationAndDrafts(t *testing.T) {
 				Selector:  map[string]string{"app": "redis"},
 				Ports:     []corev1.ServicePort{{Port: 6379, Protocol: corev1.ProtocolTCP}},
 			},
+		},
+		&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "redis-readers", Namespace: ns},
+			Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "redis"}},
 		},
 		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-redis-0", Namespace: ns}},
 		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-redis-1", Namespace: ns}},
@@ -329,8 +334,17 @@ func TestDiscoverReadOnlyClassificationAndDrafts(t *testing.T) {
 		}
 		if d.Filename == "shop-redis-policy.yaml" {
 			sawRedisPolicy = true
-			if !strings.Contains(d.YAML, "- assess") || !strings.Contains(d.YAML, "- propose") {
-				t.Fatalf("redis policy draft should include zero-write AI copilot rule:\n%s", d.YAML)
+			var policy struct{ Spec v.Policy }
+			if err := yaml.Unmarshal([]byte(d.YAML), &policy); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(policy.Spec.Rules, func(r v.Rule) bool {
+				return slices.Contains(r.Actions, "propose") && slices.Contains(r.Actions, "assess") && !slices.Contains(r.Actions, "adopt")
+			}) || !slices.ContainsFunc(policy.Spec.Rules, func(r v.Rule) bool {
+				return slices.Contains(r.Actions, "adopt") && slices.Contains(r.Actions, "service") &&
+					slices.Contains(r.Actions, "endpoints") && slices.Equal(r.Resources["Service"], []string{"redis-headless"})
+			}) {
+				t.Fatalf("redis policy must allow copilot proposals and scope adoption to the governing Service:\n%s", d.YAML)
 			}
 		}
 		if d.Kind == "ManifestBundle" {
@@ -416,6 +430,44 @@ func TestDiscoverGreenDeploymentPure(t *testing.T) {
 	}
 	if report.Summary.Green != 2 || report.Summary.Yellow != 0 || report.Summary.Red != 0 {
 		t.Fatalf("expected 2 green resources (Deployment + Service), got %+v (%+v)", report.Summary, report.Resources)
+	}
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Name: "keda-hpa-api", Namespace: "prod", OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "keda.sh/v1alpha1", Kind: v.ScaledObject, Name: "api-scaler", Controller: new(true),
+		}}},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{MinReplicas: i32(2), MaxReplicas: 10, ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "Deployment", APIVersion: "apps/v1", Name: "api"}},
+	}
+	if _, err := cs.AutoscalingV2().HorizontalPodAutoscalers("prod").Create(t.Context(), hpa, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = ScanNamespace(t.Context(), cs, "prod", "agentcd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app struct {
+		Spec v.Application `json:"spec"`
+	}
+	var access struct {
+		Spec v.Policy `json:"spec"`
+	}
+	for _, draft := range report.Drafts {
+		switch draft.Kind {
+		case "DeliveryApplication":
+			if err := yaml.Unmarshal([]byte(draft.YAML), &app); err != nil {
+				t.Fatal(err)
+			}
+		case "ReleasePolicy":
+			if err := yaml.Unmarshal([]byte(draft.YAML), &access); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s := app.Spec.Autoscaling
+	if s == nil || s.Kind != v.ScaledObject || s.Name != "api-scaler" || app.Spec.MinReady != 2 || app.Spec.Risk.MaxReplicas != 10 ||
+		!slices.ContainsFunc(access.Spec.Rules, func(r v.Rule) bool {
+			return slices.Contains(r.Actions, v.RetargetAutoscaler) && slices.Equal(r.Resources[v.ScaledObject], []string{"api-scaler"})
+		}) {
+		t.Fatalf("draft failed to grant the ScaledObject instead of its generated HPA: %+v %+v", app, access)
 	}
 }
 

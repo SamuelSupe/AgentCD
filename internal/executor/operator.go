@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -68,21 +69,6 @@ var wellKnownGVRs = map[schema.GroupVersionKind]gvrInfo{
 	{Group: "scheduling.k8s.io", Version: "v1", Kind: "PriorityClass"}:               {schema.GroupVersionResource{Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"}, false},
 }
 
-var clusterScopedKinds = map[string]bool{
-	"Namespace":                      true,
-	"Node":                           true,
-	"PersistentVolume":               true,
-	"ClusterRole":                    true,
-	"ClusterRoleBinding":             true,
-	"CustomResourceDefinition":       true,
-	"StorageClass":                   true,
-	"IngressClass":                   true,
-	"PriorityClass":                  true,
-	"ClusterSecretStore":             true,
-	"ValidatingWebhookConfiguration": true,
-	"MutatingWebhookConfiguration":   true,
-}
-
 // isProtectedKindOrResource checks the hard-coded deletion ban on PVC, PV, Namespace, and CRD.
 func isProtectedKindOrResource(kind, resource string) bool {
 	for _, s := range []string{strings.TrimSpace(kind), strings.TrimSpace(resource)} {
@@ -114,21 +100,40 @@ func (k *Kubernetes) resolveGVR(gvk schema.GroupVersionKind) (schema.GroupVersio
 		return schema.GroupVersionResource{}, false, v.Err(422, v.CodeUnsupportedResource, "GVK requires version and kind")
 	}
 	if k.Mapper != nil {
-		if m, err := k.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err == nil {
-			return m.Resource, m.Scope.Name() == meta.RESTScopeNameNamespace, nil
+		m, err := k.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		// A CRD may have become available after the discovery cache was populated.
+		if resetter, ok := k.Mapper.(meta.ResettableRESTMapper); ok && meta.IsNoMatchError(err) {
+			resetter.Reset()
+			m, err = k.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 		}
+		if err != nil {
+			if meta.IsNoMatchError(err) {
+				return schema.GroupVersionResource{}, false, v.Err(422, v.CodeUnsupportedResource, "Kubernetes does not serve %s", gvk)
+			}
+			return schema.GroupVersionResource{}, false, err
+		}
+		if m == nil || m.Scope == nil || m.GroupVersionKind != gvk || m.Resource.GroupVersion() != gvk.GroupVersion() ||
+			m.Resource.Resource == "" || !c.OneOf(m.Scope.Name(), meta.RESTScopeNameNamespace, meta.RESTScopeNameRoot) {
+			return schema.GroupVersionResource{}, false, v.Err(422, v.CodeUnsupportedResource, "invalid discovery mapping for %s", gvk)
+		}
+		return m.Resource, m.Scope.Name() == meta.RESTScopeNameNamespace, nil
 	}
 	if info, ok := wellKnownGVRs[gvk]; ok {
 		return info.gvr, info.namespaced, nil
 	}
-	plural, _ := meta.UnsafeGuessKindToResource(gvk)
-	return plural, !clusterScopedKinds[gvk.Kind], nil
+	return schema.GroupVersionResource{}, false, v.Err(422, v.CodeUnsupportedResource, "Kubernetes discovery is required for %s", gvk)
 }
 
 func (k *Kubernetes) dynamicClient(gvk schema.GroupVersionKind, namespace string) (dynamic.ResourceInterface, bool, error) {
 	gvr, namespaced, err := k.resolveGVR(gvk)
 	if err != nil {
 		return nil, false, err
+	}
+	if namespaced != (namespace != "") {
+		return nil, false, v.Err(422, v.CodeUnsupportedResource, "namespace does not match the discovered scope of %s", gvk)
+	}
+	if gvr.Group == "" && strings.EqualFold(gvr.Resource, "secrets") {
+		return nil, false, v.Err(403, v.CodeUnsupportedResource, "v1/Secret is prohibited")
 	}
 	if namespaced {
 		return k.Client.Resource(gvr).Namespace(namespace), true, nil
@@ -416,14 +421,15 @@ func (k *Kubernetes) prepareCRPatch(ctx context.Context, t *Task) {
 	c.SetIf(&t.discard, state.UID == "" && state.RetiredUID == "", func(ctx context.Context) error { return k.DB.Delete(ctx, store.Bindings, claim) })
 }
 
-func buildCRSSAPayload(a v.Action, namespace, marker string, after v.Patch, allowedPaths map[string][]string) ([]byte, error) {
+func buildCRSSAPayload(a v.Action, live *obj, marker string, after v.Patch, allowedPaths map[string][]string) ([]byte, error) {
 	patchObj := M{
 		"apiVersion": a.APIVersion,
 		"kind":       a.ResourceKind,
 		"metadata": M{
-			"name":        a.Name,
-			"namespace":   namespace,
-			"annotations": M{opAnnotation: marker},
+			"name":            a.Name,
+			"namespace":       live.GetNamespace(),
+			"resourceVersion": live.GetResourceVersion(),
+			"annotations":     M{opAnnotation: marker},
 		},
 	}
 	for path, val := range after {
@@ -451,6 +457,67 @@ func buildCRSSAPayload(a v.Action, namespace, marker string, after v.Patch, allo
 	return json.Marshal(patchObj)
 }
 
+// SSA prunes keys omitted by their previous field manager. Keep our granular
+// keys, but preserve the entire live value when replacing an atomic map,
+// even on the first write to a map owned by another manager.
+func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.Patch) v.Patch {
+	config := fields.ConfigPath
+	imagePath, configPath := strings.TrimPrefix(fields.ImagePath, "."), strings.TrimPrefix(config, ".")
+	settings := M{}
+	var wholeMap, granular bool
+	var visit func(string, M, bool)
+	visit = func(path string, owned M, ours bool) {
+		switch path {
+		case imagePath:
+			return
+		case configPath:
+			// A leaf can also mean someone applied an empty granular
+			// map. Per-key records from any manager take precedence.
+			if len(owned) == 0 {
+				wholeMap = wholeMap || ours || after[config] != nil
+				return
+			}
+			granular = true
+			if !ours {
+				return
+			}
+			for key, val := range c.As[M](readCRPath(o, config)) {
+				if _, ok := owned["f:"+key]; ok {
+					settings[key] = val
+				}
+			}
+		default:
+			if !strings.HasPrefix(imagePath, path+".") && !strings.HasPrefix(configPath, path+".") {
+				c.Ensure(!ours, drift(res(o.GetKind(), o.GetName()), "previously managed CR field is outside the declared paths"))
+				return
+			}
+			for name, children := range owned {
+				if key, ok := strings.CutPrefix(name, "f:"); ok {
+					visit(path+"."+key, c.As[M](children), ours)
+				}
+			}
+		}
+	}
+	for _, raw := range sliceAt(o, "metadata", "managedFields") {
+		entry := c.As[M](raw)
+		ours := entry["manager"] == manager && entry["operation"] == "Apply"
+		if entry["subresource"] == nil && (ours || config != "") {
+			visit("spec", at[M](at[M](entry, "fieldsV1"), "f:spec"), ours)
+		}
+	}
+	if wholeMap && !granular {
+		settings = c.As[M](readCRPath(o, config))
+	}
+	if len(settings) == 0 {
+		return after
+	}
+	// Overlay explicit nils too. The payload omits them to undo new keys.
+	maps.Copy(settings, c.As[M](after[config]))
+	patch := maps.Clone(after)
+	patch[config] = settings
+	return patch
+}
+
 func (k *Kubernetes) execCRPatch(ctx context.Context, t *Task, recovering bool) M {
 	a, ch := t.Action, t.Op.Change
 	ensureUnk(ch != nil, "missing durable change record")
@@ -467,7 +534,10 @@ func (k *Kubernetes) execCRPatch(ctx context.Context, t *Task, recovering bool) 
 		o = c.Must(cl.Get(ctx, a.Name, metav1.GetOptions{}))
 		c.Ensure(uid(o) == ch.UID && !del(o), drift(ch.Resource, "UID changed or deletion in progress"))
 		compareCR(o, ch.Before)
-		payload := c.Must(buildCRSSAPayload(a, t.Target.Namespace, t.Op.ID, ch.After, allowedPaths))
+		after := crApplyFields(o, fm, a.ManagedFields, ch.After)
+		// Bind the carried settings to this read so a concurrent operator
+		// update cannot be overwritten by the forced apply.
+		payload := c.Must(buildCRSSAPayload(a, o, t.Op.ID, after, allowedPaths))
 		o, err = cl.Patch(ctx, a.Name, types.ApplyPatchType, payload, metav1.PatchOptions{FieldManager: fm, Force: new(true)})
 		c.Ensure(err == nil || !definitive(err), err)
 		reconcile = err != nil
@@ -587,6 +657,48 @@ func (k *Kubernetes) crAdoptionCandidate(ctx context.Context, app v.Application)
 	}, nil
 }
 
+// The operator may default additional keys. Compare only the declared subset
+// and expose digests, never the values, in patrol differences.
+func crConfigDigests(o *obj, path string, config map[string]string) (string, string) {
+	if len(config) == 0 {
+		return "", ""
+	}
+	live := c.As[M](readCRPath(o, path))
+	selected := make(M, len(config))
+	for key := range config {
+		selected[key] = live[key]
+	}
+	return v.Digest(config), v.Digest(selected)
+}
+
+func stableCRConfig(o *obj, app v.Application, ref v.VersionRef) (string, string) {
+	path := app.Workload.ManagedFields.ConfigPath
+	if path == "" {
+		return "", ""
+	}
+	for _, art := range app.Versions {
+		if art.Version == ref.Version {
+			if ref.ArtifactDigest != "" && v.Digest(art) != ref.ArtifactDigest {
+				return ref.ArtifactDigest, "artifact changed"
+			}
+			return crConfigDigests(o, path, art.Config)
+		}
+	}
+	// Patrol reads the declaration without the CI catalog. An image-only pin
+	// needs no inline settings. A missing configured artifact cannot be proven.
+	plain := v.Artifact{Version: ref.Version, Image: ref.Image, Replicas: ref.Replicas}
+	if ref.ArtifactDigest == "" || v.Digest(plain) == ref.ArtifactDigest {
+		return "", ""
+	}
+	if ref.Adopted != nil && ref.Replicas == 1 {
+		plain.Replicas = 0 // Adoption defaults omitted replicas to one.
+		if v.Digest(plain) == ref.ArtifactDigest {
+			return "", ""
+		}
+	}
+	return ref.ArtifactDigest, "artifact unavailable"
+}
+
 func (k *Kubernetes) inspectCRAdoption(ctx context.Context, app v.Application, version string) (ref v.VersionRef) {
 	w := app.Workload
 	c.Ensure(w != nil && w.ManagedFields != nil && w.ManagedFields.ImagePath != "", adoptErr(res("CustomResource", app.WorkloadName()), "CustomResource workload requires managedFields.imagePath"))
@@ -604,11 +716,14 @@ func (k *Kubernetes) inspectCRAdoption(ctx context.Context, app v.Application, v
 
 	for _, art := range app.Versions {
 		if (version == "" || art.Version == version) && art.Image == img {
+			if want, got := crConfigDigests(o, w.ManagedFields.ConfigPath, art.Config); want != got {
+				continue
+			}
 			c.Ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
 			ref.Version, ref.Image, ref.Replicas, ref.ConfigMap, ref.ArtifactDigest, ref.ConfigDigest = art.Version, art.Image, cmp.Or(art.Replicas, 1), art.ConfigMap, v.Digest(art), c.Pick(art.ConfigMap != "", v.Digest(art.Config), "")
 		}
 	}
-	c.Ensure(ref.Version != "", v.Err(409, "ARTIFACT_MISMATCH", "register a version matching the live CustomResource image"))
+	c.Ensure(ref.Version != "", v.Err(409, "ARTIFACT_MISMATCH", "register a version matching the live CustomResource image and managed settings"))
 
 	_, ready, rerr := crReadinessOK(o, ref.Image, w.Readiness)
 	c.Check(rerr)
@@ -630,6 +745,8 @@ func (k *workloadView) checkCRStable(ctx context.Context, app v.Application, ref
 	k.owned(ctx, app.Target, r, o)
 	c.Ensure(unowned(o, app.Target.App), drift(r, "CustomResource has foreign controller or app label"))
 	c.Ensure(readCRPath(o, w.ManagedFields.ImagePath) == ref.Image, drift(r, "CustomResource managed image drifted"))
+	want, got := stableCRConfig(o, app, ref)
+	c.Ensure(want == got, drift(r, "CustomResource managed configuration drifted or cannot be verified"))
 	_, ready, rerr := crReadinessOK(o, ref.Image, w.Readiness)
 	c.Check(rerr)
 	c.Ensure(ready, drift(r, "stable CustomResource readiness assertions failed"))
@@ -661,8 +778,25 @@ func (k *Kubernetes) observeCRStable(ctx context.Context, app v.Application, ref
 	x.diff(!unowned(o, app.Target.App), r, o, "ownership", "managed", "foreign controller or label", false, false)
 	gotImg := fmt.Sprint(readCRPath(o, w.ManagedFields.ImagePath))
 	x.ObservedImage = c.Pick(len(gotImg) > 384, displayField("image", gotImg), gotImg)
-	x.ObservedVersion = c.Pick(gotImg == ref.Image, ref.Version, "")
+	want, got := stableCRConfig(o, app, ref)
+	x.ObservedVersion = c.Pick(gotImg == ref.Image && want == got, ref.Version, "")
+	if gotImg != ref.Image {
+		for _, art := range app.Versions {
+			if art.Image != gotImg || art.Version == ref.Version {
+				continue
+			}
+			if expected, actual := crConfigDigests(o, w.ManagedFields.ConfigPath, art.Config); expected != actual {
+				continue
+			}
+			if x.ObservedVersion != "" {
+				x.ObservedVersion = "" // Ambiguous matches cannot establish a version.
+				break
+			}
+			x.ObservedVersion = art.Version
+		}
+	}
 	x.diff(gotImg != ref.Image, r, o, w.ManagedFields.ImagePath, ref.Image, gotImg, false, false)
+	x.diff(want != got, r, o, "managedConfig", want, got, false, false)
 	_, ready, rerr := crReadinessOK(o, ref.Image, w.Readiness)
 	c.Check(rerr)
 	x.ready = ready

@@ -428,10 +428,64 @@ def shared_pin(client, folder, node, loader, next_image):
     observed = client.call("app_repair", {"target": t, "mode": "preview"})
     assert observed["status"] == "Drifted" and not observed.get("observedVersion")
     assert any(d["field"] == "runningVersionPin" for d in observed["differences"])
+    # A recorded pin remains part of the version identity after policy removal.
+    denied = http(api(name, "/plan?releaseVersion=v3"), status=409)
+    assert denied["error"]["code"] == "RESOURCE_DRIFT", denied
     assert rollout(new, new) == preview["evidenceRefs"][0]
     recovered = http(api(name, "?view=live"))
     assert recovered["stableVerified"] and recovered["state"] == live["state"]
     emit("shared-pin-patrol", initOnlyDriftDetected=True, bindingRetained=True, restored=True)
+    managed_pin_rollback(client, folder, name, node, url, binding)
+
+
+def managed_pin_rollback(client, folder, name, node, url, binding):
+    """Opt in after an external pin update, then restore the scaled-down adopted slot."""
+    t = target(name)
+    pins = {**binding["pins"], "v3": "third-build", "hotfix-4": "v4"}
+    patch("deliveryapplication", "shop." + name, {
+        "approval": None, "rebaseline": {**binding, "pins": pins, "managed": True},
+        "idleSlot": {"scaleDownDelaySeconds": 15, "replicas": 0}})
+    original, old_pods = originals(name)
+    preview = plan(name, "hotfix-4")
+    assert preview["allowed"], preview["findings"]
+    candidate = preview["release"]["candidate"]
+    assert candidate["versionPin"] == "v4" and candidate["initContainer"] == "fetch"
+    rid = submit(client, name, "hotfix-4")
+    review = gate(rid)
+    wait_for("managed pin traffic", lambda: serve(node, url), lambda version: version == "v4")
+    expected = hashlib.sha256((folder / "v4").read_bytes()).hexdigest()
+    backends = [e["targetRef"]["name"] for s in get("endpointslices", ns="shop")["items"]
+                if s["metadata"]["labels"].get("kubernetes.io/service-name") == name
+                for e in s.get("endpoints", []) if e["conditions"].get("ready")]
+    assert len(set(backends)) == 2
+    for pod in backends:
+        spec = get("pod", pod, "shop")["spec"]
+        for container in [spec["containers"][0], spec["initContainers"][0]]:
+            pin, = [v["value"] for v in container["env"] if v["name"] == binding["versionEnv"]]
+            assert pin == "v4"
+        assert kube("-n", "shop", "exec", pod, "-c", "app", "--",
+                    "sha256sum", "/proc/1/exe").split()[0] == expected
+    approve(client, review)
+    assert wait(rid, "Completed", seconds=90)["run"]["release"]["result"] == "Promoted"
+    warm = client.call("rollback_readiness", t)
+    assert warm["rollbackMode"] == "warm" and warm["warmUntil"], warm
+    cold = wait_for("idle slot scaled down", lambda: client.call("rollback_readiness", t),
+                    lambda r: r.get("idleSlot", {}).get("status") == "ScaledDown", seconds=90, interval=1)
+    assert cold["rollbackMode"] == "cold" and not cold.get("warmUntil"), cold
+    assert get("deployment", name + "-blue", "shop")["spec"]["replicas"] == 0
+    wait_for("old replicas gone", lambda: originals(name)[1], lambda pods: not pods)
+    assert serve(node, url) == "v4"
+    rollback = client.call("release_rollback", {"target": t, "sourceRunId": rid})
+    restored = wait(rollback["runId"], predicate=lambda d: d["runState"] in ("Completed", "Failed", "Paused"),
+                    seconds=120)["run"]
+    assert restored["release"]["result"] == "Restored", restored["steps"][-1:]
+    assert restored["rollback"]["operations"][:2] == ["scaleStable:" + name + "-blue", "readyStable:" + name + "-blue"]
+    verify_binary(folder, "v2", app=name)
+    after, pods = originals(name)
+    assert after == original and set(pods).isdisjoint(old_pods)
+    assert http(api(name, "?view=live"))["stableVerified"] and serve(node, url) == "v2"
+    emit("managed-pin-cold-rollback", promoted="v4", restored="v2", verifiedBinaries=len(backends),
+         oldSlotScaledToZero=True, newPods=len(pods), serviceAndDeploymentPreserved=True)
 
 
 def main(folder, loader, next_image):
@@ -440,7 +494,7 @@ def main(folder, loader, next_image):
     first = verify_binary(folder, "v1")
     url = "http://" + get("service", APP, "shop")["spec"]["clusterIP"] + ":8080/shipping"
     assert serve(node, url, starting=True) == "v1"
-    with closing(Stdio("onboarding,approval,governance")) as client:
+    with closing(Stdio("onboarding,approval,governance,operations")) as client:
         adoption = client.call("app_adopt", {"target": T, "mode": "preview", "releaseVersion": "v1"})
         client.call("app_adopt", {"target": T, "mode": "apply", "releaseVersion": "v1",
                                   "previewDigest": adoption["previewDigest"], "reason": "Verified both initial binaries"})
@@ -458,7 +512,13 @@ def main(folder, loader, next_image):
         assert repair["status"] == "Drifted" and repair["blocked"] == "POLICY_READ_ONLY"
         assert not repair.get("observedVersion") and all(not pod.get("version") for pod in repair["running"])
         assert any(d["field"] == "adoptedFingerprint" for d in repair["differences"])
-        assert http("apps/" + NAME + "/plan?releaseVersion=v3", status=409)["error"]["code"] == "RESOURCE_DRIFT"
+        # This first adoption has no declared versionEnv. The literal env change
+        # is initially classified as template drift, with no executable plan.
+        blocked = http("apps/" + NAME + "/plan?releaseVersion=v3", status=200)
+        assert blocked["allowed"] is False and not blocked.get("previewDigest"), blocked
+        assert not blocked["plan"]["steps"] and not blocked["impacts"], blocked
+        assert [f["code"] for f in blocked["findings"]] == ["RECONCILABLE_TEMPLATE_DRIFT"], blocked
+        assert inspect()["state"] == before["state"] and originals() == snapshot
         emit("rebaseline-drift", loader=loader, oldArtifact=first, newArtifact=second, originalPodsReplaced=True)
         preview = {"target": T, "mode": "preview", "releaseVersion": "v2", "evidenceRefs": [second]}
         reject_changes(client, preview, before["state"])
