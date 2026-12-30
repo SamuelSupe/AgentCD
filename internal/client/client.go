@@ -150,7 +150,7 @@ func (c *Client) Call(ctx context.Context, op contract.Operation, args contract.
 	token, path, q := contract.Must(c.token()), contract.Pick(op.Name == "request_get" && args.RequestID == "", "/v1/requests", op.Path), url.Values{}
 	for _, kv := range [...][2]string{
 		{"runId", args.RunID}, {"requestId", args.RequestID}, {"namespace", args.Namespace}, {"app", args.App}, {"revision", posInt(args.Revision)}, {"until", args.Until}, {"view", args.View}, {"lane", args.Lane},
-		{"after", args.After}, {"subscription", args.Subscription}, {"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion}, {"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
+		{"after", args.After}, {"subscription", args.Subscription}, {"category", args.Category}, {"cursor", args.Cursor}, {"externalTaskId", args.ExternalTaskID}, {"releaseVersion", args.ReleaseVersion}, {"bundleVersion", args.BundleVersion}, {"waitSeconds", posInt(args.WaitSeconds)}, {"limit", posInt(args.Limit)},
 		{"policy", args.Policy}, {"destination", args.Destination}, {"eventType", args.EventType}, {"eventId", args.EventID},
 	} {
 		if strings.Contains(path, "{"+kv[0]+"}") {
@@ -278,7 +278,7 @@ func (c *Client) extensions(ctx context.Context) (_ []string, err error) {
 func (c *Client) MCP(version, roles string) (_ *mcp.Server, err error) {
 	defer contract.Catch(&err)
 	catalog := contract.Must(contract.Catalog(roles))
-	srv := mcp.NewServer(&mcp.Implementation{Name: "agentcd", Version: version}, &mcp.ServerOptions{Instructions: "Read agentcd://skills/mcp for the English guide. Discover with app_list and app_inspect. Plan and submit a registered version, wait with run_context until action. Query business telemetry externally for the exact stage. Submit your verdict and external references. Confirm promotion and resource verification or recover with release_rollback. Start with agent_inbox view=actionable. Acknowledge only processed event pages. Use request_get view=unresolved or recent to find lost IDs. Reuse requestId after lost replies. Extension tools depend on role and grants."})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "agentcd", Version: version}, &mcp.ServerOptions{Instructions: "Read agentcd://skills/mcp for the English guide. Discover with app_list and app_inspect (or bundle_list/bundle_inspect with --roles bundle). Plan and submit a registered version, wait with run_context until action. Query business telemetry externally for the exact stage. On human-gated stateful targets, propose with approval_request (including mode=operation) and submit non-binding assessments via run_review mode=assess; humans retain final approve/decide authority. Confirm promotion and resource verification or recover with release_rollback. Start with agent_inbox view=actionable. Acknowledge only processed event pages. Use request_get view=unresolved or recent to find lost IDs. Reuse requestId after lost replies. Extension tools depend on role and grants."})
 	if roles != "" {
 		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(ctx context.Context, method string, req mcp.Request) (res mcp.Result, err error) {

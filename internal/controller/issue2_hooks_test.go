@@ -885,7 +885,7 @@ func TestHookSuccessfulPromotionAndApprovalGates(t *testing.T) {
 	if plan.Release.Hooks == nil || len(plan.Release.Hooks.Order) != 5 {
 		t.Fatalf("expected 5 pinned hooks in release.hooks, got %+v", plan.Release.Hooks)
 	}
-	for _, st := range workflow.HookStages {
+	for _, st := range plan.Release.Hooks.Order {
 		if dig := plan.Release.Hooks.Specs[st].TemplateDigest; len(dig) != 64 {
 			t.Fatalf("hook %s missing 64-hex TemplateDigest: %q", st, dig)
 		}

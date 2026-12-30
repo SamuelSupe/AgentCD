@@ -1,0 +1,532 @@
+package executor
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	v "agentcd/api/v1alpha1"
+	c "agentcd/internal/contract"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+)
+
+// stsReplicas returns the effective replica count for a StatefulSet (Kubernetes defaults nil to 1).
+func stsReplicas(o *obj) int64 {
+	if o == nil {
+		return 0
+	}
+	val, found, _ := unstructured.NestedInt64(o.Object, "spec", "replicas")
+	if !found {
+		return 1
+	}
+	return val
+}
+
+func effectiveUpdateStrategyType(o *obj) string {
+	if t := textAt(o, "spec", "updateStrategy", "type"); t != "" {
+		return t
+	}
+	return "RollingUpdate"
+}
+
+func effectivePartition(o *obj) int64 {
+	if effectiveUpdateStrategyType(o) != "RollingUpdate" {
+		return 0
+	}
+	return integer(o, "spec", "updateStrategy", "rollingUpdate", "partition")
+}
+
+func stsStableReady(o *obj) bool {
+	if o == nil || del(o) {
+		return false
+	}
+	replicas := stsReplicas(o)
+	obsGen := integer(o, "status", "observedGeneration")
+	if o.GetGeneration() > 0 && obsGen < o.GetGeneration() {
+		return false
+	}
+	if integer(o, "status", "replicas") != replicas || integer(o, "status", "readyReplicas") != replicas {
+		return false
+	}
+	curRev := textAt(o, "status", "currentRevision")
+	updRev := textAt(o, "status", "updateRevision")
+	if curRev != "" && updRev != "" && curRev != updRev {
+		return false
+	}
+	if replicas > 0 && integer(o, "status", "updatedReplicas") != replicas && integer(o, "status", "currentReplicas") != replicas {
+		return false
+	}
+	return true
+}
+
+func statefulFacts(o *obj) M {
+	list := sliceAt(o, "spec", "template", "spec", "containers")
+	containers := make([]M, len(list))
+	for i, item := range list {
+		ct := c.As[M](item)
+		containers[i] = M{"name": ct["name"], "image": ct["image"], "envFrom": ct["envFrom"]}
+	}
+	return M{
+		"name":               o.GetName(),
+		"uid":                uid(o),
+		"generation":         o.GetGeneration(),
+		"observedGeneration": integer(o, "status", "observedGeneration"),
+		"replicas":           stsReplicas(o),
+		"readyReplicas":      integer(o, "status", "readyReplicas"),
+		"updatedReplicas":    integer(o, "status", "updatedReplicas"),
+		"currentReplicas":    integer(o, "status", "currentReplicas"),
+		"updateStrategy":     effectiveUpdateStrategyType(o),
+		"partition":          effectivePartition(o),
+		"currentRevision":    textAt(o, "status", "currentRevision"),
+		"updateRevision":     textAt(o, "status", "updateRevision"),
+		"serviceName":        textAt(o, "spec", "serviceName"),
+		"containers":         containers,
+		"ready":              stsStableReady(o),
+	}
+}
+
+func desiredStateful(o *obj, a v.Action) v.Patch {
+	p := v.Patch{}
+	switch a.Type {
+	case "statefulPatch":
+		liveReplicas := stsReplicas(o)
+		if a.Replicas != nil {
+			c.Ensure(int64(*a.Replicas) == liveReplicas, v.Err(409, "REPLICA_MISMATCH", "statefulPatch cannot change StatefulSet replicas from %d to %d", liveReplicas, *a.Replicas))
+		}
+		lockPartition := liveReplicas
+		if a.Partition != nil {
+			c.Ensure(int64(*a.Partition) >= liveReplicas, v.Err(422, "INVALID_ACTION", "statefulPatch partition (%d) must be >= replicas (%d) to prevent immediate Pod restarts", *a.Partition, liveReplicas))
+			lockPartition = int64(*a.Partition)
+		}
+		p["updateStrategyType"] = "RollingUpdate"
+		p["partition"] = lockPartition
+		p["image"] = a.Image
+		c.DoIf(a.ConfigMap != "" || a.Secret != "", func() { p["envFrom"] = references(o, a) })
+	case "statefulPartition":
+		c.Ensure(a.Partition != nil && *a.Partition >= 0, v.Err(422, "INVALID_ACTION", "statefulPartition requires a non-negative partition"))
+		c.Ensure(effectiveUpdateStrategyType(o) == "RollingUpdate", v.Err(409, v.CodeUnsupportedResource, "StatefulSet updateStrategy.type must be RollingUpdate"))
+		replicas := stsReplicas(o)
+		c.Ensure(int64(*a.Partition) <= replicas, v.Err(422, "INVALID_ACTION", "partition %d exceeds StatefulSet replicas %d", *a.Partition, replicas))
+		p["partition"] = int64(*a.Partition)
+	default:
+		c.Ensure(false, v.Err(422, "INVALID_ACTION", "unsupported StatefulSet operation"))
+	}
+	return p
+}
+
+// verifyStatefulImmutableClaims enforces the hard invariant that volumeClaimTemplates
+// are never modified on a StatefulSet write.
+func verifyStatefulImmutableClaims(beforeDigest string, after *obj) {
+	afterDigest := v.Digest(field(after, "spec", "volumeClaimTemplates"))
+	c.Ensure(beforeDigest == afterDigest, v.Err(403, v.CodeProtectedResource, "modifying StatefulSet volumeClaimTemplates is permanently prohibited"))
+}
+
+// statefulPods lists Pods owned by the given StatefulSet.
+func (k *Kubernetes) statefulPods(ctx context.Context, t v.Target, sts *obj) []obj {
+	var opts metav1.ListOptions
+	if matchLabels := mapAt(sts, "spec", "selector", "matchLabels"); len(matchLabels) > 0 {
+		sel := labels.Set{}
+		for key, val := range matchLabels {
+			if s, ok := val.(string); ok {
+				sel[key] = s
+			}
+		}
+		if len(sel) > 0 {
+			opts.LabelSelector = sel.String()
+		}
+	}
+	list := c.Must(k.client(t, "Pod").List(ctx, opts))
+	stsUID := uid(sts)
+	out := make([]obj, 0, len(list.Items))
+	for i := range list.Items {
+		pod := &list.Items[i]
+		if owner(pod, "StatefulSet") == stsUID {
+			out = append(out, *pod)
+		}
+	}
+	return out
+}
+
+func statefulPodOrdinal(stsName, podName string) (int64, bool) {
+	prefix := stsName + "-"
+	if !strings.HasPrefix(podName, prefix) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(podName, prefix), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// checkStatefulPartitionReady evaluates StatefulSet partition readiness and
+// enforces strict partition isolation:
+//   - Every ordinal >= p Pod must be Ready on updateRevision (and target image if set).
+//   - Every ordinal < p Pod must be Ready and remain on currentRevision (never updateRevision when distinct).
+func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o *obj) (M, bool) {
+	r := res("StatefulSet", o.GetName())
+	c.Ensure(!del(o), drift(r, "StatefulSet is being deleted"))
+	replicas := stsReplicas(o)
+	if t.Action.Replicas != nil {
+		c.Ensure(replicas == int64(*t.Action.Replicas), drift(r, "StatefulSet replicas changed during rollout"))
+	}
+	c.Ensure(t.Action.Partition != nil && *t.Action.Partition >= 0, v.Err(422, "INVALID_ACTION", "statefulReady requires partition"))
+	p := int64(*t.Action.Partition)
+	c.Ensure(effectiveUpdateStrategyType(o) == "RollingUpdate" && effectivePartition(o) == p, drift(r, "StatefulSet updateStrategy or partition drifted"))
+
+	obsGen := integer(o, "status", "observedGeneration")
+	updateRev := textAt(o, "status", "updateRevision")
+	currentRev := textAt(o, "status", "currentRevision")
+	expectedUpdated := max(int64(0), replicas-p)
+	expectedUntouched := min(replicas, p)
+
+	pods := k.statefulPods(ctx, t.Target, o)
+	byOrdinal := make(map[int64]*obj, len(pods))
+	for i := range pods {
+		if ord, ok := statefulPodOrdinal(o.GetName(), pods[i].GetName()); ok {
+			byOrdinal[ord] = &pods[i]
+		}
+	}
+
+	contName := cmp.Or(t.Action.Container, t.ApplicationContainer)
+	if contName == "" {
+		if ct := container(o, "", false); ct != nil {
+			contName = at[string](ct, "name")
+		}
+	}
+
+	var updatedReady, untouchedReady int64
+	for ord := int64(0); ord < replicas; ord++ {
+		pod := byOrdinal[ord]
+		if pod == nil || del(pod) {
+			continue
+		}
+		rev := pod.GetLabels()["controller-revision-hash"]
+		if ord < p {
+			// Hard partition isolation check: untouched ordinals MUST NOT receive updateRevision.
+			if currentRev != "" && updateRev != "" && currentRev != updateRev && rev == updateRev {
+				c.Check(drift(r, fmt.Sprintf("partition isolation violated: pod %s (ordinal %d < partition %d) moved to updateRevision %s", pod.GetName(), ord, p, updateRev)))
+			}
+			revOK := currentRev == "" || rev == currentRev
+			if podReady(pod) && revOK {
+				untouchedReady++
+			}
+		} else {
+			revOK := updateRev != "" && rev == updateRev
+			imgOK := true
+			wantImg := t.Action.Image
+			if wantImg == "" && contName != "" {
+				if ct := container(o, contName, false); ct != nil {
+					wantImg = at[string](ct, "image")
+				}
+			}
+			if wantImg != "" && contName != "" {
+				ct := podContainer(pod, contName, "spec", "containers")
+				imgOK = ct != nil && at[string](ct, "image") == wantImg
+			}
+			if podReady(pod) && revOK && imgOK {
+				updatedReady++
+			}
+		}
+	}
+
+	genOK := o.GetGeneration() == 0 || obsGen >= o.GetGeneration()
+	statusReplicasOK := integer(o, "status", "replicas") == replicas && integer(o, "status", "readyReplicas") == replicas
+	updCount := integer(o, "status", "updatedReplicas")
+	statusUpdatedOK := updCount == expectedUpdated || (currentRev == updateRev && updCount == replicas)
+	if p == 0 && updateRev != "" && currentRev != "" && currentRev != updateRev {
+		statusUpdatedOK = false
+	}
+	ready := genOK && updateRev != "" && statusReplicasOK && statusUpdatedOK && updatedReady == expectedUpdated && untouchedReady == expectedUntouched
+
+	facts := M{
+		"name":               o.GetName(),
+		"uid":                uid(o),
+		"generation":         o.GetGeneration(),
+		"observedGeneration": obsGen,
+		"replicas":           replicas,
+		"readyReplicas":      integer(o, "status", "readyReplicas"),
+		"updatedReplicas":    integer(o, "status", "updatedReplicas"),
+		"partition":          p,
+		"currentRevision":    currentRev,
+		"updateRevision":     updateRev,
+		"updatedOrdinals":    updatedReady,
+		"untouchedOrdinals":  untouchedReady,
+		"ready":              ready,
+	}
+	return facts, ready
+}
+
+func (k *Kubernetes) execStatefulReady(ctx context.Context, t *Task) {
+	r := t.Action.Resource()
+	var result M
+	poll(ctx, 500*time.Millisecond, &t.Op.Result, &result, func() bool {
+		o := k.mustGet(ctx, t.Target, r)
+		c.Ensure(t.Op.ObservedUID == "" || uid(o) == t.Op.ObservedUID, drift(r, "UID changed during readiness observation"))
+		verifyExpected(o, r, t.Expected)
+		var ok bool
+		result, ok = k.checkStatefulPartitionReady(ctx, t, o)
+		return ok
+	})
+	Succeed(&t.Op, result)
+}
+
+// listStatefulPVCs performs a strictly read-only inventory of PVCs bound to a StatefulSet.
+func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj, pods []obj) []string {
+	expected := map[string]bool{}
+	replicas := stsReplicas(sts)
+	stsName := sts.GetName()
+	for _, raw := range sliceAt(sts, "spec", "volumeClaimTemplates") {
+		if tpl := c.As[M](raw); tpl != nil {
+			if tplName := at[string](at[M](tpl, "metadata"), "name"); tplName != "" {
+				for ord := int64(0); ord < replicas; ord++ {
+					expected[fmt.Sprintf("%s-%s-%d", tplName, stsName, ord)] = true
+				}
+			}
+		}
+	}
+	for i := range pods {
+		for _, raw := range sliceAt(&pods[i], "spec", "volumes") {
+			if pvc := at[M](c.As[M](raw), "persistentVolumeClaim"); pvc != nil {
+				if claim := at[string](pvc, "claimName"); claim != "" {
+					expected[claim] = true
+				}
+			}
+		}
+	}
+	if len(expected) == 0 {
+		return nil
+	}
+	list, err := k.client(t, "PersistentVolumeClaim").List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	c.Check(err)
+	var bound []string
+	for i := range list.Items {
+		pvc := &list.Items[i]
+		if expected[pvc.GetName()] && !del(pvc) {
+			bound = append(bound, pvc.GetName())
+		}
+	}
+	slices.Sort(bound)
+	return slices.Compact(bound)
+}
+
+func (k *Kubernetes) statefulAdoptionCandidate(ctx context.Context, app v.Application) (*v.AdoptionCandidate, error) {
+	stsName := app.WorkloadName()
+	sts := k.getOpt(ctx, app.Target, res("StatefulSet", stsName))
+	if !unowned(sts, app.Target.App) {
+		return nil, nil
+	}
+	ct := container(sts, app.Container, false)
+	if ct == nil {
+		return nil, nil
+	}
+	return &v.AdoptionCandidate{
+		Slot:     v.Slot{Deployment: stsName, Track: "stateful"},
+		UID:      uid(sts),
+		Image:    at[string](ct, "image"),
+		Replicas: int(stsReplicas(sts)),
+		Ready:    effectiveUpdateStrategyType(sts) == "RollingUpdate" && effectivePartition(sts) == 0 && stsStableReady(sts),
+	}, nil
+}
+
+func (k *Kubernetes) inspectStatefulAdoption(ctx context.Context, app v.Application, version string) (ref v.VersionRef) {
+	t := app.Target
+	stsName := app.WorkloadName()
+	r := res("StatefulSet", stsName)
+	sts := k.getOpt(ctx, t, r)
+	c.Ensure(unowned(sts, t.App) && uid(sts) != "", adoptErr(r, "StatefulSet is missing, deleting, foreign-owned or labelled for another target"))
+	c.Ensure(effectiveUpdateStrategyType(sts) == "RollingUpdate", adoptErr(r, "StatefulSet updateStrategy.type must be RollingUpdate"))
+	c.Ensure(effectivePartition(sts) == 0, adoptErr(r, "StatefulSet rollingUpdate.partition must be 0 before adoption"))
+	c.Ensure(stsStableReady(sts), adoptErr(r, "StatefulSet must have all replicas ready on a single revision"))
+
+	wantSvc := ""
+	if app.Workload != nil {
+		wantSvc = app.Workload.ServiceName
+	}
+	if wantSvc != "" {
+		c.Ensure(textAt(sts, "spec", "serviceName") == wantSvc, adoptErr(r, "StatefulSet spec.serviceName does not match workload.serviceName"))
+	}
+
+	ct := container(sts, app.Container, true)
+	replicas := stsReplicas(sts)
+	for _, art := range app.Versions {
+		if (version == "" || art.Version == version) && ct["image"] == art.Image && int64(art.Replicas) == replicas {
+			c.Ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
+			ref.Version, ref.Image, ref.Replicas, ref.ConfigMap, ref.ArtifactDigest, ref.ConfigDigest = art.Version, art.Image, art.Replicas, art.ConfigMap, v.Digest(art), c.Pick(art.ConfigMap != "", v.Digest(art.Config), "")
+		}
+	}
+	c.Ensure(ref.Version != "", v.Err(409, "ARTIFACT_MISMATCH", "register a version matching the live StatefulSet image and replica count"))
+	c.Ensure(app.Risk.MaxReplicas == 0 || ref.Replicas <= app.Risk.MaxReplicas, v.Err(409, "REPLICA_LIMIT", "live replica count exceeds the application limit"))
+	if ref.ConfigMap != "" {
+		c.Ensure(unprefixedConfig(ct) == ref.ConfigMap, adoptErr(r, "StatefulSet container ConfigMap does not match declared version"))
+	}
+
+	ref.Slot = v.Slot{Deployment: stsName, Track: "stateful"}
+	state := &v.Adoption{Resources: []v.Baseline{baseline(r, sts)}}
+
+	svcName := cmp.Or(wantSvc, app.Service)
+	if svcName != "" {
+		sr := res("Service", svcName)
+		svc := k.getOpt(ctx, t, sr)
+		c.Ensure(unowned(svc, t.App) && uid(svc) != "", adoptErr(sr, "associated Service is missing, deleting, foreign-owned or labelled for another target"))
+		state.Resources = append(state.Resources, baseline(sr, svc))
+	}
+	if ref.ConfigMap != "" {
+		cr := res("ConfigMap", ref.ConfigMap)
+		cfg := k.getOpt(ctx, t, cr)
+		c.Ensure(unowned(cfg, t.App) && uid(cfg) != "" && matchesConfig(cfg, ref.ConfigDigest), adoptErr(cr, "need the matching immutable ConfigMap"))
+		state.Resources = append(state.Resources, baseline(cr, cfg))
+	}
+
+	pods := k.statefulPods(ctx, t, sts)
+	c.Ensure(int64(len(pods)) == replicas, adoptErr(r, "expected all StatefulSet Pods to be present"))
+	curRev := textAt(sts, "status", "currentRevision")
+	for i := range pods {
+		pod := &pods[i]
+		c.Ensure(podReady(pod), adoptErr(r, fmt.Sprintf("Pod %s is not ready", pod.GetName())))
+		if curRev != "" {
+			c.Ensure(pod.GetLabels()["controller-revision-hash"] == curRev, adoptErr(r, fmt.Sprintf("Pod %s revision does not match currentRevision", pod.GetName())))
+		}
+		pct := podContainer(pod, app.Container, "spec", "containers")
+		c.Ensure(pct != nil && at[string](pct, "image") == ref.Image && (ref.ConfigMap == "" || unprefixedConfig(pct) == ref.ConfigMap), adoptErr(r, fmt.Sprintf("Pod %s container image or config does not match version", pod.GetName())))
+	}
+
+	// Strictly read-only PVC inventory (never mutated or deleted).
+	state.ReadOnlyPVCs = k.listStatefulPVCs(ctx, t, sts, pods)
+	ref.Adopted = state
+	return ref
+}
+
+func (k *workloadView) checkStatefulStable(ctx context.Context, app v.Application, ref v.VersionRef) {
+	t := app.Target
+	stsName := app.WorkloadName()
+	r := res("StatefulSet", stsName)
+	o, gerr := k.get(ctx, t, r)
+	c.Ensure(!apierrors.IsNotFound(gerr), drift(r, "stable StatefulSet disappeared"))
+	c.Check(gerr)
+	k.owned(ctx, t, r, o)
+	c.Ensure(unowned(o, t.App), drift(r, "StatefulSet has foreign controller or app label"))
+	c.Ensure(effectiveUpdateStrategyType(o) == "RollingUpdate", drift(r, "StatefulSet updateStrategy.type must be RollingUpdate"))
+	c.Ensure(effectivePartition(o) == 0, drift(r, "StatefulSet partition must be 0 in stable state"))
+	c.Ensure(stsReplicas(o) == int64(ref.Replicas), drift(r, "StatefulSet replicas drifted"))
+	ct := container(o, app.Container, true)
+	c.Ensure(at[string](ct, "image") == ref.Image, drift(r, "StatefulSet image drifted"))
+	if ref.ConfigMap != "" {
+		c.Ensure(unprefixedConfig(ct) == ref.ConfigMap, drift(r, "StatefulSet ConfigMap reference drifted"))
+		cmRes := res("ConfigMap", ref.ConfigMap)
+		cfg, cerr := k.get(ctx, t, cmRes)
+		c.Ensure(!apierrors.IsNotFound(cerr), drift(cmRes, "stable ConfigMap disappeared"))
+		c.Check(cerr)
+		k.owned(ctx, t, cmRes, cfg)
+		c.Ensure(matchesConfig(cfg, ref.ConfigDigest), drift(cmRes, "stable ConfigMap changed"))
+	}
+	if app.Workload != nil && app.Workload.ServiceName != "" {
+		c.Ensure(textAt(o, "spec", "serviceName") == app.Workload.ServiceName, drift(r, "StatefulSet serviceName drifted"))
+	}
+	c.Ensure(stsStableReady(o), drift(r, "stable StatefulSet is not ready"))
+}
+
+func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Application, ref v.VersionRef) stableCheck {
+	x := stableCheck{k: k, app: app, ref: ref, Inspection: v.Inspection{Status: "Healthy", Health: "Healthy", Differences: []v.Difference{}}, gateway: true}
+	r := res("StatefulSet", app.WorkloadName())
+	o := x.load(ctx, r)
+	if o == nil {
+		x.Status = "Drifted"
+		return x
+	}
+	replicas := int(stsReplicas(o))
+	x.ObservedReplicas = &replicas
+	ready := stsStableReady(o) && effectiveUpdateStrategyType(o) == "RollingUpdate" && effectivePartition(o) == 0
+	x.ready = ready
+	if ct := container(o, app.Container, false); ct != nil {
+		img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
+		x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
+		x.ObservedVersion = c.Pick(x.ObservedImage == ref.Image && cfg == ref.ConfigMap, ref.Version, "")
+		x.diff(img != ref.Image, r, o, "image", ref.Image, img, false, false)
+		if ref.ConfigMap != "" {
+			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
+		}
+	}
+	x.diff(replicas != ref.Replicas, r, o, "replicas", ref.Replicas, replicas, false, false)
+	x.diff(effectiveUpdateStrategyType(o) != "RollingUpdate", r, o, "updateStrategyType", "RollingUpdate", effectiveUpdateStrategyType(o), false, false)
+	x.diff(effectivePartition(o) != 0, r, o, "partition", 0, effectivePartition(o), false, false)
+	x.diff(!stsStableReady(o), r, o, "readiness", "ready", "not ready", false, true)
+
+	pods := k.statefulPods(ctx, app.Target, o)
+	readyMap := map[string]string{}
+	for i := range pods {
+		if podReady(&pods[i]) {
+			readyMap[uid(&pods[i])] = textAt(&pods[i], "spec", "nodeName")
+		}
+	}
+	x.runningStatefulPods(r, o, readyMap, pods)
+	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
+	return x
+}
+
+func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, ready map[string]string, pods []obj) {
+	type rev struct{ image, config string }
+	counts, mismatched := map[rev]v.PodVersion{}, 0
+	for i := range pods {
+		if p := &pods[i]; !del(p) {
+			var g rev
+			if ct := podContainer(p, x.app.Container, "spec", "containers"); ct != nil {
+				g.image, g.config = at[string](ct, "image"), unprefixedConfig(ct)
+			}
+			mismatched += c.Pick(g.image != x.ref.Image || (x.ref.ConfigMap != "" && g.config != x.ref.ConfigMap), 1, 0)
+			pv := counts[g]
+			_, isReady := ready[uid(p)]
+			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(isReady, 1, 0)
+			counts[g] = pv
+		}
+	}
+	x.Running = slices.SortedFunc(maps.Values(counts), func(a, b v.PodVersion) int {
+		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.ConfigMap, b.ConfigMap))
+	})
+	if len(x.Running) > 8 {
+		others := v.PodVersion{Image: "[other revisions]"}
+		c.Each(x.Running[7:], func(rv v.PodVersion) {
+			others.Replicas, others.Ready = others.Replicas+rv.Replicas, others.Ready+rv.Ready
+		})
+		x.Running = append(x.Running[:7], others)
+	}
+	c.DoIf(mismatched > 0, func() {
+		x.diff(true, r, workload, "runningPodMismatch", 0, mismatched, false, !x.ready || x.ObservedImage != x.ref.Image)
+		x.Health, x.ready = "Unhealthy", false
+	})
+}
+
+func (k *Kubernetes) verifyStatefulGate(ctx context.Context, r *v.Run) {
+	var latestReady *v.Attempt
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if a := &r.Steps[i]; !a.Manual && a.UndoOf == "" && a.State == v.Succeeded && a.Type == "statefulReady" {
+			latestReady = a
+			break
+		}
+	}
+	c.Ensure(latestReady != nil, v.Err(409, "NOT_READY", "StatefulSet partition readiness evidence is missing"))
+	idx := len(r.Plan.Steps) - 1
+	for ; idx >= 0; idx-- {
+		if r.Plan.Steps[idx].ID == latestReady.StepID {
+			break
+		}
+	}
+	c.Ensure(idx >= 0, v.Err(409, "NOT_READY", "StatefulSet readiness step not found in plan"))
+	act := r.Plan.Steps[idx].Action
+	o := k.mustGet(ctx, r.Target, act.Resource())
+	wantUID := at[string](latestReady.Result, "uid")
+	c.Ensure(wantUID == "" || uid(o) == wantUID, drift(act.Resource(), "StatefulSet UID changed while waiting at gate"))
+	_, ok := k.checkStatefulPartitionReady(ctx, &Task{Target: r.Target, Action: act, Release: r.Release}, o)
+	c.Ensure(ok, v.Err(409, "NOT_READY", "StatefulSet partition readiness changed while waiting"))
+}

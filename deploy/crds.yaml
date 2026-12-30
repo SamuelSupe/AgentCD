@@ -278,6 +278,8 @@ spec:
               subject:
                 type: string
                 minLength: 1
+              subjectIsHuman:
+                type: boolean
               command:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -354,6 +356,8 @@ spec:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                         properties:
+                          readOnly:
+                            type: boolean
                           secretRefs:
                             type: array
                             maxItems: 2
@@ -391,23 +395,37 @@ spec:
         properties:
           spec:
             type: object
-            required: [target, strategy, previewService, slots, container, minReady, drainSeconds, risk]
+            required: [target, strategy]
             x-kubernetes-validations:
             - rule: "has(self.artifactSource) || (has(self.versions) && size(self.versions) > 0)"
               message: provide static versions or an artifact source
-            - rule: "has(self.service) != has(self.services)"
+            - rule: "!(!has(self.workload) || self.workload.kind == 'Deployment') || (has(self.previewService) && has(self.slots) && has(self.container) && has(self.minReady) && has(self.drainSeconds) && has(self.risk) && has(self.risk.onBreach) && has(self.risk.maxStepPercent) && has(self.risk.maxReplicas) && has(self.risk.maxScaleDelta) && has(self.risk.maxChangedResources))"
+              message: Deployment applications require previewService, slots, container, minReady, drainSeconds and risk limits
+            - rule: "!(!has(self.workload) || self.workload.kind == 'Deployment') || (self.strategy == 'canary' || self.strategy == 'blueGreen')"
+              message: Deployment applications must use canary or blueGreen strategy
+            - rule: "!(!has(self.workload) || self.workload.kind == 'Deployment') || (has(self.service) != has(self.services))"
               message: specify either service or services
-            - rule: "has(self.port) != has(self.ports)"
+            - rule: "!(!has(self.workload) || self.workload.kind == 'Deployment') || (has(self.port) != has(self.ports))"
               message: specify either port or ports
             - rule: "!has(self.servicePort) || has(self.port)"
               message: servicePort is only valid with single port
-            - rule: "!has(self.rebaseline) || !has(self.rebaseline.initContainer) || self.rebaseline.initContainer != self.container"
+            - rule: "!has(self.rebaseline) || !has(self.rebaseline.initContainer) || !has(self.container) || self.rebaseline.initContainer != self.container"
               message: rebaseline initContainer must differ from the main container
             - rule: "!has(self.services) || self.strategy == 'blueGreen'"
               message: multiple services require blueGreen strategy
             - rule: "!has(self.ports) || size(self.ports) == 1 || self.strategy == 'blueGreen'"
               message: multiple ports require blueGreen strategy
-            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : 300)"
+            - rule: "!(has(self.workload) && self.workload.kind == 'StatefulSet') || (self.strategy == 'partition' && has(self.partitions) && size(self.partitions) >= 2 && size(self.partitions) <= 6 && has(self.container))"
+              message: StatefulSet requires partition strategy, 2..6 partitions and container
+            - rule: "!(has(self.workload) && self.workload.kind == 'CustomResource') || (self.strategy == 'operator' && has(self.workload.apiVersion) && has(self.workload.resourceKind) && has(self.workload.managedFields))"
+              message: CustomResource requires operator strategy, apiVersion, resourceKind and managedFields
+            - rule: "!(has(self.workload) && self.workload.kind == 'DaemonSet') || (self.strategy == 'wave' && has(self.waves) && size(self.waves) >= 1 && size(self.waves) <= 5 && has(self.container))"
+              message: DaemonSet requires wave strategy, 1..5 waves and container
+            - rule: "!(has(self.workload) && (self.workload.kind == 'StatefulSet' || self.workload.kind == 'CustomResource')) || (has(self.approval) && (self.approval.mode == 'independent' || self.approval.mode == 'dual') && has(self.approval.requireHuman) && self.approval.requireHuman && has(self.approval.startUTC) && has(self.approval.endUTC))"
+              message: StatefulSet and CustomResource require independent or dual approval with requireHuman=true and a UTC window
+            - rule: "!(has(self.workload) && (self.workload.kind == 'StatefulSet' || self.workload.kind == 'CustomResource') && (!has(self.dataCompatibility) || self.dataCompatibility == 'forwardOnly')) || (!has(self.risk) || ((!has(self.risk.onBreach) || self.risk.onBreach == 'pause') && (!has(self.risk.onDecisionTimeout) || self.risk.onDecisionTimeout == 'pause')))"
+              message: forwardOnly stateful workloads must use pause (never rollback) for onBreach and onDecisionTimeout
+            - rule: "!has(self.hooks) || !has(self.hooks.postPromote) || (has(self.hooks.postPromote.timeoutSeconds) ? self.hooks.postPromote.timeoutSeconds : 60) < (has(self.risk) && has(self.risk.decisionTimeoutSeconds) ? self.risk.decisionTimeoutSeconds : 300)"
               message: postPromote hook timeoutSeconds must be strictly less than risk.decisionTimeoutSeconds
             - rule: "!has(self.hooks) || !has(self.hooks.prePromote) || !has(self.hooks.prePromote.runOnBootstrap) || !self.hooks.prePromote.runOnBootstrap"
               message: prePromote hook cannot run on bootstrap releases
@@ -422,6 +440,58 @@ spec:
                 properties:
                   namespace: {type: string, maxLength: 63}
                   app: {type: string, maxLength: 63}
+              workload:
+                type: object
+                required: [kind]
+                properties:
+                  kind:
+                    type: string
+                    enum: [Deployment, StatefulSet, CustomResource, DaemonSet]
+                  name: {type: string, minLength: 1, maxLength: 63}
+                  serviceName: {type: string, minLength: 1, maxLength: 63}
+                  apiVersion: {type: string, minLength: 1, maxLength: 128}
+                  resourceKind: {type: string, minLength: 1, maxLength: 63}
+                  managedFields:
+                    type: object
+                    required: [imagePath]
+                    properties:
+                      imagePath: {type: string, minLength: 2, maxLength: 256}
+                      configPath: {type: string, minLength: 2, maxLength: 256}
+                  readiness:
+                    type: object
+                    properties:
+                      imagePath: {type: string, minLength: 2, maxLength: 256}
+                      conditions:
+                        type: array
+                        maxItems: 8
+                        items:
+                          type: object
+                          required: [path, equals]
+                          properties:
+                            path: {type: string, minLength: 2, maxLength: 256}
+                            equals: {type: string, maxLength: 256}
+              partitions:
+                type: array
+                minItems: 2
+                maxItems: 6
+                items: {type: integer, minimum: 0, maximum: 10000}
+              waves:
+                type: array
+                minItems: 1
+                maxItems: 5
+                items:
+                  type: object
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 63}
+                    nodeSelector:
+                      type: object
+                      maxProperties: 16
+                      additionalProperties: {type: string, maxLength: 63}
+                    percent: {type: integer, minimum: 1, maximum: 100}
+                    maxUnavailable: {type: integer, minimum: 1, maximum: 10000}
+              dataCompatibility:
+                type: string
+                enum: [forwardOnly, backwardCompatible]
               labels:
                 type: object
                 maxProperties: 32
@@ -447,6 +517,7 @@ spec:
                 required: [mode]
                 properties:
                   mode: {type: string, enum: [autonomous, evidence, independent, dual]}
+                  requireHuman: {type: boolean}
                   ttlSeconds: {type: integer, minimum: 30, maximum: 86400}
                   startUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
                   endUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
@@ -542,6 +613,16 @@ spec:
                       onInconclusive: {type: string, enum: [block]}
                       onTimeout: {type: string, enum: [block]}
                       runOnBootstrap: {type: boolean}
+                  postPartition:
+                    type: object
+                    required: [template]
+                    properties:
+                      template: {type: string, minLength: 1, maxLength: 63}
+                      timeoutSeconds: {type: integer, minimum: 5, maximum: 3600}
+                      onFailure: {type: string, enum: [block, pause]}
+                      onInconclusive: {type: string, enum: [block, pause]}
+                      onTimeout: {type: string, enum: [block, pause]}
+                      runOnBootstrap: {type: boolean}
                   prePromote:
                     type: object
                     required: [template]
@@ -574,7 +655,7 @@ spec:
                       runOnBootstrap: {type: boolean}
               strategy:
                 type: string
-                enum: [canary, blueGreen]
+                enum: [canary, blueGreen, partition, operator, wave]
               port: {type: integer, minimum: 1, maximum: 65535}
               servicePort: {type: integer, minimum: 1, maximum: 65535}
               ports:
@@ -640,7 +721,7 @@ spec:
                     track: {type: string}
               artifactSource:
                 type: object
-                required: [repository, tagPattern, replicas]
+                required: [repository, tagPattern]
                 properties:
                   repository: {type: string, minLength: 3, maxLength: 255}
                   tagPattern: {type: string, minLength: 1, maxLength: 256}
@@ -656,7 +737,7 @@ spec:
                 x-kubernetes-list-map-keys: [version]
                 items:
                   type: object
-                  required: [version, image, replicas]
+                  required: [version, image]
                   x-kubernetes-validations:
                   - rule: self == oldSelf
                     message: register a new version for any changed artifact
@@ -670,7 +751,6 @@ spec:
                       additionalProperties: {type: string}
               risk:
                 type: object
-                required: [onBreach, maxStepPercent, maxReplicas, maxScaleDelta, maxChangedResources]
                 properties:
                   onBreach:
                     type: string
@@ -868,7 +948,7 @@ spec:
                       enum: [managed, standalone]
               eventTypes:
                 type: array
-                maxItems: 32
+                maxItems: 64
                 items:
                   type: string
                   minLength: 1
@@ -904,7 +984,7 @@ spec:
                       enum: [release-card, summary, envelope]
                     eventTypes:
                       type: array
-                      maxItems: 32
+                      maxItems: 64
                       items:
                         type: string
                         minLength: 1
@@ -992,6 +1072,134 @@ spec:
                 type: string
                 minLength: 1
                 maxLength: 63
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: manifestbundles.agentcd.io
+spec:
+  group: agentcd.io
+  names:
+    kind: ManifestBundle
+    plural: manifestbundles
+    singular: manifestbundle
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: App
+      type: string
+      jsonPath: .spec.target.app
+    - name: Prune
+      type: string
+      jsonPath: .spec.prunePolicy
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: "self.metadata.name.split('.') == [self.spec.target.namespace, self.spec.target.app]"
+          message: name must be namespace.app
+        properties:
+          spec:
+            type: object
+            required: [target, source, scope]
+            properties:
+              target:
+                type: object
+                required: [namespace, app]
+                properties:
+                  namespace: {type: string, minLength: 1, maxLength: 63}
+                  app: {type: string, minLength: 1, maxLength: 63}
+              labels:
+                type: object
+                maxProperties: 32
+                additionalProperties:
+                  type: string
+                  maxLength: 63
+                  pattern: '^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$'
+              source:
+                type: object
+                required: [repository, tagPattern]
+                properties:
+                  repository: {type: string, minLength: 3, maxLength: 255}
+                  tagPattern: {type: string, minLength: 1, maxLength: 256}
+              scope:
+                type: object
+                required: [namespaces, allowedGVKs]
+                x-kubernetes-validations:
+                - rule: "self.namespaces.all(n, n != '*')"
+                  message: wildcard namespace is forbidden; list explicit namespaces
+                properties:
+                  namespaces:
+                    type: array
+                    minItems: 1
+                    maxItems: 16
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                      pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+                  allowedGVKs:
+                    type: array
+                    minItems: 1
+                    maxItems: 32
+                    items:
+                      type: object
+                      required: [group, version, kind]
+                      x-kubernetes-validations:
+                      - rule: "!self.group.contains('*') && !self.version.contains('*') && !self.kind.contains('*')"
+                        message: wildcard '*' is forbidden in allowedGVKs
+                      - rule: "!(self.group == '' && self.kind.matches('(?i)^secret$'))"
+                        message: plaintext v1/Secret is forbidden in ManifestBundle
+                      properties:
+                        group: {type: string, maxLength: 253}
+                        version: {type: string, minLength: 1, maxLength: 63}
+                        kind: {type: string, minLength: 1, maxLength: 63}
+              prunePolicy:
+                type: string
+                enum: [never, manual]
+                default: never
+              patrol:
+                type: object
+                properties:
+                  mode: {type: string, enum: [ignore, notify, approval, auto]}
+                  intervalSeconds: {type: integer, minimum: 5, maximum: 86400}
+                  graceSeconds: {type: integer, minimum: 5, maximum: 86400}
+              approval:
+                type: object
+                required: [mode]
+                properties:
+                  mode: {type: string, enum: [autonomous, evidence, independent, dual]}
+                  requireHuman: {type: boolean}
+                  ttlSeconds: {type: integer, minimum: 30, maximum: 86400}
+                  startUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                  endUTC: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+                x-kubernetes-validations:
+                - rule: "has(self.startUTC) == has(self.endUTC) && (!has(self.startUTC) || self.startUTC != self.endUTC)"
+                  message: Set both UTC window bounds and use distinct times
+                - rule: "self.mode != 'dual' || has(self.startUTC)"
+                  message: Dual review requires a change window
+              retention:
+                type: object
+                properties:
+                  keepVersions: {type: integer, minimum: 1, maximum: 1024}
+                  versionDays: {type: integer, minimum: 0, maximum: 3650}
+                  warnPercent: {type: integer, minimum: 1, maximum: 100}
+                  keepRuns: {type: integer, minimum: 1, maximum: 10000}
+                  historyDays: {type: integer, minimum: 1, maximum: 3650}
+                  archiveDays: {type: integer, minimum: 1, maximum: 3650}
+                  cleanConfigs: {type: boolean}
+                x-kubernetes-validations:
+                - rule: "!has(self.archiveDays) || self.archiveDays >= (has(self.historyDays) ? self.historyDays : 30)"
+                  message: archiveDays must cover historyDays
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true

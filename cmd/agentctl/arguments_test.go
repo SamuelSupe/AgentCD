@@ -164,3 +164,80 @@ func TestOfflineTelemetryItemsDigest(t *testing.T) {
 		t.Fatal("oversize telemetry items file accepted")
 	}
 }
+
+func TestBundleApprovalOperationAndRunAssessCLIArguments(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	bundleDigest := "registry.example.org/platform/shop-infra@sha256:" + hex64
+
+	// 1. All 8 bundle commands parse and pass contract validation.
+	bundleCases := []struct {
+		cmd  string
+		argv []string
+		kind string
+	}{
+		{"bundle list", []string{"--limit", "20"}, ""},
+		{"bundle inspect", []string{"shop/infra", "--view", "live"}, ""},
+		{"bundle plan", []string{"shop/infra", "--bundle-version", "v1.0.0"}, ""},
+		{"bundle register", []string{"shop/infra", "--bundle-version", "v1.0.0", "--bundle-digest", bundleDigest}, "bundleRegister"},
+		{"bundle submit", []string{"shop/infra", "--bundle-version", "v1.0.0", "--preview-digest", hex64, "--prune", "--approval-digest", hex64, "--reason", "apply infra", "--evidence-refs", "ci/123"}, "bundleSubmit"},
+		{"bundle adopt", []string{"shop/infra", "--mode", "preview", "--bundle-version", "v1.0.0"}, "bundleAdopt"},
+		{"bundle adopt", []string{"shop/infra", "--mode", "apply", "--bundle-version", "v1.0.0", "--preview-digest", hex64, "--reason", "detached from argocd"}, "bundleAdopt"},
+		{"bundle repair", []string{"shop/infra", "--mode", "preview"}, "bundleRepair"},
+		{"bundle repair", []string{"shop/infra", "--mode", "apply", "--preview-digest", hex64, "--reason", "fix pdb drift"}, "bundleRepair"},
+		{"bundle rollback", []string{"shop/infra", "--reason", "revert config", "--bundle-version", "v0.9.0", "--bundle-digest", bundleDigest}, "bundleRollback"},
+	}
+	for _, tc := range bundleCases {
+		op, ok := contract.Lookup(tc.cmd)
+		if !ok || op.Kind != tc.kind {
+			t.Fatalf("lookup %q: ok=%v kind=%q", tc.cmd, ok, op.Kind)
+		}
+		args, err := parseArgs(op, tc.argv, &client.Config{})
+		if err != nil {
+			t.Fatalf("%s parseArgs(%v): %v", tc.cmd, tc.argv, err)
+		}
+		if err := op.Validate(args); err != nil {
+			t.Fatalf("%s Validate(%+v): %v", tc.cmd, args, err)
+		}
+		if op.Kind != "" && !op.Preview(args) {
+			if err := contract.ValidateCommand(op.Command(args)); err != nil {
+				t.Fatalf("%s ValidateCommand: %v", tc.cmd, err)
+			}
+		}
+		if tc.cmd == "bundle submit" && !args.Prune {
+			t.Fatalf("bundle submit lost --prune flag: %+v", args)
+		}
+	}
+
+	// 2. approval request --mode operation with --operation-template.
+	propOp, ok := contract.Lookup("approval request")
+	if !ok {
+		t.Fatal("approval request lookup failed")
+	}
+	propArgs, err := parseArgs(propOp, []string{
+		"data/redis", "--mode", "operation", "--operation-template", "redis-stepdown",
+		"--reason", "stepdown primary before partition 0", "--evidence-refs", "prom/quorum-ok,diag/primary-0",
+	}, &client.Config{})
+	if err != nil || propOp.Validate(propArgs) != nil || contract.ValidateCommand(propOp.Command(propArgs)) != nil {
+		t.Fatalf("approval request --mode operation failed: args=%+v err=%v", propArgs, err)
+	}
+	if propArgs.OperationTemplate != "redis-stepdown" || len(propArgs.EvidenceRefs) != 2 {
+		t.Fatalf("unexpected operation proposal args: %+v", propArgs)
+	}
+
+	// 3. run review --mode assess with recommendation, summary, base-revision, control-epoch, step-id, iteration.
+	revOp, ok := contract.Lookup("run review")
+	if !ok {
+		t.Fatal("run review lookup failed")
+	}
+	revArgs, err := parseArgs(revOp, []string{
+		"run-sts-1", "--mode", "assess", "--base-revision", "3", "--control-epoch", "7",
+		"--step-id", "reviewPartition-2", "--iteration", "1", "--recommendation", "proceed",
+		"--summary", "all replicas synced, lag 0.4ms", "--reason", "telemetry check", "--evidence-refs", "grafana/panel-2",
+	}, &client.Config{})
+	if err != nil || revOp.Validate(revArgs) != nil || contract.ValidateCommand(revOp.Command(revArgs)) != nil {
+		t.Fatalf("run review --mode assess failed: args=%+v err=%v", revArgs, err)
+	}
+	if revArgs.RunID != "run-sts-1" || revArgs.Epoch != 7 || revArgs.BaseRevision != 3 || revArgs.StepID != "reviewPartition-2" || revArgs.Iteration != 1 || revArgs.Recommendation != v.RecommendationProceed {
+		t.Fatalf("unexpected run review assess args: %+v", revArgs)
+	}
+}

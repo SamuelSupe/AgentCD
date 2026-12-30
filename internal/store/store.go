@@ -20,10 +20,10 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-const Targets, Bindings, Runs, Revisions, Requests, Policies, NotificationPolicies, Applications, Notices, NotificationDeliveries, Archives = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests", "releasepolicies", "notificationpolicies", "deliveryapplications", "incidentnotifications", "notificationdeliveries", "deliveryarchives"
+const Targets, Bindings, Runs, Revisions, Requests, Policies, NotificationPolicies, Applications, Bundles, Notices, NotificationDeliveries, Archives = "releasetargets", "resourcebindings", "workflowruns", "workflowrevisions", "changerequests", "releasepolicies", "notificationpolicies", "deliveryapplications", "manifestbundles", "incidentnotifications", "notificationdeliveries", "deliveryarchives"
 
 var (
-	Kinds              = map[string]string{Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision", Requests: "ChangeRequest", Policies: "ReleasePolicy", NotificationPolicies: "NotificationPolicy", Applications: "DeliveryApplication", Notices: "IncidentNotification", NotificationDeliveries: "NotificationDelivery", Archives: "DeliveryArchive"}
+	Kinds              = map[string]string{Targets: "ReleaseTarget", Bindings: "ResourceBinding", Runs: "WorkflowRun", Revisions: "WorkflowRevision", Requests: "ChangeRequest", Policies: "ReleasePolicy", NotificationPolicies: "NotificationPolicy", Applications: "DeliveryApplication", Bundles: "ManifestBundle", Notices: "IncidentNotification", NotificationDeliveries: "NotificationDelivery", Archives: "DeliveryArchive"}
 	NotFound, Conflict = errors.New("record not found"), errors.New("resource version conflict")
 )
 

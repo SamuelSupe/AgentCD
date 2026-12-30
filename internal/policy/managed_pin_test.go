@@ -15,10 +15,19 @@ func TestPolicyManagedPinAllowsAndRestoreChecks(t *testing.T) {
 		Subjects:    []string{"agent"},
 		Namespaces:  []string{"shop"},
 		Apps:        []string{"orders"},
-		Actions:     []string{"observe", "deploy", "image", "scale", "rollback", "rollbackCreated"},
+		Actions:     []string{"observe", "deploy", "image", "scale", "job", "rollback", "rollbackCreated"},
 		Resources:   map[string][]string{"Deployment": {"blue", "green"}},
 		Images:      []string{"shop:loader"},
 		MaxReplicas: 4,
+		Jobs: []v.JobTemplate{{
+			Name:           "diag",
+			ServiceAccount: "diag-sa",
+			Image:          "registry.example.org/tools/diag@sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Purpose:        "check",
+			ReadOnly:       true,
+			Interpreter:    "/bin/sh",
+			Script:         "echo ok",
+		}},
 	}
 	access := compile(acl("managed-pin", rule))
 
@@ -30,15 +39,32 @@ func TestPolicyManagedPinAllowsAndRestoreChecks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("valid managed deploy denied: %v", err)
 	}
+	// Baseline check: job without pin fields is allowed.
+	if _, err := access.Check(ctx, "agent", target, v.Action{Type: "job", Template: "diag"}); err != nil {
+		t.Fatalf("valid job denied: %v", err)
+	}
 
-	// Non-deploy actions carrying managed pin fields MUST be denied.
+	// Non-deploy actions (including job and job:readOnly) carrying managed pin fields MUST be denied.
+	roJobRule := rule
+	roJobRule.Actions = []string{"job:readOnly"}
+	roJobAccess := compile(acl("managed-pin-ro-job", roJobRule))
+	if _, err := roJobAccess.Check(ctx, "agent", target, v.Action{Type: "job", Template: "diag"}); err != nil {
+		t.Fatalf("valid readOnly job denied: %v", err)
+	}
 	for _, act := range []v.Action{
 		{Type: "scale", Name: "green", Replicas: &reps, VersionEnv: "ARTIFACT", VersionPin: "build-42"},
 		{Type: "image", Name: "green", Image: "shop:loader", VersionPin: "build-42"},
 		{Type: "observe", Name: "green", InitContainer: "fetch"},
+		{Type: "job", Template: "diag", VersionEnv: "ARTIFACT", VersionPin: "build-42"},
+		{Type: "job", Template: "diag", InitContainer: "fetch"},
 	} {
 		if _, err := access.Check(ctx, "agent", target, act); err == nil {
 			t.Errorf("non-deploy action with pin field allowed: %+v", act)
+		}
+		if act.Type == "job" {
+			if _, err := roJobAccess.Check(ctx, "agent", target, act); err == nil {
+				t.Errorf("job:readOnly action with pin field allowed: %+v", act)
+			}
 		}
 	}
 

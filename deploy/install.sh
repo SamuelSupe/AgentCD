@@ -8,6 +8,8 @@ ttl=${AGENTCD_JOB_TTL:-86400}
 maintenance=${AGENTCD_MAINTENANCE_INTERVAL:-1h}
 notification_secrets_dir=${AGENTCD_NOTIFICATION_SECRETS_DIR:-}
 notification_allowed_hosts=${AGENTCD_NOTIFICATION_ALLOWED_HOSTS:-}
+human_prefixes=${AGENTCD_HUMAN_PREFIXES:-}
+human_groups=${AGENTCD_HUMAN_GROUPS:-}
 [[ $maintenance =~ ^([5-9]|[1-9][0-9]+)s$ || $maintenance =~ ^[1-9][0-9]*[mh]$ ]] || { echo "Use a maintenance interval of at least 5s" >&2; exit 1; }
 [[ $AGENTCD_IMAGE =~ ^[a-zA-Z0-9._:/@-]+$ && $AGENTCD_CLUSTER_ID =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "Invalid image or cluster ID" >&2; exit 1; }
 [[ $retention =~ ^[1-9][0-9]*[hms]$ && $ttl =~ ^[0-9]+$ ]] || { echo "Use a positive duration such as 720h and an integer Job TTL in seconds" >&2; exit 1; }
@@ -16,6 +18,12 @@ if [[ -n $notification_secrets_dir ]]; then
 fi
 if [[ -n $notification_allowed_hosts ]]; then
   [[ $notification_allowed_hosts =~ ^[a-zA-Z0-9.,:_-]+$ ]] || { echo "Invalid AGENTCD_NOTIFICATION_ALLOWED_HOSTS" >&2; exit 1; }
+fi
+if [[ -n $human_prefixes ]]; then
+  [[ $human_prefixes =~ ^[a-zA-Z0-9.,:_/@-]+$ ]] || { echo "Invalid AGENTCD_HUMAN_PREFIXES" >&2; exit 1; }
+fi
+if [[ -n $human_groups ]]; then
+  [[ $human_groups =~ ^[a-zA-Z0-9.,:_/@-]+$ ]] || { echo "Invalid AGENTCD_HUMAN_GROUPS" >&2; exit 1; }
 fi
 if [[ -n ${AGENTCD_TLS_CERT:-} || -n ${AGENTCD_TLS_KEY:-} ]]; then
   [[ -s ${AGENTCD_TLS_CERT:-} && -s ${AGENTCD_TLS_KEY:-} ]] || { echo "Provide both TLS files" >&2; exit 1; }
@@ -49,6 +57,8 @@ sed -e "s|-registry-config=\$|-registry-config=$registry_config|" \
     -e "s| -event-webhook-config=\$| -event-webhook-config=$event_config|" \
     -e "s| -notification-secrets-dir=\$| -notification-secrets-dir=$notification_secrets_dir|" \
     -e "s| -notification-allowed-hosts=\$| -notification-allowed-hosts=$notification_allowed_hosts|" \
+    -e "s| -human-prefixes=\$| -human-prefixes=$human_prefixes|" \
+    -e "s| -human-groups=\$| -human-groups=$human_groups|" \
     -e "s|image: agentcd:dev|image: $AGENTCD_IMAGE|" \
     -e "s|-cluster-id=local|-cluster-id=$AGENTCD_CLUSTER_ID|" \
     -e "s|-request-retention=720h|-request-retention=$retention|" \
