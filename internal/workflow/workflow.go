@@ -212,6 +212,11 @@ func ValidPin(pin string) bool {
 }
 
 func validateAction(a v.Action, allowManagedPin bool) error {
+	if !allowManagedPin {
+		if _, ok := v.Actions[a.Type]; !ok {
+			return Invalid("unsupported action %q", a.Type)
+		}
+	}
 	allowed, ok := actionAllowed[a.Type]
 	if !ok {
 		return Invalid("unsupported action %q", a.Type)

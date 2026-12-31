@@ -49,6 +49,11 @@ func (e *Engine) bundleInventory(ctx context.Context, t v.Target, state *v.Bundl
 			d = v.BundleManifestDigest{GVK: bs.BundleGVK, Namespace: bs.BundleNamespace, Name: b.Resource.Name, UID: bs.UID, Created: bs.Created}
 		}
 		if stable && current.UID == bs.UID {
+			if bs.BundleGVK.Kind != "" {
+				current.GVK = bs.BundleGVK
+				current.Created = current.Created || bs.Created
+				byName[row.Name] = current
+			}
 			return
 		}
 		if d.UID == bs.UID {

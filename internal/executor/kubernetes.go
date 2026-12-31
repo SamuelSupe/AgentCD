@@ -1869,9 +1869,15 @@ func (k *Kubernetes) checkLocalCutover(ctx context.Context, t *Task, svc *obj, n
 		mode = "requireOverlap"
 	}
 	var oldNodes map[string]bool
-	_ = c.Try(func() {
+	if t.Undo == nil && t.Protect.Contains(name) {
 		oldNodes = podNodes(k.servicePods(ctx, t.Target, res("Service", name), uid(svc), mapAt(svc, "spec", "selector")))
-	})
+	} else if err := c.Try(func() {
+		oldNodes = podNodes(k.servicePods(ctx, t.Target, res("Service", name), uid(svc), mapAt(svc, "spec", "selector")))
+	}); err != nil {
+		if !isFault(err, "INVALID_BACKEND") {
+			c.Check(err)
+		}
+	}
 	checkLocalNodes(name, podNodes(newPods), minimum, &localExpectation{mode: mode, oldNodes: oldNodes})
 }
 func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
@@ -1934,7 +1940,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 				c.DoIf(sel[appLabel] != t.Target.App || sel[trackLabel] == nil, func() { _ = c.Try(func() { adoptedUID = k.originalOwner(ctx, t.Target, svcRes, uid(svc), sel) }) })
 				c.Ensure(!threatens(sel, o, c.Pick(ch.Remove, v.Patch{"replicas": 0}, ch.After), t.Protect.MinReady, adoptedUID), v.Err(409, "AVAILABILITY_RISK", "cannot remove the protected Service's serving track or scale below the required capacity"))
 			}
-			c.DoIf(ch.Remove || t.Undo == nil, func() { k.readyService(ctx, t.Target, svc, t.Protect.MinReady, t.DrainPorts[svcName], nil) })
+			c.DoIf(ch.Remove || t.Undo == nil && !t.InRestore, func() { k.readyService(ctx, t.Target, svc, t.Protect.MinReady, t.DrainPorts[svcName], nil) })
 		}
 	}
 	if ch.Remove {
@@ -1980,10 +1986,7 @@ func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
 				if isLocalTraffic(otherSvc) && minR > 0 {
 					otherNew := k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), targetSel)
 					c.Ensure(len(otherNew) >= t.Protect.MinReady, v.Err(409, "INSUFFICIENT_BACKENDS", "Service %s lacks %d ready Pods", otherName, t.Protect.MinReady))
-					var otherOldNodes map[string]bool
-					_ = c.Try(func() {
-						otherOldNodes = podNodes(k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), mapAt(otherSvc, "spec", "selector")))
-					})
+					otherOldNodes := podNodes(k.servicePods(ctx, t.Target, otherRes, uid(otherSvc), mapAt(otherSvc, "spec", "selector")))
 					checkLocalNodes(otherName, podNodes(otherNew), t.Protect.MinReady, &localExpectation{mode: t.Protect.LocalTrafficModeFor(otherName), oldNodes: otherOldNodes})
 				}
 			}
@@ -2304,13 +2307,19 @@ func (k *Kubernetes) selectedPods(ctx context.Context, t v.Target, selector M, d
 		sel[key] = s
 	}
 	c.Ensure(len(sel) > 0, v.Err(409, "INVALID_BACKEND", "empty Service selector"))
-	items, ready, selected, setName := c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{LabelSelector: sel.String()})).Items, map[string]string{}, map[string]bool{}, ""
-	for i := range items {
+	rawItems, ready, selected, setName := c.Must(k.client(t, "Pod").List(ctx, metav1.ListOptions{LabelSelector: sel.String()})).Items, map[string]string{}, map[string]bool{}, ""
+	items := make([]obj, 0, len(rawItems))
+	for i := range rawItems {
+		if phase := textAt(&rawItems[i], "status", "phase"); phase == "Failed" || phase == "Succeeded" {
+			continue
+		}
+		items = append(items, rawItems[i])
+		p := &items[len(items)-1]
 		if depUID != "" {
-			ref := ownerRef(&items[i], "ReplicaSet")
+			ref := ownerRef(p, "ReplicaSet")
 			selected[string(ref.UID)], setName = true, ref.Name
 		}
-		c.PutIf(ready, podReady(&items[i]), uid(&items[i]), textAt(&items[i], "spec", "nodeName"))
+		c.PutIf(ready, podReady(p), uid(p), textAt(p, "spec", "nodeName"))
 	}
 	var owners map[string]*obj
 	if len(selected) > 0 {
@@ -2351,8 +2360,10 @@ func (k *Kubernetes) checkEndpoints(ctx context.Context, t v.Target, svc *obj, m
 			proof.endpoints(svc, s, owned, eps)
 		}
 		var matchedKeys []string
-		if len(expectedPorts) > 0 && len(eps) > 0 {
+		if len(eps) > 0 {
 			c.Ensure(owned, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
+		}
+		if len(expectedPorts) > 0 && len(eps) > 0 {
 			epPorts := sliceAt(s, "ports")
 			c.Ensure(len(epPorts) > 0, v.Err(409, "FOREIGN_BACKEND", "Service %s has an unverified EndpointSlice or backend port", svc.GetName()))
 			for _, rawP := range epPorts {
@@ -2702,7 +2713,7 @@ func (k *Kubernetes) inspectOriginal(ctx context.Context, app v.Application, ref
 		}
 		k.verifyTemplate(ctx, t, confirmed, app.Container, dep, selected, report, proof)
 		verifyRunningArtifact(confirmed, app.Container, dep, selected, proof)
-		verifyRunningPin(ref, app.Container, dep, selected, report, true)
+		verifyRunningPin(ref, app.Container, dep, selected, report, strictVersionPin(app, ref))
 		c.Ensure(len(pods) == ref.Replicas, adoptErr(sr, "Service does not exclusively select all replicas"))
 		if proof != nil {
 			proof.backend(app, ref, svc, pods, selected, owners)
@@ -2836,7 +2847,8 @@ func (k *Kubernetes) verifyReadyPods(ctx context.Context, t *Task, dep *obj) boo
 		return true
 	}
 	cont := taskContainer(t, dep)
-	verifyDeploymentPin(*ref, cont, dep)
+	strict := !t.InRestore || t.Release.Candidate.VersionEnv != "" || ref.Adopted == nil
+	verifyDeploymentPin(*ref, cont, dep, strict)
 	verifyManagedReferences(t, ref, dep)
 	sel := mapAt(dep, "spec", "selector", "matchLabels")
 	c.Ensure(len(sel) > 0, drift(res("Deployment", dep.GetName()), "missing Deployment matchLabels selector"))
@@ -2849,7 +2861,7 @@ func (k *Kubernetes) verifyReadyPods(ctx context.Context, t *Task, dep *obj) boo
 		return false
 	}
 	verifyRunningArtifact(*ref, cont, dep, pods, nil)
-	verifyRunningPin(*ref, cont, dep, pods, nil, true)
+	verifyRunningPin(*ref, cont, dep, pods, nil, strict)
 	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
 	k.verifyDeploymentConfig(ctx, t.Target, ref)
 	return true
@@ -3067,7 +3079,7 @@ func (k *workloadView) CheckStable(ctx context.Context, app v.Application, ref v
 			ready, selected, _ := k.selectedPods(ctx, t, mapAt(o, "spec", "selector"), uid(dep))
 			verifyRunningArtifact(ref, app.Container, dep, selected, nil)
 			k.verifyTemplate(ctx, t, ref, app.Container, dep, selected, nil, nil)
-			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
+			verifyRunningPin(ref, app.Container, dep, selected, nil, strictVersionPin(app, ref))
 			k.verifyEndpoints(ctx, t, o, app.MinReady, ready, a.EffectivePorts(), nil)
 		}
 	}
@@ -3297,7 +3309,7 @@ func (k *Kubernetes) observeStable(ctx context.Context, app v.Application, ref v
 						x.runningPods(x.dep, pods, live)
 					}
 					x.k.verifyTemplate(ctx, app.Target, ref, app.Container, x.dep, live, &x, nil)
-					verifyRunningPin(ref, app.Container, x.dep, live, &x, true)
+					verifyRunningPin(ref, app.Container, x.dep, live, &x, strictVersionPin(app, ref))
 					c.DoIf(len(changed) == 0, func() { x.k.verifyEndpoints(ctx, app.Target, o, app.MinReady, pods, a.EffectivePorts(), nil) })
 				})
 				c.Ensure(serr == nil || isFault(serr), serr)

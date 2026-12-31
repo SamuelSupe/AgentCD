@@ -126,7 +126,7 @@ spec:
 
 ### Partition strategy and lifecycle hooks
 
-1. **`statefulPatch`** pins `rollingUpdate.partition` to `replicas` (or converts an `OnDelete` StatefulSet during bootstrap while preserving `OnDelete` rollback safety) and updates the target container image (and optional versioned ConfigMap) without immediately restarting any Pod.
+1. **`statefulPatch`** requires `updateStrategy.type: RollingUpdate`, pins `rollingUpdate.partition` to `replicas` (or higher), and updates the target container image (and optional versioned ConfigMap) without immediately restarting any Pod.
 2. **Each partition step** (`statefulPartition-N` → `statefulReady-N` → optional `hook_postPartition-N` → `reviewPartition-N`) lowers `partition` strictly monotonically down to `0`.
 3. **`statefulReady`** verifies `observedGeneration`, `updateRevision`, matching runtime images and `imageID` on both updated and held-back Pods, `availableReplicas == replicas` whenever `spec.minReadySeconds > 0`, and unchanged PVC UIDs.
 4. **`hook_postPromote`** runs immediately **before** the final `reviewPartition-0` decision gate under the clamped cutover deadline so an `onFailure: review` outcome pauses for human judgment instead of auto-promoting.
@@ -265,7 +265,7 @@ spec:
 ### Immutable OCI bundles and tier ordering
 
 1. **Package in CI:** Render Helm charts, Kustomize overlays or plain YAML in CI, push as an OCI artifact (YAML, JSON, `.tar`, `.tar.gz` or `.tgz`), and register the immutable `@sha256:` digest via `agentctl bundle register`.
-2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.0` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster.
+2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.1` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster (including same-bundle CRD + CR previews via deferred custom-resource validation).
 3. **Deterministic tier ordering:** `bundle_submit` applies resources in fixed dependency tiers—`Namespace`/`CRD` (waiting for readiness and resetting the RESTMapper before higher tiers when `waitReady: true`) → RBAC (`ServiceAccount`/`Role`/`ClusterRole` → bindings) → `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → workloads—and prunes in strict reverse order.
 
 ### Readiness checks, pruning and hard bans

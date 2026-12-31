@@ -353,7 +353,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 			if valid && b.Policy.Telemetry != nil {
 				valid = matchesTelemetry(mapAt(pod, "spec"), mainName, b)
 			}
-			if hasStartupProbe {
+			if hasStartupProbe && (proof != nil || !del(pod)) {
 				status := podContainer(pod, mainName, "status", "containerStatuses")
 				valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
 				if b.HasExecStartupProbe {
@@ -366,7 +366,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 		for i := range pods {
 			pod := &pods[i]
 			valid = valid && matchesTemplate(mapAt(pod, "spec"), mainName, b)
-			if b.Policy.StartupProbe != nil || b.Policy.ExecStartupProbe != nil {
+			if (b.Policy.StartupProbe != nil || b.Policy.ExecStartupProbe != nil) && (proof != nil || !del(pod)) {
 				status := podContainer(pod, mainName, "status", "containerStatuses")
 				valid = valid && status["ready"] == true && at[M](status, "state")["running"] != nil && status["started"] != false
 				if b.Policy.ExecStartupProbe != nil {
@@ -406,7 +406,7 @@ func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep 
 		// configuration before starting any replicas, including on a retry.
 		ref, cont := t.Release.Stable, taskContainer(t, dep)
 		verifyRunningArtifact(*ref, cont, dep, nil, nil)
-		verifyDeploymentPin(*ref, cont, dep)
+		verifyDeploymentPin(*ref, cont, dep, t.Release.Candidate.VersionEnv != "" || ref.Adopted == nil)
 		k.verifyTemplate(ctx, t.Target, *ref, cont, dep, nil, nil, nil)
 		k.verifyDeploymentConfig(ctx, t.Target, ref)
 		projected := dep.DeepCopy()
@@ -587,7 +587,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 					if at[string](ct, "image") != ref.Image {
 						out.VersionChanged = true
 					} else if ref.VersionEnv != "" && ref.VersionPin != "" {
-						if c.Try(func() { verifyDeploymentPin(ref, app.Container, o) }) != nil {
+						if c.Try(func() { verifyDeploymentPin(ref, app.Container, o, strictVersionPin(app, ref)) }) != nil {
 							out.VersionChanged = true
 						}
 					}
@@ -695,7 +695,7 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			}
 			verifyRunningArtifact(updated, app.Container, dep, selected, nil)
 			k.verifyTemplate(ctx, app.Target, updated, app.Container, dep, selected, nil, nil)
-			verifyRunningPin(ref, app.Container, dep, selected, nil, true)
+			verifyRunningPin(ref, app.Container, dep, selected, nil, strictVersionPin(app, ref))
 			k.verifyEndpoints(ctx, app.Target, svc, liveReplicas, ready, wantPorts, nil)
 			svcs = append(svcs, svc)
 		}

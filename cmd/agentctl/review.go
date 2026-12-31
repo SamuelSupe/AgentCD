@@ -336,15 +336,18 @@ func parseTargetArg(raw string) (v.Target, error) {
 }
 
 // sanitizeTerminal strips ALL C0/C1 control characters (including ESC 0x1b ANSI
-// CSI/OSC sequences) so untrusted AI text can NEVER spoof or overwrite Panel 1.
+// CSI/OSC sequences) and Unicode Bidi/BOM spoofing controls so untrusted AI text
+// can NEVER spoof or overwrite Panel 1.
 func sanitizeTerminal(s string, maxLen int) string {
 	var b strings.Builder
 	b.Grow(min(len(s), maxLen))
 	n := 0
 	for _, r := range s {
-		if r == '\t' || r == '\n' || r == '\r' {
+		if r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029 {
 			r = ' '
-		} else if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		} else if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
 			continue
 		}
 		if n >= maxLen {
@@ -492,6 +495,7 @@ func runReviewShow(ctx context.Context, argv []string, caller reviewCaller, out 
 		return enc.Encode(map[string]any{
 			"target":   snap.Target,
 			"inspect":  snap.Inspect,
+			"bundle":   snap.Bundle,
 			"approval": snap.Approval,
 			"context":  snap.Context,
 		})
@@ -563,6 +567,26 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 							}
 						}
 						if runID != "" {
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if runID == "" {
+		if op, ok := contract.Lookup("run_list"); ok {
+			if raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, Limit: 5}); err == nil {
+				var page struct {
+					Items []struct {
+						RunID string `json:"runId"`
+						State string `json:"state"`
+					} `json:"items"`
+				}
+				if json.Unmarshal(raw, &page) == nil {
+					for _, item := range page.Items {
+						if item.RunID != "" && !contract.OneOf(item.State, string(v.Completed), string(v.Failed), string(v.Cancelled)) {
+							runID = item.RunID
 							break
 						}
 					}
@@ -1055,11 +1079,19 @@ func runReviewDecide(ctx context.Context, argv []string, caller reviewCaller, st
 				BaseRevision: snap.Context.AppliedRevision,
 				Epoch:        snap.Context.ControlEpoch,
 				Control:      "pause",
+				CancelActive: snap.Context.RunState == string(v.Running),
 				Reason:       cmp.Or(strings.TrimSpace(reason), "human emergency freeze via agentctl review"),
 				EvidenceRefs: evidenceRefs,
 			},
 		}
 		res, err := c.Call(ctx, op, args)
+		if err != nil && args.CancelActive {
+			var fault *v.Error
+			if errors.As(err, &fault) && fault.Status == 403 {
+				args.CancelActive = false
+				res, err = c.Call(ctx, op, args)
+			}
+		}
 		if err != nil {
 			return err
 		}

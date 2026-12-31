@@ -322,6 +322,7 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 		svcs := workloadServices["Deployment/"+d.Name]
 		res := classifyDeployment(d, svcs, svcTargets, hpaByTarget["Deployment/"+d.Name])
 		var hpa *autoscalingv2.HorizontalPodAutoscaler
+		invalidScalerName := false
 		if len(res.HPAs) == 1 {
 			h := hpaByName[res.HPAs[0]]
 			hpa = &h
@@ -333,8 +334,17 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 					res.Autoscaling = nil
 				}
 			}
+			if res.Autoscaling != nil && !workflow.Name(res.Autoscaling.Name) {
+				invalidScalerName = true
+				res.Readiness = "red"
+				res.Findings = append(res.Findings, DiscoverFinding{
+					Severity: "blocker", Code: "INVALID_AUTOSCALER_NAME",
+					Message: fmt.Sprintf("%s name %q is not a valid DNS-1123 label required by AgentCD", res.Autoscaling.Kind, res.Autoscaling.Name),
+				})
+				res.Autoscaling = nil
+			}
 		}
-		if len(res.HPAs) > 0 && res.Autoscaling == nil {
+		if len(res.HPAs) > 0 && res.Autoscaling == nil && !invalidScalerName {
 			res.Readiness = "red"
 			res.Findings = append(res.Findings, DiscoverFinding{Severity: "blocker", Code: "AUTOSCALER_CONFLICT", Message: "Resolve conflicting or controller-owned HPAs before adoption."})
 		}
@@ -486,6 +496,12 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 	for _, s := range svcs {
 		res.MatchedServices = append(res.MatchedServices, s.Name)
 	}
+	if !workflow.Name(d.Name) {
+		res.Findings = append(res.Findings, DiscoverFinding{
+			Severity: "blocker", Code: "INVALID_WORKLOAD_NAME",
+			Message: fmt.Sprintf("Deployment name %q is not a valid DNS-1123 label required by AgentCD", d.Name),
+		})
+	}
 	if owner := controllerOwner(d.ObjectMeta); owner != nil {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "blocker", Code: "CONTROLLER_OWNED",
@@ -587,6 +603,33 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 					Message: fmt.Sprintf("Service %s uses externalTrafficPolicy=Local; configure localTrafficMode in DeliveryApplication", svc.Name),
 				})
 			}
+			if !workflow.Name(svc.Name) {
+				res.Findings = append(res.Findings, DiscoverFinding{
+					Severity: "warning", Code: "INVALID_SERVICE_NAME",
+					Message: fmt.Sprintf("Service %q is not a valid DNS-1123 label required by DeliveryApplication", svc.Name),
+				})
+			}
+		}
+		eligible := eligibleDeploymentServices(svcs)
+		if len(eligible) > workflow.MaxServices {
+			res.Findings = append(res.Findings, DiscoverFinding{
+				Severity: "warning", Code: "TOO_MANY_SERVICES",
+				Message: fmt.Sprintf("%d eligible Services match Deployment %s; DeliveryApplication supports at most %d", len(eligible), d.Name, workflow.MaxServices),
+			})
+		}
+		container, _, cPort := primaryContainer(d.Spec.Template.Spec)
+		ports, _, conflicts := collectDeploymentPorts(d, container, cPort, eligible)
+		if len(ports) > workflow.MaxPorts {
+			res.Findings = append(res.Findings, DiscoverFinding{
+				Severity: "warning", Code: "TOO_MANY_PORTS",
+				Message: fmt.Sprintf("%d distinct ports exposed across eligible Services; DeliveryApplication supports at most %d", len(ports), workflow.MaxPorts),
+			})
+		}
+		for _, conflict := range conflicts {
+			res.Findings = append(res.Findings, DiscoverFinding{
+				Severity: "warning", Code: "PORT_MAPPING_CONFLICT",
+				Message: conflict,
+			})
 		}
 	}
 	res.Readiness = computeReadiness(res.Findings, "green")
@@ -630,6 +673,18 @@ func classifyStatefulSet(s appsv1.StatefulSet, svcByName map[string]corev1.Servi
 	}
 	if s.Spec.ServiceName != "" {
 		res.MatchedServices = []string{s.Spec.ServiceName}
+	}
+	if !workflow.Name(s.Name) {
+		res.Findings = append(res.Findings, DiscoverFinding{
+			Severity: "blocker", Code: "INVALID_WORKLOAD_NAME",
+			Message: fmt.Sprintf("StatefulSet name %q is not a valid DNS-1123 label required by AgentCD", s.Name),
+		})
+	}
+	if s.Spec.ServiceName != "" && !workflow.Name(s.Spec.ServiceName) {
+		res.Findings = append(res.Findings, DiscoverFinding{
+			Severity: "blocker", Code: "INVALID_SERVICE_NAME",
+			Message: fmt.Sprintf("StatefulSet serviceName %q is not a valid DNS-1123 label required by AgentCD", s.Spec.ServiceName),
+		})
 	}
 	if owner := controllerOwner(s.ObjectMeta); owner != nil {
 		res.RecommendedTrack = "DeliveryApplication(CustomResource)"
@@ -723,6 +778,12 @@ func classifyDaemonSet(ds appsv1.DaemonSet) DiscoverResource {
 		ArgoManaged:      argo,
 		Images:           images,
 		PVCs:             pvcs,
+	}
+	if !workflow.Name(ds.Name) {
+		res.Findings = append(res.Findings, DiscoverFinding{
+			Severity: "blocker", Code: "INVALID_WORKLOAD_NAME",
+			Message: fmt.Sprintf("DaemonSet name %q is not a valid DNS-1123 label required by AgentCD", ds.Name),
+		})
 	}
 	if owner := controllerOwner(ds.ObjectMeta); owner != nil {
 		res.Findings = append(res.Findings, DiscoverFinding{
@@ -934,11 +995,10 @@ func imageRepository(image string) string {
 	repo := image
 	if r, _, ok := strings.Cut(image, "@"); ok {
 		repo = r
-	} else {
-		lastSlash := strings.LastIndex(image, "/")
-		if colon := strings.LastIndex(image, ":"); colon > lastSlash {
-			repo = image[:colon]
-		}
+	}
+	lastSlash := strings.LastIndex(repo, "/")
+	if colon := strings.LastIndex(repo, ":"); colon > lastSlash {
+		repo = repo[:colon]
 	}
 	if repo == "" {
 		return repo
@@ -994,6 +1054,89 @@ func marshalYAMLDoc(header string, doc any) string {
 	return header + string(b)
 }
 
+func serviceHasNonTCPPort(s corev1.Service) bool {
+	for _, p := range s.Spec.Ports {
+		if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
+			return true
+		}
+	}
+	return false
+}
+
+func eligibleDeploymentServices(svcs []corev1.Service) []corev1.Service {
+	var eligible []corev1.Service
+	for _, s := range svcs {
+		if s.Spec.ClusterIP == corev1.ClusterIPNone ||
+			s.Spec.Type == corev1.ServiceTypeNodePort ||
+			s.Spec.Type == corev1.ServiceTypeExternalName ||
+			s.Spec.PublishNotReadyAddresses ||
+			!workflow.Name(s.Name) ||
+			serviceHasNonTCPPort(s) {
+			continue
+		}
+		eligible = append(eligible, s)
+	}
+	return eligible
+}
+
+func collectDeploymentPorts(d appsv1.Deployment, container string, cPort int32, eligible []corev1.Service) (ports []v.PortSpec, svcPortNames map[string][]string, conflicts []string) {
+	svcPortNames = make(map[string][]string, len(eligible))
+	type portKey struct {
+		port           int
+		containerPort  int
+		targetPortName string
+	}
+	byKey := map[portKey]string{}
+	byPort := map[int]int{}
+	byCP := map[int]int{}
+	usedNames := map[string]bool{}
+	allocName := func(raw string, idx int) string {
+		cand := raw
+		if !workflow.PortName(cand) || usedNames[cand] {
+			cand = fmt.Sprintf("port-%d", idx)
+			for n := idx + 1; usedNames[cand]; n++ {
+				cand = fmt.Sprintf("port-%d", n)
+			}
+		}
+		usedNames[cand] = true
+		return cand
+	}
+	for _, s := range eligible {
+		for _, sp := range s.Spec.Ports {
+			p := int(sp.Port)
+			cp := resolveServiceTargetPort(sp, d.Spec.Template.Spec, container, cPort)
+			tpName := sp.TargetPort.StrVal
+			k := portKey{port: p, containerPort: cp, targetPortName: tpName}
+			if name, ok := byKey[k]; ok {
+				if !slices.Contains(svcPortNames[s.Name], name) {
+					svcPortNames[s.Name] = append(svcPortNames[s.Name], name)
+				}
+				continue
+			}
+			if prevCP, ok := byPort[p]; ok {
+				conflicts = append(conflicts, fmt.Sprintf("Service %s maps port %d to containerPort %d (targetPortName=%q), conflicting with earlier port %d -> containerPort %d", s.Name, p, cp, tpName, p, prevCP))
+				continue
+			}
+			if prevP, ok := byCP[cp]; ok {
+				conflicts = append(conflicts, fmt.Sprintf("Service %s maps containerPort %d via port %d (targetPortName=%q), conflicting with earlier port %d -> containerPort %d", s.Name, cp, p, tpName, prevP, cp))
+				continue
+			}
+			name := allocName(sp.Name, len(ports)+1)
+			byKey[k] = name
+			byPort[p] = cp
+			byCP[cp] = p
+			ports = append(ports, v.PortSpec{
+				Name:           name,
+				Port:           p,
+				ContainerPort:  cp,
+				TargetPortName: tpName,
+			})
+			svcPortNames[s.Name] = append(svcPortNames[s.Name], name)
+		}
+	}
+	return ports, svcPortNames, conflicts
+}
+
 func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler) []DiscoverDraft {
 	container, img, cPort := primaryContainer(d.Spec.Template.Spec)
 	repo := imageRepository(img)
@@ -1010,27 +1153,36 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 			minReady = max(1, min(int(*hpa.Spec.MinReplicas), int(replicas)))
 		}
 	}
-	var eligible []corev1.Service
-	for _, s := range svcs {
-		if s.Spec.ClusterIP != corev1.ClusterIPNone && s.Spec.Type != corev1.ServiceTypeExternalName {
-			eligible = append(eligible, s)
-		}
+	eligible := eligibleDeploymentServices(svcs)
+	if len(eligible) > workflow.MaxServices {
+		eligible = eligible[:workflow.MaxServices]
 	}
-	if len(eligible) == 0 {
-		eligible = svcs
+	ports, svcPortNames, _ := collectDeploymentPorts(d, container, cPort, eligible)
+	if len(ports) > workflow.MaxPorts {
+		ports = ports[:workflow.MaxPorts]
 	}
 	svcName := d.Name
 	svcPort := int(cPort)
 	targetPort := int(cPort)
 	if len(eligible) > 0 {
 		svcName = eligible[0].Name
-		if len(eligible[0].Spec.Ports) > 0 {
-			svcPort = int(eligible[0].Spec.Ports[0].Port)
-			targetPort = resolveServiceTargetPort(eligible[0].Spec.Ports[0], d.Spec.Template.Spec, container, cPort)
+		if len(ports) > 0 {
+			svcPort = ports[0].Port
+			targetPort = ports[0].ContainerPort
 		}
 	}
 	greenName := dnsLabelWithSuffix(d.Name, "-green")
+	takenSvc := map[string]bool{}
+	for _, s := range eligible {
+		takenSvc[s.Name] = true
+	}
+	if len(eligible) == 0 {
+		takenSvc[svcName] = true
+	}
 	previewSvc := dnsLabelWithSuffix(svcName, "-preview")
+	for i := 2; takenSvc[previewSvc]; i++ {
+		previewSvc = dnsLabelWithSuffix(svcName, fmt.Sprintf("-preview-%d", i))
+	}
 
 	appSpec := map[string]any{
 		"target":         map[string]any{"namespace": ns, "app": appName},
@@ -1059,11 +1211,28 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 			"replicas":   int(replicas),
 		},
 	}
+	usePortsList := len(ports) > 1 || len(ports) == 1 && ports[0].TargetPortName != ""
+	allowedPortNames := make(map[string]bool, len(ports))
+	for _, p := range ports {
+		allowedPortNames[p.Name] = true
+	}
 	svcNames := make([]string, 0, len(eligible)+1)
 	if len(eligible) > 1 {
 		svcList := make([]map[string]any, 0, len(eligible))
 		for _, s := range eligible {
-			svcList = append(svcList, map[string]any{"name": s.Name})
+			entry := map[string]any{"name": s.Name}
+			if usePortsList {
+				var subset []string
+				for _, pn := range svcPortNames[s.Name] {
+					if allowedPortNames[pn] {
+						subset = append(subset, pn)
+					}
+				}
+				if len(subset) > 0 && len(subset) < len(ports) {
+					entry["ports"] = subset
+				}
+			}
+			svcList = append(svcList, entry)
 			svcNames = append(svcNames, s.Name)
 		}
 		appSpec["services"] = svcList
@@ -1072,24 +1241,20 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 		svcNames = append(svcNames, svcName)
 	}
 	svcNames = append(svcNames, previewSvc)
-	if len(eligible) > 0 && len(eligible[0].Spec.Ports) > 1 {
-		ports := make([]map[string]any, 0, len(eligible[0].Spec.Ports))
-		for i, sp := range eligible[0].Spec.Ports {
-			pName := sp.Name
-			if pName == "" {
-				pName = fmt.Sprintf("port-%d", i+1)
-			}
+	if usePortsList {
+		portList := make([]map[string]any, 0, len(ports))
+		for _, p := range ports {
 			entry := map[string]any{
-				"name":          pName,
-				"port":          int(sp.Port),
-				"containerPort": resolveServiceTargetPort(sp, d.Spec.Template.Spec, container, cPort),
+				"name":          p.Name,
+				"port":          p.Port,
+				"containerPort": p.ContainerPort,
 			}
-			if sp.TargetPort.StrVal != "" {
-				entry["targetPortName"] = sp.TargetPort.StrVal
+			if p.TargetPortName != "" {
+				entry["targetPortName"] = p.TargetPortName
 			}
-			ports = append(ports, entry)
+			portList = append(portList, entry)
 		}
-		appSpec["ports"] = ports
+		appSpec["ports"] = portList
 	} else {
 		appSpec["port"] = targetPort
 		appSpec["servicePort"] = svcPort
@@ -1225,7 +1390,7 @@ func buildStatefulSetDrafts(ns, cpNS, appName string, s appsv1.StatefulSet) []Di
 					"subjects":    []string{"oidc:dba-oncall@example.com"},
 					"namespaces":  []string{ns},
 					"apps":        []string{appName},
-					"actions":     []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "job", "statefulPatch", "statefulPartition", "statefulReady", "decision", "service", "endpoints"},
+					"actions":     []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "cancelActive", "resolve", "rollback", "job", "statefulPatch", "statefulPartition", "statefulReady", "decision", "service", "endpoints"},
 					"resources":   resources,
 					"images":      []string{img, repo + "@sha256:*"},
 					"maxReplicas": max(int(replicas), 2),
@@ -1312,7 +1477,7 @@ func buildDaemonSetDrafts(ns, cpNS, appName string, ds appsv1.DaemonSet) []Disco
 					"subjects":   []string{"oidc:sre-oncall@example.com"},
 					"namespaces": []string{ns},
 					"apps":       []string{appName},
-					"actions":    []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "resolve", "rollback", "daemonPatch", "daemonWave", "decision"},
+					"actions":    []string{"read", "subscribe", "adopt", "propose", "approve", "release", "submit", "operation", "decide", "control", "pause", "resume", "takeover", "handback", "renew", "cancel", "cancelActive", "resolve", "rollback", "daemonPatch", "daemonWave", "decision"},
 					"resources":  map[string][]string{"DaemonSet": {ds.Name}},
 					"images":     []string{img, repo + "@sha256:*"},
 				},

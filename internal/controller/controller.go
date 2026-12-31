@@ -1708,28 +1708,35 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 }
 func (e *Engine) authorizeWork(ctx context.Context, w workItem, t *executor.Task) (err error) {
 	defer ct.Catch(&err)
-	if w.Bundle != nil && t.Undo == nil && !w.InRestore && !t.Action.ReadOnly() {
-		auth := ct.Must(policy.Snapshot(ctx, e.Policy))
-		_, digest, berr := e.bundleSpec(ctx, t.Target)
-		fail(berr != nil || digest != w.Bundle.BundleSpecDigest, 409, "BUNDLE_STALE", "manifest bundle declaration changed during apply")
-		if w.Bundle.Approval != nil || w.Bundle.ApprovalPolicy.Required() > 0 && w.Bundle.Result != "Restoring" {
-			e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Bundle.ApprovalPolicy, w.Bundle.Approval)
-		} else {
-			fail(!w.Bundle.ApprovalPolicy.Open(e.now()), 409, "WINDOW_CLOSED", "change window closed before dispatch")
+	var bundleSpec v.ManifestBundle
+	var hasBundleSpec bool
+	if w.Bundle != nil {
+		b, digest, berr := e.bundleSpec(ctx, t.Target)
+		if t.Undo == nil && !w.InRestore && !t.Action.ReadOnly() {
+			auth := ct.Must(policy.Snapshot(ctx, e.Policy))
+			fail(berr != nil || digest != w.Bundle.BundleSpecDigest, 409, "BUNDLE_STALE", "manifest bundle declaration changed during apply")
+			if w.Bundle.Approval != nil || w.Bundle.ApprovalPolicy.Required() > 0 && w.Bundle.Result != "Restoring" {
+				e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Bundle.ApprovalPolicy, w.Bundle.Approval)
+			} else {
+				fail(!w.Bundle.ApprovalPolicy.Open(e.now()), 409, "WINDOW_CLOSED", "change window closed before dispatch")
+			}
+			if w.Bundle.Prune {
+				fail(v.IsNonHumanSubject(t.Actor), 403, v.CodeHumanApprovalRequired, "manual prune requires human identity")
+				fail(w.Bundle.Approval == nil || !w.Bundle.ApprovalPolicy.RequireHuman || w.Bundle.ApprovalPolicy.Required() < 1 || len(w.Bundle.Approval.Votes) < 1, 403, v.CodeHumanApprovalRequired, "manual prune requires human-verified approval")
+				e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Bundle.ApprovalPolicy, w.Bundle.Approval)
+			}
 		}
-		if w.Bundle.Prune {
-			fail(v.IsNonHumanSubject(t.Actor), 403, v.CodeHumanApprovalRequired, "manual prune requires human identity")
-			fail(w.Bundle.Approval == nil || !w.Bundle.ApprovalPolicy.RequireHuman || w.Bundle.ApprovalPolicy.Required() < 1 || len(w.Bundle.Approval.Votes) < 1, 403, v.CodeHumanApprovalRequired, "manual prune requires human-verified approval")
-			e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Bundle.ApprovalPolicy, w.Bundle.Approval)
+		if berr == nil {
+			bundleSpec, hasBundleSpec = b, true
 		}
 	}
 	if w.Approval != nil && t.Release == nil && w.Bundle == nil && t.Undo == nil && !t.InRestore && !t.Action.ReadOnly() {
 		auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Approval.Policy, w.Approval)
 	}
-	return e.authorizeTask(ctx, t)
+	return e.authorizeTask(ctx, w.Bundle, ct.Pick(hasBundleSpec, &bundleSpec, nil), t)
 }
-func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error) {
+func (e *Engine) authorizeTask(ctx context.Context, br *v.BundleRecord, bSpec *v.ManifestBundle, t *executor.Task) (err error) {
 	defer ct.Catch(&err)
 	ct.Check(ctx.Err())
 	auth := ct.Must(policy.Snapshot(ctx, e.Policy))
@@ -1739,9 +1746,11 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 	if t.InRestore && t.Release != nil {
 		fail(isForwardOnly(t.Release), 409, v.CodeForwardOnlyRollback, "forwardOnly workload forbids rollback")
 	}
-	if t.Undo == nil && !t.InRestore && t.Release == nil && requiresManagedPlan(t.Action) {
+	if t.Undo == nil && !t.InRestore && t.Release == nil && br == nil && requiresManagedPlan(t.Action) {
 		_, ok := ct.Must2(e.getOpt(ctx, store.Applications, tMeta(t.Target).appName))
 		fail(ok, 409, "MANAGED_APPLICATION", "target now requires a managed release")
+		_, bOK := ct.Must2(e.getOpt(ctx, store.Bundles, bundleName(t.Target)))
+		fail(bOK, 409, "BUNDLE_TARGET", "target is managed as a ManifestBundle; use bundle operations")
 	}
 	if t.Undo == nil && !t.InRestore && t.Release != nil && !t.Action.ReadOnly() {
 		app, digest, aerr := e.appSpec(ctx, t.Target)
@@ -1769,6 +1778,17 @@ func (e *Engine) authorizeTask(ctx context.Context, t *executor.Task) (err error
 		}
 	}
 	checkAct := ct.Pick(t.Undo != nil, v.Action{Type: "rollback"}, t.Action)
+	if br != nil && t.Undo == nil && t.Action.Type == "bundleApply" {
+		switch br.Result {
+		case "Restoring":
+			checkAct.Type = "bundleRollback"
+		case "Repairing":
+			checkAct.Type = "bundleRepair"
+		}
+		if bSpec != nil {
+			checkAct.BundleDigest = qualifyBundleDigest(*bSpec, checkAct.BundleDigest)
+		}
+	}
 	if t.InRestore && t.Action.Type == "ready" && t.Action.ResourceKind == "DaemonSet" {
 		// The public ready grant is scoped to Deployments. This internal
 		// read follows a rollback already authorized for this DaemonSet.
@@ -2023,7 +2043,7 @@ func (e *Engine) item(ctx context.Context, r *v.Run, a *v.Attempt) (w workItem, 
 	return w, nil
 }
 func recheckable(a *v.Attempt) bool {
-	return a.State == v.Unknown && a.Sent && a.Code != "EVIDENCE_REQUIRED" && (a.Change != nil || a.Job != nil)
+	return a.State == v.Unknown && a.Sent && a.Code != "EVIDENCE_REQUIRED" && a.Type != "bundleApply" && (a.Change != nil || a.Job != nil)
 }
 func (e *Engine) probe(ctx context.Context, w workItem) v.Operation {
 	task := &executor.Task{Release: w.Release, Target: w.Target, Actor: w.Attempt.Actor, Action: w.Step.Action, Undo: w.Undo, InRestore: w.InRestore, Hook: w.Hook, Expected: w.Expected, Op: clone(w.Attempt.Operation), ProbeOnly: true}
@@ -2235,6 +2255,13 @@ func (e *Engine) authorizeCommand(ctx context.Context, reqRow v.Request) (action
 		act.Type = "assess"
 	case act.Type == "review" && inp.Mode == "withdraw":
 		act.Type = "propose"
+	case act.Type == "bundleRegister":
+		act.Name = reqRow.Target.App
+		if b, _, berr := e.bundleSpec(ctx, reqRow.Target); berr == nil {
+			act.BundleDigest = qualifyBundleDigest(b, inp.BundleDigest)
+		} else {
+			act.BundleDigest = inp.BundleDigest
+		}
 	case m != "":
 		act.Type, act.Image = m, ""
 	case act.Type == "register":
@@ -2294,9 +2321,11 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	})
 	result, ctx, prior, policyVersion, catalogRun, inp := v.RequestState{State: "Applied"}, e.Telemetry.Resume(ctx, reqRow.TraceParent), state.Feed.Sequence, "", (*v.Run)(nil), reqRow.Command.Input
 	if _, hasPrincipal := v.PrincipalFromContext(ctx); !hasPrincipal {
+		isHum := reqRow.SubjectIsHuman && !v.IsNonHumanSubject(reqRow.Subject)
 		ctx = v.WithPrincipal(ctx, v.Principal{
-			Subject: reqRow.Subject,
-			IsHuman: reqRow.SubjectIsHuman && !v.IsNonHumanSubject(reqRow.Subject),
+			Subject:        reqRow.Subject,
+			IsHuman:        isHum,
+			PrincipalClass: ct.Pick(isHum, v.PrincipalClassHuman, v.PrincipalClassAgent),
 		})
 	}
 	if applyErr := ct.Try(func() {
@@ -2492,7 +2521,8 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			view, authority := ct.Must2(e.inspect(ictx, actor, app, digest, state))
 			previewOK := view.Allowed && view.PreviewDigest == inp.PreviewDigest
 			if !previewOK && view.Allowed && state.Approval != nil && isAIDraftedProposal(state.Approval) && inp.ApprovalDigest == state.Approval.Digest && inp.PreviewDigest == state.Approval.PreviewDigest {
-				draftView, _, derr := e.inspect(ictx, state.Approval.Subject, app, digest, state)
+				draftCtx := v.WithPrincipal(ictx, v.Principal{Subject: state.Approval.Subject, IsHuman: false, PrincipalClass: v.PrincipalClassAgent})
+				draftView, _, derr := e.inspect(draftCtx, state.Approval.Subject, app, digest, state)
 				previewOK = derr == nil && draftView.Allowed && draftView.PreviewDigest == inp.PreviewDigest && slices.Equal(driftFields(view), driftFields(draftView))
 			}
 			failAny(!view.Allowed, ct.Pick(view.Blocked == "FORBIDDEN", 403, 409), view.Blocked, "repair not allowed for this observation", !previewOK, 409, "PREVIEW_STALE", "inspect the current stable differences again", actor == repairActor && (state.Inspection == nil || state.Inspection.PreviewDigest != view.PreviewDigest || state.FailedRepair == view.PreviewDigest || e.now().Before(state.Inspection.Since.Add(seconds(workflow.EffectivePatrol(app.Patrol).GraceSeconds)))), 409, "GRACE_PERIOD", "automatic repair needs a persistent, unchanged observation")
@@ -2505,7 +2535,8 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			ct.SetIf(&state.Application, state.Application == nil, &v.ApplicationState{Mode: "active"})
 			previewOK := p.Allowed && inp.PreviewDigest == p.PreviewDigest
 			if !previewOK && p.Allowed && state.Approval != nil && isAIDraftedProposal(state.Approval) && inp.ApprovalDigest == state.Approval.Digest && inp.PreviewDigest == state.Approval.PreviewDigest {
-				draft := e.buildReleasePlan(ctx, state.Approval.Subject, reqRow.Target, inp.ReleaseVersion, nil)
+				draftCtx := v.WithPrincipal(ctx, v.Principal{Subject: state.Approval.Subject, IsHuman: false, PrincipalClass: v.PrincipalClassAgent})
+				draft := e.buildReleasePlan(draftCtx, state.Approval.Subject, reqRow.Target, inp.ReleaseVersion, nil)
 				previewOK = draft.Allowed && draft.PreviewDigest == inp.PreviewDigest &&
 					v.Digest([]any{p.Target, p.Plan, p.Baselines, p.Release}) == v.Digest([]any{draft.Target, draft.Plan, draft.Baselines, draft.Release})
 			}
@@ -2538,9 +2569,11 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 			workflow.End(r, v.Completed, now)
 		default:
 			_, appExists := ct.Must2(e.getOpt(ctx, store.Applications, tMeta(reqRow.Target).appName))
+			_, bundleExists := ct.Must2(e.getOpt(ctx, store.Bundles, bundleName(reqRow.Target)))
 			managed := state.Application != nil || appExists
+			bundled := state.Bundle != nil || bundleExists
 			inv(inp.Action == nil, "a standalone action is required")
-			failAny(managed && requiresManagedPlan(*inp.Action), 409, "MANAGED_APPLICATION", "use release_plan and release_submit for managed writes", state.Application != nil && state.Application.RecoveryRun != "" && inp.Action.SourceRunID == "", 409, "RECOVERY_REQUIRED", "resolve the previous release first")
+			failAny(managed && requiresManagedPlan(*inp.Action), 409, "MANAGED_APPLICATION", "use release_plan and release_submit for managed writes", bundled && requiresManagedPlan(*inp.Action), 409, "BUNDLE_TARGET", "use bundle_plan and bundle_submit for ManifestBundle writes", state.Application != nil && state.Application.RecoveryRun != "" && inp.Action.SourceRunID == "", 409, "RECOVERY_REQUIRED", "resolve the previous release first")
 			if inp.Action.SourceRunID != "" {
 				source, rerr := e.readRun(ctx, inp.Action.SourceRunID)
 				checkNF(rerr, 404, "NOT_FOUND", "rollback source not found")
@@ -2606,9 +2639,14 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 	ct.DoIf(requireClaim, func() { ct.Must(e.authorize(ctx, actor, r.Target, "coordinate")) })
 	switch {
 	case inp.Control == "resolve":
-		conf(!ct.Pick(ctrl.Mode == v.Draining, ctrl.Handoff != nil && ctrl.Handoff.Reason != "delegation expired" && (ctrl.Handoff.Subject == actor || ctrl.Holder == actor), ctrl.Holder == actor), r, "CONTROL_CHANGED", "the caller cannot resolve this operation")
+		postRollbackReplace := r.Finished() && failedPostRollbackAttempt(r) != nil && inp.Resolution == v.Succeeded && ctrl.Holder != actor && canAct(ctx, e.Policy, actor, r.Target, "replace")
+		conf(!ct.Pick(ctrl.Mode == v.Draining, ctrl.Handoff != nil && ctrl.Handoff.Reason != "delegation expired" && (ctrl.Handoff.Subject == actor || ctrl.Holder == actor), ctrl.Holder == actor || postRollbackReplace), r, "CONTROL_CHANGED", "the caller cannot resolve this operation")
+		ct.DoIf(postRollbackReplace, func() { ct.Must(checkPerms(ctx, e.Policy, actor, r.Target, "replace")) })
 		ct.DoIf(ctrl.Handoff != nil && ctrl.Handoff.To == v.Delegated && ctrl.Handoff.Subject == actor && ctrl.Holder != actor, func() { ct.Must(handoffGrant(ctx, e.Policy, r)) })
 		ct.Check(e.resolve(ctx, r, inp, actor))
+		if postRollbackReplace {
+			ctrl.Holder, ctrl.Epoch = actor, ctrl.Epoch+1
+		}
 	case ctrl.Mode == v.Draining:
 		extra, ok := expiryTakeover(r, actor)
 		conf(inp.Control != "takeover" || !ok, r, "CONTROL_CHANGED", "handoff is in progress")
@@ -2617,14 +2655,20 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 		ctrl.Holder = ""
 		beginHandoff(r, reqRow, v.Delegated, "takeover after expiry", extra...)
 	default:
-		confAny(r, r.Finished() && !rollback, "RUN_FINISHED", "run has ended", ctrl.Holder != actor && inp.Control != "takeover" && !directDecide, "CONTROL_CHANGED", "the caller is not the current controller", c.Kind == "operation" && ctrl.Mode != v.Delegated, "CONTROL_REQUIRED", "take over the run before submitting an independent operation", r.Restore != nil && r.Restore.State == v.Running && c.Kind != "operation" && !ct.OneOf(inp.Control, "takeover", "pause", "cancel", "handback", "resume", "renew"), "ROLLBACK_ACTIVE", "rollback is already active")
+		replaceRollback := r.Finished() && rollback && ctrl.Holder != actor && canAct(ctx, e.Policy, actor, r.Target, "replace")
+		confAny(r, r.Finished() && !rollback, "RUN_FINISHED", "run has ended", ctrl.Holder != actor && inp.Control != "takeover" && !directDecide && !replaceRollback, "CONTROL_CHANGED", "the caller is not the current controller", c.Kind == "operation" && ctrl.Mode != v.Delegated, "CONTROL_REQUIRED", "take over the run before submitting an independent operation", r.Restore != nil && r.Restore.State == v.Running && c.Kind != "operation" && !ct.OneOf(inp.Control, "takeover", "pause", "cancel", "handback", "resume", "renew"), "ROLLBACK_ACTIVE", "rollback is already active")
 		switch {
 		case rollback:
 			enforceForwardOnlyNoRollback(r)
 			prom := r.Release != nil && r.Restore == nil && r.Release.PromotedAt != nil && r.Finished()
 			confAny(r, prom && r.Release.Stable == nil, "NO_PREVIOUS_VERSION", "bootstrap has no previous stable version", prom, "RELEASE_PROMOTED", "use release_rollback with target and sourceRunId="+r.ID, r.Restore != nil && r.Restore.State != v.Failed, "ROLLBACK_ACTIVE", "a rollback is already active or complete", r.Restore == nil && !isRestorableRun(r), "NO_ROLLBACK", "there are no recorded application changes to restore")
+			ct.DoIf(replaceRollback, func() { ct.Must(checkPerms(ctx, e.Policy, actor, r.Target, "replace")) })
 			r.EndedAt, r.State = nil, v.Running
-			beginHandoff(r, reqRow, "rollback", "requested rollback")
+			if replaceRollback {
+				beginHandoff(r, reqRow, "rollback", "requested rollback", "replace")
+			} else {
+				beginHandoff(r, reqRow, "rollback", "requested rollback")
+			}
 		case c.Kind == "operation":
 			conf(len(r.Blockers()) != 0, r, "TARGET_BUSY", "a delegated operation is still in flight")
 			inv(len(r.Steps) >= workflow.MaxAttemptHistory, "manual operation history limit reached")
@@ -2975,15 +3019,17 @@ func (e *Engine) describeProposal(ctx context.Context, p *v.Proposal, s *v.Targe
 	}
 	app, digest, appErr := e.appSpec(ctx, p.Target)
 	if p.Scope == "operation" {
+		bundleFound := false
 		if appErr == nil {
 			p.Policy = app.Approval
 		} else if b, _, berr := e.bundleSpec(ctx, p.Target); berr == nil {
 			p.Policy = b.Approval
+			bundleFound = true
 		} else {
 			ct.Check(appErr)
 		}
 		fail(p.Policy.Required() == 0, 409, "APPROVAL_NOT_REQUIRED", "this target does not require independent review")
-		preview := e.describeOperationProposal(ctx, auth, p, s, appErr == nil)
+		preview := e.describeOperationProposal(ctx, auth, p, s, appErr == nil || s != nil && s.Application != nil, bundleFound || s != nil && s.Bundle != nil)
 		fail(preview == "" || preview != p.PreviewDigest, 409, "PREVIEW_STALE", "inspect the current operation and submit a new proposal")
 		return
 	}
@@ -3086,7 +3132,12 @@ func (e *Engine) reviewProposal(ctx context.Context, reqRow v.Request, s *v.Targ
 				cur := a.Proposal
 				// Evaluate proposal re-description with the proposer's recorded
 				// human classification rather than the reviewer's context.
-				propCtx := v.WithPrincipal(ctx, v.Principal{Subject: a.Subject, IsHuman: a.SubjectIsHuman && !v.IsNonHumanSubject(a.Subject)})
+				isHum := a.SubjectIsHuman && !v.IsNonHumanSubject(a.Subject)
+				propCtx := v.WithPrincipal(ctx, v.Principal{
+					Subject:        a.Subject,
+					IsHuman:        isHum,
+					PrincipalClass: ct.Pick(isHum, v.PrincipalClassHuman, v.PrincipalClassAgent),
+				})
 				e.describeProposal(propCtx, &cur, s)
 				fail(v.Digest(cur) != a.Digest || !e.now().Before(a.Deadline), 409, "APPROVAL_STALE", "the authorization, change or expiry has changed")
 			}, func(at time.Time) {
@@ -3476,7 +3527,7 @@ func checkImpact(p *v.Preview, app v.Application) {
 	if ct.OneOf(app.Strategy, "blueGreen", "canary") {
 		ct.Each(ct.Pick(rel.Stable == nil, nil, ct.Pick(app.Strategy == "blueGreen", []int{100}, app.Percentages)), func(w int) { stepOver, prev = stepOver || w-prev > risk.MaxStepPercent, w })
 	}
-	if !app.IsDaemonSet() {
+	if !app.IsDaemonSet() && app.EffectiveWorkloadKind() != v.WorkloadCustomResource {
 		addFindings(p, rel.Candidate.Replicas > risk.MaxReplicas, "candidate", "block", "REPLICA_LIMIT", "candidate exceeds the application replica limit", rel.Stable != nil && math.Abs(float64(rel.Candidate.Replicas-ct.Deref(rel.Stable).Replicas)) > float64(risk.MaxScaleDelta), "candidate", "block", "SCALE_DELTA", "replica change from stable exceeds maxScaleDelta")
 	}
 	addFindings(p, stepOver, "", "block", "TRAFFIC_STEP", "a promotion step exceeds maxStepPercent")
@@ -4241,7 +4292,7 @@ func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.Del
 	}
 	var matched []string
 	var activeKeys map[string]bool
-	if router := e.loadNotificationRouter(ctx); router.PolicyCount() > 0 {
+	if router := ct.Must(e.loadNotificationRouter(ctx)); router.PolicyCount() > 0 {
 		labels, isManaged := e.targetLabelsAndKind(ctx, t)
 		res := router.Resolve(t, labels, isManaged)
 		if len(res.Matches) > 0 {
@@ -4784,18 +4835,19 @@ func relievePolicyPinLag(log *v.EventLog) bool {
 	}
 	return relieved
 }
-func (e *Engine) loadNotificationRouter(ctx context.Context) *notification.Router {
+func (e *Engine) loadNotificationRouter(ctx context.Context) (*notification.Router, error) {
 	if e.DB == nil {
-		return nil
+		return nil, nil
 	}
 	rows, err := e.DB.List(ctx, store.NotificationPolicies)
 	if err != nil {
-		if !errors.Is(err, store.NotFound) {
-			logErr(ctx, err, "notification policy list deferred")
+		if errors.Is(err, store.NotFound) {
+			return nil, nil
 		}
-		return nil
+		logErr(ctx, err, "notification policy list failed")
+		return nil, err
 	}
-	return notification.CompilePolicies(rows)
+	return notification.CompilePolicies(rows), nil
 }
 func (e *Engine) targetLabelsAndKind(ctx context.Context, t v.Target) (map[string]string, bool) {
 	if ent, err := e.appSpecEnt(ctx, t); err == nil {
@@ -5040,7 +5092,7 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		ret(wait > 0, &delay, wait)
 		item = e.nextPolicyEvent(ctx, t, log, current.Ack, key, lane)
 	}
-	router := e.loadNotificationRouter(ctx)
+	router := ct.Must(e.loadNotificationRouter(ctx))
 	dest, destFound := router.LookupDestination(policyName, destName)
 	maxAttempts, maxPendingSec := 6, 600
 	providerType := nd.Provider
@@ -5104,8 +5156,15 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		}
 		w := lane.policyState(&curND)
 		now := e.now()
-		req(!replay && w.Delivery != current || !ptrEq(q.Transfer, w.Transfer) || !ptrEq(q.Replay, w.Replay), nil)
+		benignAckAdvance := !replay && item.ID != "" &&
+			w.Delivery.Ack >= current.Ack && w.Delivery.Ack < item.Sequence &&
+			w.Delivery.Attempts == current.Attempts && w.Delivery.LastError == current.LastError && w.Delivery.RetryAt.Equal(current.RetryAt)
+		benignTransferClear := benignAckAdvance && q.Transfer != nil && w.Transfer == nil && q.Transfer.Through <= w.Delivery.Ack
+		req(!replay && w.Delivery != current && !benignAckAdvance || !ptrEq(q.Transfer, w.Transfer) && !benignTransferClear || !ptrEq(q.Replay, w.Replay), nil)
 		curND.Provider = cmp.Or(providerType, curND.Provider)
+		if liveRoute != "" && curND.Route != "" && curND.Route != liveRoute {
+			curND.PreviousRoute = curND.Route
+		}
 		curND.Route = cmp.Or(liveRoute, curND.Route)
 		curND.UpdatedAt = now
 		switch {
@@ -5136,11 +5195,12 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 			if w.Delivery.Ack < curLog.Floor {
 				curND.DroppedEvents += curLog.Floor - w.Delivery.Ack
 			}
-			w.Pending, w.Oldest, w.Delivery = 0, time.Time{}, v.EventDelivery{Ack: curLog.Sequence}
-			ct.SetIf(&w.Transfer, w.Transfer != nil && w.Transfer.Through <= curLog.Sequence, nil)
+			w.Pending = 0
+			e.advancePolicyDelivery(ctx, t, curLog, key, lane, max(log.Sequence, curLog.Floor), w)
 		default:
 			if w.Delivery.Ack < curLog.Floor {
 				curND.DroppedEvents += curLog.Floor - w.Delivery.Ack
+				w.Pending = 0
 			}
 			w.PreferLive = false
 			if failure == "" {
@@ -5180,7 +5240,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	lane := ct.Pick(inp.Lane == "incident", incidentLane, standardLane)
 	key := inp.Policy + "/" + inp.Destination
 	ndName := v.NotificationDeliveryName(t, inp.Policy, inp.Destination)
-	router := e.loadNotificationRouter(ctx)
+	router := ct.Must(e.loadNotificationRouter(ctx))
 	dest, destFound := router.LookupDestination(inp.Policy, inp.Destination)
 	liveRoute := ""
 	if destFound {
@@ -5234,11 +5294,18 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 		}))
 		if inp.Mode == "migrate" {
 			pending, _, _ := e.scanPolicyPending(ctx, t, log, q.Delivery.Ack, key, lane)
-			if pending > 0 && nd.Route == inp.FromRoute {
+			other := ct.Pick(lane == standardLane, incidentLane, standardLane).policyState(&nd)
+			otherMigrated := nd.PreviousRoute == inp.FromRoute ||
+				other.Transfer != nil && other.Transfer.From == inp.FromRoute && other.Transfer.To == liveRoute ||
+				other.Replay != nil && other.Replay.From == inp.FromRoute && other.Replay.To == liveRoute
+			if pending > 0 && (nd.Route == inp.FromRoute || nd.Route == liveRoute && otherMigrated) {
 				fail(q.Transfer != nil, 409, "MIGRATION_BUSY", "a migration still covers pending deliveries")
 				live = true
 				q.Transfer = &move
 				q.Delivery = v.EventDelivery{Ack: q.Delivery.Ack}
+				if nd.Route != "" && nd.Route != liveRoute {
+					nd.PreviousRoute = nd.Route
+				}
 				nd.Route = liveRoute
 			}
 		}
@@ -5257,7 +5324,10 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	return nil
 }
 func (e *Engine) notificationCoverage(ctx context.Context, t v.Target, labels map[string]string, isManaged bool) (*v.NotificationCoverage, bool) {
-	router := e.loadNotificationRouter(ctx)
+	router, err := e.loadNotificationRouter(ctx)
+	if err != nil {
+		return nil, false
+	}
 	hasPolicies := router.PolicyCount() > 0
 	res := router.Resolve(t, labels, isManaged)
 	legacy := e.EventHook != nil && slices.ContainsFunc(v.EventTypes, func(et string) bool { return e.EventHook.Matches(t, et) })
@@ -5293,7 +5363,7 @@ func (e *Engine) NotificationPreview(ctx context.Context, who string, t v.Target
 	ct.Must(e.readAccess(ctx, who, t))
 	fail(eventType != "" && !slices.Contains(v.EventTypes, eventType), 400, "INVALID_ARGUMENT", "unknown eventType")
 	labels, isManaged := e.targetLabelsAndKind(ctx, t)
-	router := e.loadNotificationRouter(ctx)
+	router := ct.Must(e.loadNotificationRouter(ctx))
 	res := router.Resolve(t, labels, isManaged)
 	legacyMatched := false
 	if e.EventHook != nil {
@@ -5403,7 +5473,7 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 	lane := ct.Pick(laneName == "incident", incidentLane, standardLane)
 
 	labels, isManaged := e.targetLabelsAndKind(ctx, t)
-	router := e.loadNotificationRouter(ctx)
+	router := ct.Must(e.loadNotificationRouter(ctx))
 	res := router.Resolve(t, labels, isManaged)
 
 	// Gather existing NotificationDelivery CRDs for this target.
@@ -6218,7 +6288,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 				if !isManaged && (hasBundle || state.Bundle != nil) {
 					labels, isManaged = bundleSpec.Labels, true
 				}
-				res := e.loadNotificationRouter(ctx).Resolve(t, labels, isManaged)
+				res := ct.Must(e.loadNotificationRouter(ctx)).Resolve(t, labels, isManaged)
 				for _, m := range res.Matches {
 					activePolicyKeys[m.Key] = true
 				}
@@ -7384,8 +7454,9 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 			}
 			addRB(ok, "operation", M{"target": tMeta(r.Target).val, "sourceRunId": r.ID})
 		} else {
-			addRB(!r.Archived && r.Control.Holder == who && (r.Restore == nil && restorable || r.Restore != nil && r.Restore.State == v.Failed), "control", argM())
-			if fp := failedPostRollbackAttempt(r); !r.Archived && humanCaller && r.Control.Holder == who && fp != nil && add(true, "resolve", "control", "resolve") && wantInv {
+			canRecover := r.Control.Holder == who || can("replace")
+			addRB(!r.Archived && canRecover && (r.Restore == nil && restorable || r.Restore != nil && r.Restore.State == v.Failed), "control", argM())
+			if fp := failedPostRollbackAttempt(r); !r.Archived && humanCaller && canRecover && fp != nil && add(true, "resolve", "control", "resolve") && wantInv {
 				inv = append(inv, makeInv("run_control", argM("control", "resolve", "operationId", fp.ID), reqResolve, []string{v.Succeeded}))
 			}
 		}

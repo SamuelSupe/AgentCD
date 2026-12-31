@@ -276,9 +276,11 @@ func evalReadPath(root M, raw string, requireStatus bool) (any, bool, error) {
 			}
 			matched := any(nil)
 			for _, item := range list {
-				if im := c.As[M](item); im != nil && fmt.Sprint(im[seg.filterKey]) == seg.filterVal {
-					matched = im
-					break
+				if im := c.As[M](item); im != nil {
+					if fv, ok := im[seg.filterKey]; ok && fv != nil && fmt.Sprint(fv) == seg.filterVal {
+						matched = im
+						break
+					}
 				}
 			}
 			if matched == nil {

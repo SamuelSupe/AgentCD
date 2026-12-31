@@ -1089,6 +1089,7 @@ type NotificationDeliverySpec struct {
 }
 type NotificationDeliveryStatus struct {
 	Route         string       `json:"route,omitempty"`
+	PreviousRoute string       `json:"previousRoute,omitempty"`
 	Provider      string       `json:"provider,omitempty"`
 	Standard      WebhookState `json:"standard,omitzero"`
 	Incidents     WebhookState `json:"incidents,omitzero"`

@@ -193,6 +193,55 @@ func bundleBindingKey(gvk v.GVK, ns, name string) (v.Resource, string) {
 	return r, r.BindingName(bundleBindingNamespace(ns))
 }
 
+func isDefinitiveBundleErr(err error) bool {
+	return definitive(err) || isFault(err)
+}
+
+type bundleUnknownErr struct{ err error }
+
+func (e bundleUnknownErr) Error() string { return e.err.Error() }
+func (e bundleUnknownErr) Unwrap() error { return e.err }
+
+func wrapBundleUnknown(err error) error {
+	if err == nil {
+		return nil
+	}
+	return bundleUnknownErr{err: err}
+}
+
+func bundleDeclaredGVRs(manifests []*unstructured.Unstructured) map[schema.GroupVersionKind]gvrInfo {
+	out := map[schema.GroupVersionKind]gvrInfo{}
+	for _, raw := range manifests {
+		if raw == nil {
+			continue
+		}
+		gvk := raw.GroupVersionKind()
+		if gvk.Group != "apiextensions.k8s.io" || gvk.Version != "v1" || gvk.Kind != "CustomResourceDefinition" {
+			continue
+		}
+		group := textAt(raw, "spec", "group")
+		scope := textAt(raw, "spec", "scope")
+		kind := textAt(raw, "spec", "names", "kind")
+		plural := textAt(raw, "spec", "names", "plural")
+		if group == "" || kind == "" || plural == "" || !c.OneOf(scope, "Namespaced", "Cluster") {
+			continue
+		}
+		namespaced := scope == "Namespaced"
+		for _, item := range sliceAt(raw, "spec", "versions") {
+			vm := c.As[M](item)
+			verName := at[string](vm, "name")
+			if verName == "" || vm["served"] != true {
+				continue
+			}
+			out[schema.GroupVersionKind{Group: group, Version: verName, Kind: kind}] = gvrInfo{
+				gvr:        schema.GroupVersionResource{Group: group, Version: verName, Resource: plural},
+				namespaced: namespaced,
+			}
+		}
+	}
+	return out
+}
+
 func (k *Kubernetes) validateBundleManifests(bundle v.ManifestBundle, manifests []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	if len(manifests) == 0 {
 		return nil, v.Err(422, "INVALID_RESOURCE", "ManifestBundle contains no manifests")
@@ -223,6 +272,7 @@ func (k *Kubernetes) validateBundleManifests(bundle v.ManifestBundle, manifests 
 	// cannot share a binding even when their API groups differ.
 	seen := make(map[string]v.GVK, len(manifests))
 	ordered := make([]*unstructured.Unstructured, 0, len(manifests))
+	inBundleGVRs := bundleDeclaredGVRs(manifests)
 
 	for i, raw := range manifests {
 		if raw == nil {
@@ -245,7 +295,11 @@ func (k *Kubernetes) validateBundleManifests(bundle v.ManifestBundle, manifests 
 		}
 		gvr, namespaced, err := k.resolveGVR(gvk)
 		if err != nil {
-			return nil, err
+			if info, ok := inBundleGVRs[gvk]; ok && isFault(err, v.CodeUnsupportedResource) {
+				gvr, namespaced, err = info.gvr, info.namespaced, nil
+			} else {
+				return nil, err
+			}
 		}
 		if gvr.Group == "" && strings.EqualFold(gvr.Resource, "secrets") {
 			return nil, v.Err(403, v.CodeUnsupportedResource, "FORBIDDEN: v1/Secret resource cannot be read or written by ManifestBundle")
@@ -608,6 +662,9 @@ func (k *Kubernetes) removeBundleObject(ctx context.Context, bundle v.ManifestBu
 		delOpts.DryRun = []string{metav1.DryRunAll}
 	}
 	if derr := cl.Delete(ctx, item.Name, delOpts); derr != nil && !apierrors.IsNotFound(derr) {
+		if exit == nil && !isDefinitiveBundleErr(derr) {
+			return false, wrapBundleUnknown(derr)
+		}
 		return false, derr
 	}
 	if exit != nil {
@@ -620,7 +677,7 @@ func (k *Kubernetes) removeBundleObject(ctx context.Context, bundle v.ManifestBu
 		return true, nil
 	}
 	if err := retire(); err != nil {
-		return false, err
+		return false, wrapBundleUnknown(err)
 	}
 	return true, nil
 }
@@ -744,6 +801,7 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 	nextKeys := make(map[bundleKey]bool, len(ordered))
 	nextUIDs := make(map[string]bool, len(ordered))
 	checks := bundleHealthChecks(bundle)
+	inBundleGVRs := bundleDeclaredGVRs(ordered)
 	for _, m := range ordered {
 		gvk := m.GroupVersionKind()
 		vg := gvkFromSchema(gvk)
@@ -757,6 +815,23 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 
 		live, gerr := k.getBundleObject(ctx, gvk, ns, name)
 		if gerr != nil {
+			if _, declaredInBundle := inBundleGVRs[gvk]; declaredInBundle && isFault(gerr, v.CodeUnsupportedResource) {
+				if ok, err := k.canRecreateBundleObject(ctx, bundle.Target, bindings.own[bindName], vg, ns, name); err != nil {
+					return v.BundlePreview{}, err
+				} else if !ok {
+					prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("cannot confirm the former API group of missing %s/%s", vg.Kind, name))
+					continue
+				}
+				prev.Add("warning", "DEFERRED_CRD_DRYRUN", fmt.Sprintf("CRD %s is declared in this bundle; server-side dry-run for %s/%s is deferred until CRD establishment", vg, vg.Kind, name))
+				prev.Diffs = append(prev.Diffs, v.BundleResourceDiff{
+					GVK:         vg,
+					Namespace:   ns,
+					Name:        name,
+					AfterDigest: bundleObjectDigest(m),
+					Op:          v.BundleOpCreate,
+				})
+				continue
+			}
 			if apierrors.IsForbidden(gerr) || apierrors.IsUnauthorized(gerr) {
 				prev.Add("block", "FORBIDDEN", fmt.Sprintf("Kubernetes denied read access to %s/%s", vg.Kind, name))
 				continue
@@ -782,9 +857,15 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 				prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("%s/%s is owned by another controller or labelled for another app", vg.Kind, name))
 				continue
 			}
-			if ownState, bound := bindings.own[bindName]; bound && ownState.UID != "" && ownState.UID != uid(live) {
-				prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("%s/%s UID changed since binding", vg.Kind, name))
-				continue
+			if ownState, bound := bindings.own[bindName]; bound {
+				if ownState.RetiredUID != "" {
+					prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("%s/%s was replaced after prune", vg.Kind, name))
+					continue
+				}
+				if ownState.UID != "" && ownState.UID != uid(live) {
+					prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("%s/%s UID changed since binding", vg.Kind, name))
+					continue
+				}
 			}
 			beforeDigest, liveUID = bundleObjectDigest(live), uid(live)
 			if liveUID != "" {
@@ -957,6 +1038,7 @@ func (k *Kubernetes) BundleAdoptPreview(ctx context.Context, bundle v.ManifestBu
 		gvk := m.GroupVersionKind()
 		vg := gvkFromSchema(gvk)
 		ns, name := m.GetNamespace(), m.GetName()
+		_, bindName := bundleBindingKey(vg, ns, name)
 		if conflict := bindings.check(vg, ns, name); conflict != nil {
 			prev.Add("block", conflict.Code, conflict.Message)
 			continue
@@ -972,6 +1054,16 @@ func (k *Kubernetes) BundleAdoptPreview(ctx context.Context, bundle v.ManifestBu
 		if !unowned(live, bundle.Target.App) {
 			prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("%s/%s is owned by another controller or labelled for another app", vg.Kind, name))
 			continue
+		}
+		if ownState, bound := bindings.own[bindName]; bound {
+			if ownState.RetiredUID != "" {
+				prev.Add("block", v.CodeOwnershipConflict, fmt.Sprintf("%s/%s was replaced after prune", vg.Kind, name))
+				continue
+			}
+			if ownState.UID != "" && ownState.UID != uid(live) {
+				prev.Add("block", "RESOURCE_DRIFT", fmt.Sprintf("%s/%s UID changed since binding", vg.Kind, name))
+				continue
+			}
 		}
 		// Adoption commits the current live state without an apply worker.
 		// Check it now, not the hypothetical result of the dry-run.
@@ -1205,20 +1297,24 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 			}
 			applied, err = cl.Create(ctx, m, metav1.CreateOptions{FieldManager: fm})
 			if err != nil {
-				if definitive(err) {
+				if isDefinitiveBundleErr(err) {
 					releaseEmptyClaim()
+					if apierrors.IsAlreadyExists(err) {
+						return summary, v.Err(409, v.CodeOwnershipConflict, "%s/%s appeared after the create check", vg.Kind, name)
+					}
+					return summary, err
 				}
-				if apierrors.IsAlreadyExists(err) {
-					return summary, v.Err(409, v.CodeOwnershipConflict, "%s/%s appeared after the create check", vg.Kind, name)
-				}
-				return summary, err
+				return summary, wrapBundleUnknown(err)
 			}
 			if _, _, err := k.claimBundleBinding(ctx, bundle, vg, ns, name, uid(applied), true); err != nil {
-				return summary, err
+				return summary, wrapBundleUnknown(err)
 			}
 		}
 		applied, err = k.bundleApplyOwnership(ctx, cl, c.Pick(live == nil || alreadyApplied, m, nil), applied, fm, bundle.Target.App)
 		if err != nil {
+			if !isDefinitiveBundleErr(err) {
+				return summary, wrapBundleUnknown(err)
+			}
 			return summary, err
 		}
 		if live != nil && !alreadyApplied {
@@ -1244,6 +1340,9 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 				}
 			}
 			if err != nil {
+				if !isDefinitiveBundleErr(err) {
+					return summary, wrapBundleUnknown(err)
+				}
 				return summary, err
 			}
 			if uid(applied) != uid(live) {
@@ -1285,7 +1384,20 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 			AfterDigest:  afterDigest,
 			Op:           op,
 		})
-		if bundle.WaitReady && i+1 < len(ordered) && (gvk.Group == "apiextensions.k8s.io" && gvk.Kind == "CustomResourceDefinition" || gvk.Group == "" && gvk.Kind == "Namespace") {
+		needsDepWait := false
+		if i+1 < len(ordered) {
+			if gvk.Group == "apiextensions.k8s.io" && gvk.Kind == "CustomResourceDefinition" {
+				crdGroup := textAt(m, "spec", "group")
+				needsDepWait = bundle.WaitReady || crdGroup != "" && slices.ContainsFunc(ordered[i+1:], func(next *unstructured.Unstructured) bool {
+					return next.GroupVersionKind().Group == crdGroup
+				})
+			} else if gvk.Group == "" && gvk.Kind == "Namespace" {
+				needsDepWait = bundle.WaitReady || slices.ContainsFunc(ordered[i+1:], func(next *unstructured.Unstructured) bool {
+					return next.GetNamespace() == name
+				})
+			}
+		}
+		if needsDepWait {
 			checks := bundleHealthChecks(bundle)
 			itemChecks := checks[bundleKey{vg, ns, name}]
 			for {
@@ -1470,6 +1582,11 @@ func (k *Kubernetes) execBundleApply(ctx context.Context, t *Task, recovering bo
 	}
 	if err != nil {
 		t.Op.Result = out
+		var unk bundleUnknownErr
+		if errors.As(err, &unk) {
+			Unknown(&t.Op, unk.err.Error())
+			return
+		}
 		c.Check(err)
 	}
 	t.AppliedBundle = inventory

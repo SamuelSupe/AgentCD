@@ -14,10 +14,11 @@ import (
 
 // Some controllers only publish observedGeneration on individual conditions.
 func currentBundleCondition(o *obj, path string) bool {
-	selector, _, named := strings.Cut(path, "].")
-	if !named || o.GetGeneration() == 0 {
+	idx := strings.LastIndex(path, "].")
+	if idx < 0 || o.GetGeneration() == 0 {
 		return true
 	}
+	selector := path[:idx]
 	raw, found, err := evalReadPath(o.Object, selector+"].observedGeneration", true)
 	generation, valid := raw.(int64)
 	return err == nil && (!found || valid && generation >= o.GetGeneration())
@@ -111,20 +112,28 @@ func bundleRouteReady(o *obj) bool {
 			return true
 		})
 	}
+	normGroup := func(m M) string {
+		if raw, exists := m["group"]; exists && raw != nil {
+			return c.As[string](raw)
+		}
+		return gatewayGroup
+	}
+	normKind := func(m M) string {
+		return cmp.Or(at[string](m, "kind"), "Gateway")
+	}
 	for _, rawRef := range refs {
 		ref := c.As[M](rawRef)
 		refNS := cmp.Or(at[string](ref, "namespace"), o.GetNamespace())
+		refGroup, refKind := normGroup(ref), normKind(ref)
+		refSection, refPort := at[string](ref, "sectionName"), valueInt(ref["port"])
 		matched := slices.ContainsFunc(parents, func(rawParent any) bool {
 			st := c.As[M](rawParent)
 			p := at[M](st, "parentRef")
 			pNS := cmp.Or(at[string](p, "namespace"), o.GetNamespace())
-			if p["name"] != ref["name"] || pNS != refNS {
+			if p["name"] != ref["name"] || pNS != refNS || normGroup(p) != refGroup || normKind(p) != refKind {
 				return false
 			}
-			if ref["sectionName"] != nil && p["sectionName"] != ref["sectionName"] {
-				return false
-			}
-			if ref["port"] != nil && valueInt(p["port"]) != valueInt(ref["port"]) {
+			if at[string](p, "sectionName") != refSection || valueInt(p["port"]) != refPort {
 				return false
 			}
 			return condOK(st["conditions"], "Accepted") && condOK(st["conditions"], "ResolvedRefs")

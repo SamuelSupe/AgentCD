@@ -242,13 +242,42 @@ func (e *Engine) findBundlePin(s v.TargetState, version string) (v.Registration,
 	return v.Registration{}, false
 }
 
+func qualifyBundleDigest(b v.ManifestBundle, digest string) string {
+	if digest == "" || strings.Contains(digest, "@") || b.Source.Repository == "" {
+		return digest
+	}
+	return b.Source.Repository + "@" + digest
+}
+
 // A catalog pin only proves registration. Follow promoted predecessors in this
 // lifecycle, never unrelated audit records left behind by a detached bundle.
 func (e *Engine) rollbackBundlePin(ctx context.Context, t v.Target, s v.TargetState, version string) v.Registration {
+	stableVer := ""
+	if s.Bundle.Stable != nil {
+		stableVer = s.Bundle.Stable.Version
+	}
 	ref := s.Bundle.Previous
+	seen := map[string]bool{}
 	if version == "" {
-		fail(ref == nil || ref.Version == "", 409, "NO_PREVIOUS_VERSION", "no previous promoted bundle version available for rollback")
-		version = ref.Version
+		for ref != nil {
+			fail(ref.RunID == "" || seen[ref.RunID], 409, "HISTORY_INCOMPLETE", "invalid bundle promotion history")
+			seen[ref.RunID] = true
+			if ref.Version != "" && ref.Version != stableVer {
+				version = ref.Version
+				break
+			}
+			run, err := e.archivedRun(ctx, t, ref.RunID)
+			checkNF(err, 409, "ROLLBACK_EXPIRED", "bundle promotion history is no longer retained")
+			br := run.Bundle
+			fail(run.State != v.Completed || run.Restore != nil || br == nil ||
+				!ct.OneOf(br.Result, "Applied", "Adopted", "Repaired", "Restored") ||
+				br.Candidate.RunID != ref.RunID || br.Candidate.Version != ref.Version || br.Candidate.Digest != ref.Digest,
+				409, "HISTORY_INCOMPLETE", "cannot verify prior bundle promotion %s", ref.RunID)
+			ref = br.Stable
+		}
+		fail(version == "", 409, "NO_PREVIOUS_VERSION", "no previous promoted bundle version available for rollback")
+		ref = s.Bundle.Previous
+		seen = map[string]bool{}
 	}
 	pin, ok := e.findBundlePin(s, version)
 	if !ok {
@@ -256,7 +285,6 @@ func (e *Engine) rollbackBundlePin(ctx context.Context, t v.Target, s v.TargetSt
 		pin, ok = e.pinIndex(ctx, t, s.PinHistory).pins[version]
 	}
 	fail(!ok, 404, "VERSION_NOT_FOUND", "rollback bundleVersion %s is not registered", version)
-	seen := map[string]bool{}
 	for ref != nil {
 		fail(ref.RunID == "" || seen[ref.RunID], 409, "HISTORY_INCOMPLETE", "invalid bundle promotion history")
 		seen[ref.RunID] = true
@@ -268,11 +296,13 @@ func (e *Engine) rollbackBundlePin(ctx context.Context, t v.Target, s v.TargetSt
 			br.Candidate.RunID != ref.RunID || br.Candidate.Version != ref.Version || br.Candidate.Digest != ref.Digest,
 			409, "HISTORY_INCOMPLETE", "cannot verify prior bundle promotion %s", ref.RunID)
 		if ref.Version == version {
+			fail(version == stableVer, 409, "ALREADY_STABLE", "bundleVersion %s is already the current stable version; use bundle_repair instead", version)
 			fail(ref.Digest != pin.Digest, 409, "ARTIFACT_CONFLICT", "registered digest differs from the promoted bundle version")
 			return pin
 		}
 		ref = br.Stable
 	}
+	fail(version == stableVer, 409, "ALREADY_STABLE", "bundleVersion %s is already the current stable version; use bundle_repair instead", version)
 	fail(true, 409, "NO_PREVIOUS_VERSION", "bundleVersion %s has no previous promotion on this target", version)
 	return v.Registration{}
 }
@@ -446,6 +476,9 @@ func (e *Engine) buildBundlePlan(ctx context.Context, who string, t v.Target, ve
 		fail(!ok, 404, "VERSION_NOT_FOUND", "bundleVersion %s is not registered", version)
 	}
 	version, digest := pin.Version, pin.Digest
+	if !zeroWrite {
+		ct.Must(auth.Check(ctx, who, t, v.Action{Type: permAct, Name: b.Target.App, BundleDigest: qualifyBundleDigest(b, digest)}))
+	}
 
 	if prune && b.EffectivePrunePolicy() != v.PrunePolicyManual {
 		fail(true, 409, "PRUNE_DISABLED", "prune requires prunePolicy=manual on the ManifestBundle")
@@ -785,7 +818,8 @@ func (e *Engine) verifyBundlePreviewMatch(ctx context.Context, state *v.TargetSt
 		return
 	}
 	if state.Approval != nil && isAIDraftedProposal(state.Approval) && state.Approval.PreviewDigest == wantDigest {
-		draftPrev, _ := e.buildBundlePlan(ctx, state.Approval.Subject, t, version, prune, mode)
+		draftCtx := v.WithPrincipal(ctx, v.Principal{Subject: state.Approval.Subject, IsHuman: false, PrincipalClass: v.PrincipalClassAgent})
+		draftPrev, _ := e.buildBundlePlan(draftCtx, state.Approval.Subject, t, version, prune, mode)
 		if draftPrev.Allowed && draftPrev.PreviewDigest == wantDigest &&
 			v.Digest([]any{humanPrev.Target, humanPrev.BundleVersion, humanPrev.BundleDigest, humanPrev.SpecDigest, humanPrev.Diffs, humanPrev.PruneList}) ==
 				v.Digest([]any{draftPrev.Target, draftPrev.BundleVersion, draftPrev.BundleDigest, draftPrev.SpecDigest, draftPrev.Diffs, draftPrev.PruneList}) {
@@ -906,13 +940,19 @@ func commitBundleCompletion(r *v.Run, state *v.TargetState) {
 		switch br.Result {
 		case "Restoring":
 			br.Result, br.RestoredAt = "Restored", r.EndedAt
-			bs.Previous, bs.Stable = bs.Stable, &br.Candidate
+			if bs.Stable == nil || bs.Stable.Version != br.Candidate.Version {
+				bs.Previous = bs.Stable
+			}
+			bs.Stable = &br.Candidate
 		case "Repairing":
 			br.Result, br.AppliedAt = "Repaired", r.EndedAt
 			bs.Stable = &br.Candidate
 		default:
 			br.Result, br.AppliedAt = "Applied", r.EndedAt
-			bs.Previous, bs.Stable = bs.Stable, &br.Candidate
+			if bs.Stable == nil || bs.Stable.Version != br.Candidate.Version {
+				bs.Previous = bs.Stable
+			}
+			bs.Stable = &br.Candidate
 		}
 		bs.Generation++
 	} else {

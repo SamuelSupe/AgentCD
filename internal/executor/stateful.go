@@ -100,6 +100,7 @@ func desiredStateful(o *obj, a v.Action) v.Patch {
 	p := v.Patch{}
 	switch a.Type {
 	case "statefulPatch":
+		c.Ensure(effectiveUpdateStrategyType(o) == "RollingUpdate", v.Err(409, v.CodeUnsupportedResource, "StatefulSet updateStrategy.type must be RollingUpdate"))
 		liveReplicas := stsReplicas(o)
 		if a.Replicas != nil {
 			c.Ensure(int64(*a.Replicas) == liveReplicas, v.Err(409, "REPLICA_MISMATCH", "statefulPatch cannot change StatefulSet replicas from %d to %d", liveReplicas, *a.Replicas))
@@ -537,6 +538,8 @@ func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Applicatio
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
 		}
+	} else {
+		x.diff(true, r, o, "container", app.Container, "missing", false, false)
 	}
 	x.diff(replicas != ref.Replicas, r, o, "replicas", ref.Replicas, replicas, false, false)
 	x.diff(effectiveUpdateStrategyType(o) != "RollingUpdate", r, o, "updateStrategyType", "RollingUpdate", effectiveUpdateStrategyType(o), false, false)

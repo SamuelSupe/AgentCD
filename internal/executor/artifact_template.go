@@ -203,6 +203,9 @@ func applyArtifactPodFields(dep *obj, name string, fields M) {
 
 func projectedArtifactPod(dep *obj, name string, p *v.ArtifactPodTemplate) *obj {
 	next := dep.DeepCopy()
+	if p == nil {
+		return next
+	}
 	patch := artifactPodFields(dep, name, p)
 	artifactPodValues(dep, name, patch)
 	applyArtifactPodFields(next, name, patch)
@@ -213,7 +216,7 @@ func projectedArtifactPod(dep *obj, name string, p *v.ArtifactPodTemplate) *obj 
 // the reviewed overlay so it survives slot reuse and can be explicitly removed.
 // Never infer ownership of a request already present on either slot.
 func bindDefaultRequests(p *v.ArtifactPodTemplate, name string, candidate, serving *obj) *v.ArtifactPodTemplate {
-	if p.Resources == nil || len(p.Resources.Limits) == 0 {
+	if p == nil || p.Resources == nil || len(p.Resources.Limits) == 0 {
 		return p
 	}
 	hasRequest := func(dep *obj, key string) bool {
@@ -236,6 +239,68 @@ func bindDefaultRequests(p *v.ArtifactPodTemplate, name string, candidate, servi
 	return &next
 }
 
+// pruneClearedRemovals drops removal tombstones once both slots have already
+// shed those keys/fields, preventing unbounded accumulation across releases.
+func pruneClearedRemovals(p *v.ArtifactPodTemplate, name string, candidate, serving *obj) *v.ArtifactPodTemplate {
+	if p == nil || p.Remove == nil {
+		return p
+	}
+	hasEnv := func(dep *obj, key string) bool {
+		if dep == nil {
+			return false
+		}
+		for _, raw := range at[[]any](container(dep, name, true), "env") {
+			if at[string](c.As[M](raw), "name") == key {
+				return true
+			}
+		}
+		return false
+	}
+	hasRes := func(dep *obj, bucket, key string) bool {
+		return dep != nil && at[M](at[M](container(dep, name, true), "resources"), bucket)[key] != nil
+	}
+	hasProbe := func(dep *obj, key string) bool {
+		return dep != nil && container(dep, name, true)[key] != nil
+	}
+	hasCustomGrace := func(dep *obj) bool {
+		if dep == nil {
+			return false
+		}
+		raw := field(dep, "spec", "template", "spec", "terminationGracePeriodSeconds")
+		return raw != nil && valueInt(raw) != 30
+	}
+	filterKeys := func(keys []string, present func(*obj, string) bool) []string {
+		var keep []string
+		for _, k := range keys {
+			if present(candidate, k) || present(serving, k) {
+				keep = append(keep, k)
+			}
+		}
+		return keep
+	}
+	r := *p.Remove
+	r.Env = filterKeys(r.Env, hasEnv)
+	r.Requests = filterKeys(r.Requests, func(dep *obj, k string) bool { return hasRes(dep, "requests", k) })
+	r.Limits = filterKeys(r.Limits, func(dep *obj, k string) bool { return hasRes(dep, "limits", k) })
+	r.StartupProbe = r.StartupProbe && (hasProbe(candidate, "startupProbe") || hasProbe(serving, "startupProbe"))
+	r.ReadinessProbe = r.ReadinessProbe && (hasProbe(candidate, "readinessProbe") || hasProbe(serving, "readinessProbe"))
+	r.LivenessProbe = r.LivenessProbe && (hasProbe(candidate, "livenessProbe") || hasProbe(serving, "livenessProbe"))
+	r.TerminationGracePeriodSeconds = r.TerminationGracePeriodSeconds && (hasCustomGrace(candidate) || hasCustomGrace(serving))
+	next := *p
+	if len(r.Env) == 0 && len(r.Requests) == 0 && len(r.Limits) == 0 &&
+		!r.StartupProbe && !r.ReadinessProbe && !r.LivenessProbe && !r.TerminationGracePeriodSeconds {
+		next.Remove = nil
+		if len(next.Env) == 0 && next.Resources == nil &&
+			next.StartupProbe == nil && next.ReadinessProbe == nil && next.LivenessProbe == nil &&
+			next.TerminationGracePeriodSeconds == 0 {
+			return nil
+		}
+	} else {
+		next.Remove = &r
+	}
+	return &next
+}
+
 // Derive the approved digest from the serving template. A reused slot must
 // produce that same reviewed projection without changing its protected core.
 func (k *Kubernetes) reviewArtifactPod(ctx context.Context, t *Task, dep *obj) {
@@ -254,6 +319,7 @@ func (k *Kubernetes) reviewArtifactPod(ctx context.Context, t *Task, dep *obj) {
 		c.Ensure(!changesPin && !slices.Contains(c.Deref(b.PodTemplate.Remove).Env, stable.VersionEnv), templateConflict("cannot overwrite the confirmed version variable"))
 		current = k.mustGet(ctx, t.Target, res("Deployment", stable.Slot.Deployment))
 	}
+	b.PodTemplate = pruneClearedRemovals(b.PodTemplate, name, dep, current)
 	b.PodTemplate = bindDefaultRequests(b.PodTemplate, name, dep, current)
 	project := func(source *obj) (string, bool) {
 		core, _, _, err := workflow.SplitDeploymentTemplate(mapAt(source, "spec"), name, ref.VersionEnv)

@@ -1,5 +1,16 @@
 # AgentCD 验收记录
 
+## 1.2.1 正确性与安全加固
+
+1.2.1 在 1.2.0 基础上完成第二轮全代码库正确性与安全深度审计与修复（覆盖控制器、执行器、策略、工作流、通知、镜像仓库、契约、CLI 与安装脚本共 31 个生产文件、54 项修复，并新增 8 组 `round2_correctness_test.go` 回归测试集）：
+
+- **策略、契约与安装脚本**：阻断独立 `operation_submit` 直接调用仅限内部计划使用的 `ExtendedActions`（`hpaTarget`、`daemonPatch`、`crPatch`、`statefulPatch`、`bundleApply` 等）；`CheckRestore` 优先按 `apiVersion` 校验与内置 Kind 同名的 Operator CR（如 Knative `Service`）；`IsHumanActor` 对上下文中的 `system:serviceaccounts*` 组实施硬否决；显式授予 `ManifestBundle` 动作且未限定 `resources.ManifestBundle` 的策略规则正确放行；`deploy/install.sh` 在切换目录前解析相对 `AGENTCD_TLS_CERT`/`AGENTCD_TLS_KEY` 路径并对 YAML 中的 `-notification-allowed-hosts` 加引号。
+- **有状态交付、清单包与控制器状态机**：支持在原控制者失联时通过 `"replace"` 接管 `RecoveryRequired` 任务；修复生产活跃槽异常时冷回滚被误阻断的问题；加固闲置槽延迟缩容对温热窗口部分缩容与 `observedGeneration` 漂移的判定；将结果不确定的 `bundleApply` 写入标记为 `Unknown` 而非误判成功或清空绑定；支持同清单包内 CRD + CR 分层顺序安装并刷新 `RESTMapper`；`statefulPatch` 严格校验 `RollingUpdate` 策略而不静默改写 `OnDelete`；进一步收敛 `requireHuman` 与 `controlEpoch` 边界。
+- **执行器、仓库与通知**：加固单端口 `EndpointSlice` 核验、终态 Pod 过滤、前台卸载等待、带显式标签的摘要镜像比对（`repo:tag@sha256:...`）及巡检/基线/回退全路径 `strictVersionPin` 一致性；OCI 清单包 YAML 解析实施体积/深度预算并拦截别名炸弹、重复键、`!!binary` 与 `!!timestamp`；Bearer 令牌交换立即驱逐被拒绝令牌；`NotificationPolicy` 投递消除并发事件写入导致的通知丢失与跨泳道重复投递，并在路由切换时保留 `PreviousRoute`。
+- **CLI 工具**：修复 `agentctl review decide --freeze` 的 403 回退路径，并在 `agentctl discover` 中识别跨 Service 的重复 `targetPortName` 冲突。
+
+在 OrbStack（Linux ARM64，Go 1.27.5）中完成了 `bash -n deploy/install.sh`、`make fmt`、`make check`、`go vet -tags=integration ./...`、`make build`、全部 17 个 Go 包的 `go test -count=1 -race ./...`，以及 `make site-check` 和 `make package-all`（校验 15 个默认工具、51 个全量工具、50 个 HTTP 操作、12 类 CRD 及全部 14 个发行产物的 SHA-256 摘要）。
+
 ## 1.2.0 有状态交付、清单包与正确性加固
 
 1.2.0 新增[人类把关的有状态交付与 `ManifestBundle`](stateful.md)（`StatefulSet` 分区灰度、Operator `CustomResource` 白名单 SSA、`DaemonSet` `OnDelete` 分波、`forwardOnly`/`backwardCompatible` 数据兼容性契约、零写权 AI 评估、双面板 `agentctl review` 与只读 `agentctl discover`），同时支持蓝绿 HPA/KEDA 共管、CI 审核 Pod 模板、托管版本变量、预授权环境（`provision`/`detach`/`uninstall`）、非级联 Argo CD 双向交接，并完成覆盖全部 17 个 Go 包与部署清单的深度正确性审计与修复。

@@ -29,6 +29,9 @@ func (e *Engine) isHuman(ctx context.Context, subject string) bool {
 		if hasServiceAccountGroup(p.Groups) {
 			return false
 		}
+		if p.PrincipalClass != "" {
+			return p.IsHuman
+		}
 		if p.IsHuman {
 			return true
 		}
@@ -229,7 +232,7 @@ func (e *Engine) lookupTargetJobTemplate(ctx context.Context, auth policy.Access
 
 // describeOperationProposal fills in control-plane ground-truth fields for
 // approval_request(mode="operation") so humans review exact template digests and JobEffects.
-func (e *Engine) describeOperationProposal(ctx context.Context, auth policy.Access, p *v.Proposal, s *v.TargetState, appFound bool) string {
+func (e *Engine) describeOperationProposal(ctx context.Context, auth policy.Access, p *v.Proposal, s *v.TargetState, appFound, bundleFound bool) string {
 	var op v.Action
 	switch {
 	case p.Operation != nil:
@@ -245,6 +248,7 @@ func (e *Engine) describeOperationProposal(ctx context.Context, auth policy.Acce
 	}
 	ct.Check(workflow.Action(op))
 	fail(appFound && requiresManagedPlan(op), 409, "MANAGED_APPLICATION", "managed applications only accept registered job templates for Day-2 operations")
+	fail(bundleFound && requiresManagedPlan(op), 409, "BUNDLE_TARGET", "manifest bundles only accept registered job templates for Day-2 operations")
 	if op.Type == "job" {
 		tpl := ct.Must(e.lookupTargetJobTemplate(ctx, auth, p.Subject, p.Target, op.Template))
 		effect := policy.JobEffect(*tpl)
@@ -507,12 +511,11 @@ func (e *Engine) humanKillSwitch(ctx context.Context, r *v.Run, reqRow v.Request
 	if ctrl.Mode == v.Draining {
 		return false
 	}
-	foreignAssignment := ctrl.Assignment != nil && ctrl.Assignment.Owner != actor
+	foreignAssignment := assigned(*ctrl, now) && ctrl.Assignment.Owner != actor
 	preempts := ctrl.Mode == v.Delegated || foreignAssignment || (ctrl.Mode == v.Managed && ctrl.Holder != actor)
 	if !preempts {
 		return false
 	}
-	approvalConflict(r, actor)
 	reason := cmp.Or(strings.TrimSpace(inp.Reason), "human kill switch pause")
 	// Immediately revoke any active Agent lease or claim assignment.
 	ctrl.LeaseUntil = nil

@@ -199,7 +199,7 @@ func (k *Kubernetes) prepareDaemonWave(ctx context.Context, t *Task) {
 	r := res("DaemonSet", a.Name)
 	ds := k.mustGet(ctx, t.Target, r)
 	c.Ensure(!del(ds), drift(r, "DaemonSet is being deleted"))
-	c.Ensure(daemonStrategyType(ds) == "OnDelete", v.Err(409, v.CodeUnsupportedResource, "DaemonSet updateStrategy.type must be OnDelete before wave rollout"))
+	c.Ensure(daemonStrategyType(ds) == "OnDelete" || t.InRestore && daemonStrategyType(ds) == "RollingUpdate", v.Err(409, v.CodeUnsupportedResource, "DaemonSet updateStrategy.type must be OnDelete before wave rollout"))
 	verifyExpected(ds, r, t.Expected)
 	waveName := cmp.Or(a.Wave.Name, "wave")
 	contName := cmp.Or(a.Container, t.ApplicationContainer)
@@ -234,7 +234,8 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	ds := k.mustGet(ctx, t.Target, r)
 	c.Ensure(!del(ds), drift(r, "DaemonSet is being deleted"))
 	c.Ensure(t.Op.ObservedUID == "" || uid(ds) == t.Op.ObservedUID, drift(r, "DaemonSet UID changed"))
-	c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy.type is no longer OnDelete"))
+	rollingRestore := t.InRestore && daemonStrategyType(ds) == "RollingUpdate"
+	c.Ensure(daemonStrategyType(ds) == "OnDelete" || rollingRestore, drift(r, "DaemonSet updateStrategy.type is no longer OnDelete"))
 	verifyExpected(ds, r, t.Expected)
 
 	contName := cmp.Or(a.Container, t.ApplicationContainer)
@@ -271,7 +272,7 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 		ds = k.mustGet(ctx, t.Target, r)
 		c.Ensure(!del(ds) && (t.Op.ObservedUID == "" || uid(ds) == t.Op.ObservedUID), drift(r, "DaemonSet changed during wave rollout"))
 		c.Ensure(ds.GetGeneration() == generation, drift(r, "DaemonSet template changed during wave rollout"))
-		c.Ensure(daemonStrategyType(ds) == "OnDelete", drift(r, "DaemonSet updateStrategy changed during wave rollout"))
+		c.Ensure(daemonStrategyType(ds) == "OnDelete" || rollingRestore && daemonStrategyType(ds) == "RollingUpdate", drift(r, "DaemonSet updateStrategy changed during wave rollout"))
 		byNode = podsByNode()
 	}
 	// After a restart a deleted Pod may not yet have a scheduled successor.
@@ -331,7 +332,7 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 			switch {
 			case nodeUpgraded(node, ""):
 				alreadyUp = append(alreadyUp, node)
-			case slices.ContainsFunc(byNode[node], target.matches):
+			case slices.ContainsFunc(byNode[node], func(p *obj) bool { return target.matches(p) || del(p) }):
 				// A replacement still starting after a restart occupies a
 				// slot, but cannot complete the wave until it is Ready.
 				starting = append(starting, node)
@@ -378,6 +379,27 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 			t.Op.Result = daemonWaveResult(wave.Name, len(targetNodes), len(upgraded), allFailed)
 		}
 	}()
+
+	if rollingRestore {
+		for len(pending) > 0 {
+			if !until(ctx, pollInterval) {
+				c.Check(ctx.Err())
+			}
+			refresh()
+			nextPending := pending[:0]
+			for _, n := range pending {
+				if nodeUpgraded(n, "") {
+					upgraded[n] = true
+				} else {
+					nextPending = append(nextPending, n)
+				}
+			}
+			pending = nextPending
+		}
+		completed = true
+		Succeed(&t.Op, daemonWaveResult(wave.Name, len(targetNodes), len(upgraded), nil))
+		return
+	}
 
 	for first := true; len(pending) > 0 || len(inFlight) > 0; first = false {
 		if !first {
@@ -604,6 +626,8 @@ func (k *Kubernetes) observeDaemonStable(ctx context.Context, app v.Application,
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
 		}
+	} else {
+		x.diff(true, r, o, "container", app.Container, "missing", false, false)
 	}
 	x.diff(daemonStrategyType(o) != "OnDelete", r, o, "updateStrategy", "OnDelete", daemonStrategyType(o), false, false)
 	x.diff(!daemonStableReady(o), r, o, "readiness", "ready", "not ready", false, true)

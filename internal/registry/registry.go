@@ -697,7 +697,14 @@ func (c *client) validateChallenge(realm, service, scope string) (*url.URL, erro
 	u.RawQuery = q.Encode()
 	return u, nil
 }
+
+var errResponseTooLarge = errors.New("oversized registry response")
+
 func (c *client) defaultScopeKey() string { return "repository:" + c.name + ":pull" }
+func (c *client) hasValidTokenLocked(key string, now time.Time) bool {
+	tok, ok := c.tokens[key]
+	return ok && tok.token != "" && now.Before(tok.expires)
+}
 func (c *client) cachedBearerToken() string {
 	now := c.nowUTC()
 	c.tokenMu.Lock()
@@ -712,48 +719,61 @@ func (c *client) exchangeToken(ctx context.Context, realm, service, scope, rejec
 	if err != nil {
 		return "", err
 	}
-	scopeKey := cmp.Or(scope, c.defaultScopeKey())
+	cacheKey := u.String()
 	now := c.nowUTC()
 	c.tokenMu.Lock()
-	if tok, ok := c.tokens[scopeKey]; ok && tok.token != "" && tok.token != rejected && now.Before(tok.expires) {
-		c.tokenMu.Unlock()
-		return tok.token, nil
-	}
-	if call := c.inflight[scopeKey]; call != nil {
-		c.tokenMu.Unlock()
-		select {
-		case <-call.done:
-			return call.token, call.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	call := &tokenCall{done: make(chan struct{})}
-	c.inflight[scopeKey] = call
-	c.tokenMu.Unlock()
-
-	tok, ttl, ferr := c.fetchBearerToken(ctx, u)
-
-	c.tokenMu.Lock()
-	delete(c.inflight, scopeKey)
-	if ferr == nil {
-		exp := c.nowUTC().Add(ttl)
-		c.tokens[scopeKey] = cachedToken{token: tok, expires: exp}
-		if scopeKey != c.defaultScopeKey() {
-			c.tokens[c.defaultScopeKey()] = cachedToken{token: tok, expires: exp}
-		}
-	} else if rejected != "" {
-		if cur, ok := c.tokens[scopeKey]; ok && cur.token == rejected {
-			delete(c.tokens, scopeKey)
+	if rejected != "" {
+		if cur, ok := c.tokens[cacheKey]; ok && cur.token == rejected {
+			delete(c.tokens, cacheKey)
 		}
 		if cur, ok := c.tokens[c.defaultScopeKey()]; ok && cur.token == rejected {
 			delete(c.tokens, c.defaultScopeKey())
 		}
 	}
-	call.token, call.err = tok, ferr
-	close(call.done)
+	if tok, ok := c.tokens[cacheKey]; ok && tok.token != "" && tok.token != rejected && now.Before(tok.expires) {
+		c.tokenMu.Unlock()
+		return tok.token, nil
+	}
+	call := c.inflight[cacheKey]
+	if call == nil {
+		call = &tokenCall{done: make(chan struct{})}
+		c.inflight[cacheKey] = call
+		timeout := c.http.Timeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		go func() {
+			defer cancel()
+			tok, ttl, ferr := c.fetchBearerToken(fetchCtx, u)
+			c.tokenMu.Lock()
+			delete(c.inflight, cacheKey)
+			if ferr == nil {
+				exp := c.nowUTC().Add(ttl)
+				c.tokens[cacheKey] = cachedToken{token: tok, expires: exp}
+				if scope != "" || !c.hasValidTokenLocked(c.defaultScopeKey(), c.nowUTC()) {
+					c.tokens[c.defaultScopeKey()] = cachedToken{token: tok, expires: exp}
+				}
+			} else if rejected != "" {
+				if cur, ok := c.tokens[cacheKey]; ok && cur.token == rejected {
+					delete(c.tokens, cacheKey)
+				}
+				if cur, ok := c.tokens[c.defaultScopeKey()]; ok && cur.token == rejected {
+					delete(c.tokens, c.defaultScopeKey())
+				}
+			}
+			call.token, call.err = tok, ferr
+			close(call.done)
+			c.tokenMu.Unlock()
+		}()
+	}
 	c.tokenMu.Unlock()
-	return tok, ferr
+	select {
+	case <-call.done:
+		return call.token, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }
 func (c *client) fetchBearerToken(ctx context.Context, u *url.URL) (string, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -852,7 +872,13 @@ func (c *client) newPrimaryRequest(ctx context.Context, method, path, media, kno
 	return req, nil
 }
 func (c *client) request(ctx context.Context, method, path, media, known string) (data []byte, h http.Header, err error) {
+	return c.requestBounded(ctx, method, path, media, known, 2<<20)
+}
+func (c *client) requestBounded(ctx context.Context, method, path, media, known string, maxBytes int64) (data []byte, h http.Header, err error) {
 	defer contract.Catch(&err)
+	if maxBytes <= 0 {
+		maxBytes = 2 << 20
+	}
 	if c.requests != nil {
 		select {
 		case c.requests <- struct{}{}:
@@ -893,8 +919,11 @@ func (c *client) request(ctx context.Context, method, path, media, known string)
 	} else if contract.Ensuref(resp.StatusCode == http.StatusOK, "registry HTTP %d", resp.StatusCode); method == http.MethodHead {
 		return nil, resp.Header, nil
 	}
-	data, rerr = io.ReadAll(io.LimitReader(resp.Body, 2<<20+1))
-	contract.Ensuref(rerr == nil && len(data) > 0 && len(data) <= 2<<20, "invalid or oversized registry response")
+	data, rerr = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	contract.Ensuref(rerr == nil && len(data) > 0, "invalid registry response")
+	if int64(len(data)) > maxBytes {
+		return nil, nil, errResponseTooLarge
+	}
 	return data, resp.Header, nil
 }
 func parseManifest(data []byte, h http.Header) (digest string, m manifest, err error) {

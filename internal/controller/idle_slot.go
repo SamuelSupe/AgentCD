@@ -162,10 +162,21 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 			// rollback of a newer release), preserve cold-rollback awareness
 			// instead of recording "Scheduled" for the warm window.
 			nextStatus := "Scheduled"
+			recordTarget := targetReplicas
 			var scaledAt *time.Time
-			if cur == nil || cur.Status != "Scheduled" {
-				if liveReplicas, exists, ierr := drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot); ierr == nil && (!exists || liveReplicas <= targetReplicas) {
+			if cur == nil || cur.Generation != a.state.Generation || cur.Slot != prev.Slot || cur.Status != "Scheduled" {
+				liveReplicas, exists, ierr := drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot)
+				ct.Check(ierr)
+				if !exists || liveReplicas <= targetReplicas {
 					nextStatus = "ScaledDown"
+					ts := e.now()
+					scaledAt = &ts
+				} else if liveReplicas < prev.Replicas {
+					// Record partial scale-down with TargetReplicas=liveReplicas so
+					// cold rollback restores full capacity while post-warm scale-down
+					// still proceeds to targetReplicas once warmUntil elapses.
+					nextStatus = "ScaledDown"
+					recordTarget = liveReplicas
 					ts := e.now()
 					scaledAt = &ts
 				}
@@ -180,7 +191,7 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 					Generation:       a.state.Generation,
 					SourceRunID:      a.state.LastRelease,
 					PreviousReplicas: prev.Replicas,
-					TargetReplicas:   targetReplicas,
+					TargetReplicas:   recordTarget,
 					Status:           nextStatus,
 					WarmUntil:        warmUntil,
 					ScaledAt:         scaledAt,
@@ -206,13 +217,13 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 		_, curDigest := ct.Must2(e.appSpec(ctx, t))
 		req(curDigest != a.digest || !idleSlotEligible(&s, a), nil)
 
+		priorStatus, priorErr := "", ""
+		if s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation && s.IdleSlot.Slot == prev.Slot {
+			priorStatus, priorErr = s.IdleSlot.Status, s.IdleSlot.Error
+		}
 		updateOutcome := func(status, errCode string) {
 			ts := e.now()
 			priorSeq := s.Feed.Sequence
-			prevStatus, prevErr := "", ""
-			if s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation && s.IdleSlot.Slot == prev.Slot {
-				prevStatus, prevErr = s.IdleSlot.Status, s.IdleSlot.Error
-			}
 			next := &v.IdleSlotState{
 				Slot:             prev.Slot,
 				Version:          prev.Version,
@@ -229,7 +240,8 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 				next.ScaledAt = &ts
 			}
 			s.IdleSlot = next
-			shouldEmit := status == "ScaledDown" && prevStatus != "ScaledDown" || status == "Blocked" && (prevStatus != "Blocked" || prevErr != errCode)
+			shouldEmit := status == "ScaledDown" && priorStatus != "ScaledDown" || status == "Blocked" && (priorStatus != "Blocked" || priorErr != errCode)
+			priorStatus, priorErr = status, errCode
 			e.emitIf(shouldEmit, ctx, t, &s.Feed, v.DeliveryEvent{
 				Type:    "application.idle_slot_scaled",
 				RunID:   a.state.LastRelease,

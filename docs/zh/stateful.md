@@ -126,7 +126,7 @@ spec:
 
 ### 分区策略与生命周期钩子
 
-1. **`statefulPatch`**：先将 `rollingUpdate.partition` 锁定为当前副本数（若原为 `OnDelete` 策略则平滑切换并保留回退回 `OnDelete` 的策略授权），更新目标容器镜像（及可选版本化 ConfigMap），此时不立即重启任何 Pod。
+1. **`statefulPatch`**：要求 `updateStrategy.type: RollingUpdate`，先将 `rollingUpdate.partition` 锁定为当前副本数（或更高）再更新目标容器镜像（及可选版本化 ConfigMap），此时不立即重启任何 Pod。
 2. **逐分区推进**：每档按 `statefulPartition-N` → `statefulReady-N` → 可选 `hook_postPartition-N` → `reviewPartition-N` 执行，`partition` 严格单调递减至 `0`。
 3. **`statefulReady` 核验**：校验 `observedGeneration`、`updateRevision`、已更新与暂留旧版两组 Pod 的运行时镜像与 `imageID`、配置 `spec.minReadySeconds > 0` 时的 `availableReplicas == replicas`，以及 PVC UID 未变。
 4. **`hook_postPromote` 位置**：编排在最终 `reviewPartition-0` 人工门禁**之前**并共享锚定截止时间，确保 `onFailure: review` 时可靠停在终审门禁等待人工拍板，而不是静默转正。
@@ -265,7 +265,7 @@ spec:
 ### 不可变 OCI 清单包与分层顺序
 
 1. **CI 渲染与登记**：在 CI 中完成 Helm/Kustomize/YAML 渲染并推送为 OCI 制品（支持 YAML、JSON、`.tar`、`.tar.gz`、`.tgz`），通过 `agentctl bundle register` 登记不可变 `@sha256:` 摘要。
-2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.0` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群。
+2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.1` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群（支持同包内新增 CRD 与对应 CR 的延迟校验预览）。
 3. **确定性分层应用与逆序清理**：`bundle_submit` 按固定依赖层级顺序应用——`Namespace`/`CRD`（启用 `waitReady` 且存在后续对象时先等待就绪并刷新 `RESTMapper`）→ RBAC（`ServiceAccount`/`Role`/`ClusterRole` → 绑定）→ `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → 工作负载；手动清理严格按逆序执行。
 
 ### 就绪检查、手动清理与硬性禁区

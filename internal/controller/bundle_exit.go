@@ -12,6 +12,7 @@ import (
 	ct "agentcd/internal/contract"
 	"agentcd/internal/policy"
 	"agentcd/internal/store"
+	"agentcd/internal/workflow"
 )
 
 type bundleExitDriver interface {
@@ -115,7 +116,7 @@ func (e *Engine) planBundleExit(ctx context.Context, p *v.EnvironmentPreview, st
 			}
 		}
 		fail(name != b.Resource.BindingName(bundleBindingNamespace(item.Namespace)), 409, v.CodeOwnershipConflict, "cannot locate binding for %s", b.Resource)
-		if uninstall && known && bs.Created && bs.UID != "" && d.UID == bs.UID && !v.IsProtectedBundleKind(d.GVK.Kind) {
+		if uninstall && known && bs.Created && bs.UID != "" && d.UID == bs.UID && workflow.ValidateBundleDelete(ent.spec, d.GVK, d.Namespace, d.Name) == nil {
 			item.Operation = "delete"
 			item.LiveDigest = ct.Must(driverAs[bundleExitDriver](e.Driver, 422, "UNSUPPORTED", "bundle uninstall unavailable").BundleExitObject(ctx, ent.spec, item, false))
 			if item.LiveDigest == "" {

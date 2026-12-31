@@ -1090,13 +1090,21 @@ func DefaultSinks(egress EgressPolicy) map[string]Sink {
 
 // ---------- Safe Non-Turing-Complete Templates ----------
 
+func isHiddenControlRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+		r == 0x061c || r == 0x200e || r == 0x200f ||
+		(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff
+}
+
 func cleanText(s string, maxLen int) string {
 	var b strings.Builder
 	b.Grow(min(len(s), maxLen))
 	n := 0
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029 {
 			r = ' '
+		} else if isHiddenControlRune(r) {
+			continue
 		}
 		if n >= maxLen {
 			break

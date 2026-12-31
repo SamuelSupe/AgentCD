@@ -147,8 +147,13 @@ func (p *rebaselineCheck) artifact(app v.Application, prior *obj, old v.Baseline
 		mainPin, initPin, image := sharedPins(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
 		mainPin["value"], initPin["value"] = oldPin, oldPin
 		p.loader.image = image
-	} else if app.Rebaseline != nil && app.Rebaseline.Managed {
-		pin := singleManagedPin(mapAt(prior, "spec", "template", "spec"), app.Container, p.Proposed)
+	} else if strictVersionPin(app, p.previous) {
+		if p.Proposed.VersionEnv == "" {
+			discovered := literalPin(ct, "", newPin)
+			p.Proposed.VersionEnv = at[string](discovered, "name")
+		}
+		pin, _, _, _ := inspectManagedPins(mapAt(prior, "spec", "template", "spec"), app.Container, "", p.Proposed.VersionEnv)
+		c.Ensure(pin["value"] == newPin, v.Err(409, "ARTIFACT_MISMATCH", "a literal version pin matching the declared artifact is required"))
 		pin["value"] = oldPin
 		p.Proposed.VersionEnv = at[string](pin, "name")
 	} else {
@@ -281,7 +286,11 @@ func singleManagedPin(spec M, mainName string, ref v.VersionRef) M {
 	return mainPin
 }
 
-func verifyDeploymentPin(ref v.VersionRef, mainName string, dep *obj) {
+func strictVersionPin(app v.Application, ref v.VersionRef) bool {
+	return ref.Adopted == nil || app.Rebaseline == nil || app.Rebaseline.Managed
+}
+
+func verifyDeploymentPin(ref v.VersionRef, mainName string, dep *obj, strict bool) {
 	if ref.VersionEnv == "" && ref.VersionPin == "" && ref.InitContainer == "" {
 		return
 	}
@@ -292,8 +301,10 @@ func verifyDeploymentPin(ref v.VersionRef, mainName string, dep *obj) {
 		spec := mapAt(dep, "spec", "template", "spec")
 		if ref.InitContainer != "" {
 			sharedPins(spec, mainName, ref)
-		} else {
+		} else if strict {
 			singleManagedPin(spec, mainName, ref)
+		} else {
+			literalPin(container(dep, mainName, true), ref.VersionEnv, ref.VersionPin)
 		}
 	}); err != nil {
 		c.Check(drift(r, "the Deployment no longer matches the confirmed version pin"))
@@ -378,7 +389,7 @@ func (p *rebaselineCheck) backend(app v.Application, ref v.VersionRef, svc *obj,
 	c.Ensure(len(pods) == ref.Replicas && (len(p.Backends) == 0 || slices.Equal(p.Backends[0].PodUIDs, ids)), v.Err(409, "BACKENDS_CONVERGING", "all Services must exclusively select the same ready Pods"))
 	p.pods = make(map[string]*obj, len(pods))
 	pinned := policy.PinnedImage(ref.Image)
-	strict := app.Rebaseline != nil && app.Rebaseline.Managed
+	strict := strictVersionPin(app, p.previous)
 	for i := range pods {
 		pod := &pods[i]
 		p.track(pod)
@@ -506,7 +517,7 @@ func (k *Kubernetes) routingPods(ctx context.Context, t *Task, service v.Resourc
 	cont := taskContainer(t, dep)
 	verifyRunningArtifact(*ref, cont, dep, pods, nil)
 	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)
-	verifyRunningPin(*ref, cont, dep, pods, nil, true)
+	verifyRunningPin(*ref, cont, dep, pods, nil, t.Release.Candidate.VersionEnv != "")
 	c.Ensure(len(ready) == int(integer(dep, "spec", "replicas")), drift(service, "the original Service no longer selects all replicas"))
 	k.verifyDeploymentConfig(ctx, t.Target, ref)
 	return ready
@@ -569,7 +580,7 @@ func checkAdoptedDestination(t *Task, ref *v.VersionRef, dep *obj) {
 
 func (k *Kubernetes) managedRoutingPods(ctx context.Context, t *Task, ref *v.VersionRef, dep *obj, selector M, restoring bool) map[string]string {
 	cont := taskContainer(t, dep)
-	verifyDeploymentPin(*ref, cont, dep)
+	verifyDeploymentPin(*ref, cont, dep, true)
 	ready, pods, _ := k.selectedPods(ctx, t.Target, selector, uid(dep))
 	verifyRunningArtifact(*ref, cont, dep, pods, nil)
 	k.verifyTemplate(ctx, t.Target, *ref, cont, dep, pods, nil, nil)

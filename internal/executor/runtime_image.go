@@ -26,6 +26,15 @@ func verifyPodRuntimeImage(pod *obj, name, expected string) bool {
 		runtimeImageMatches(expected, at[string](status, "image"), at[string](status, "imageID"))
 }
 
+func explicitImageTag(ref string) string {
+	beforeAt, _, _ := strings.Cut(ref, "@")
+	lastSlash := strings.LastIndex(beforeAt, "/")
+	if colon := strings.LastIndex(beforeAt, ":"); colon > lastSlash {
+		return beforeAt[colon+1:]
+	}
+	return ""
+}
+
 func runtimeImageMatches(expected, image, id string) bool {
 	if expected == "" || image == "" || id == "" {
 		return false
@@ -54,6 +63,21 @@ func runtimeImageMatches(expected, image, id string) bool {
 	}
 	if pinned && strings.HasSuffix(id, "@"+wantDigest.Digest().String()) {
 		return true // The runtime chose another tag for this exact manifest.
+	}
+	wantTag := explicitImageTag(expected)
+	if wantTag == "" {
+		if wt, ok := want.(reference.Tagged); ok {
+			wantTag = wt.Tag()
+		}
+	}
+	gotTag := explicitImageTag(image)
+	if gotTag == "" {
+		if gt, ok := got.(reference.Tagged); ok {
+			gotTag = gt.Tag()
+		}
+	}
+	if wantTag != "" && gotTag != "" && wantTag != gotTag {
+		return false
 	}
 	if pinned || resolved {
 		return want.Name() == got.Name()

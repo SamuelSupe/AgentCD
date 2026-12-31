@@ -12,15 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"path"
 	"slices"
 	"strings"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
-	"sigs.k8s.io/yaml"
 
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/contract"
@@ -181,8 +182,11 @@ func (c *client) fetchBundle(ctx context.Context, ref, repo, pin string) (*Bundl
 		}
 		layerDigests[i] = layer.Digest
 		media := cmp.Or(layer.Media, "application/octet-stream")
-		blob, bh, berr := c.request(ctx, http.MethodGet, "/blobs/"+layer.Digest, media, "")
+		blob, bh, berr := c.requestBounded(ctx, http.MethodGet, "/blobs/"+layer.Digest, media, "", int64(MaxBundleDecodedBytes))
 		if berr != nil {
+			if errors.Is(berr, errResponseTooLarge) {
+				return nil, v.Err(422, "BUNDLE_TOO_LARGE", "bundle layer %s exceeds %d bytes", layer.Digest, MaxBundleDecodedBytes)
+			}
 			return nil, v.Err(502, "BLOB_UNAVAILABLE", "cannot fetch bundle layer %s: %v", layer.Digest, berr)
 		}
 		gotBlob := fmt.Sprintf("sha256:%x", sha256.Sum256(blob))
@@ -219,7 +223,7 @@ func (c *client) fetchBundle(ctx context.Context, ref, repo, pin string) (*Bundl
 func classifyLayerMedia(media string, data []byte) string {
 	m := strings.ToLower(strings.TrimSpace(strings.Split(media, ";")[0]))
 	switch {
-	case strings.Contains(m, "tar+gzip"), strings.Contains(m, "tar+gz"), strings.HasSuffix(m, ".tgz"), m == "application/x-tgz":
+	case strings.Contains(m, "tar+gzip"), strings.Contains(m, "tar+gz"), strings.Contains(m, "tar.gzip"), strings.Contains(m, "tar.gz"), strings.HasSuffix(m, ".tgz"), m == "application/x-tgz":
 		return "tar+gzip"
 	case strings.Contains(m, "tar"):
 		return "tar"
@@ -422,9 +426,16 @@ func parseBundleStreams(streams [][]byte) ([]BundleObject, error) {
 				if len(trimmed) == 0 {
 					continue
 				}
-				jb, yerr := yaml.YAMLToJSONStrict(trimmed)
+				parsedVal, yerr := parseYAMLDocStrict(trimmed, MaxBundleDecodedBytes)
 				if yerr != nil {
-					return nil, v.Err(422, "BUNDLE_INVALID", "invalid manifest YAML/JSON: %v", yerr)
+					return nil, yerr
+				}
+				if parsedVal == nil {
+					continue
+				}
+				jb, jerr := json.Marshal(parsedVal)
+				if jerr != nil {
+					return nil, v.Err(422, "BUNDLE_INVALID", "invalid manifest YAML/JSON: %v", jerr)
 				}
 				jbTrim := bytes.TrimSpace(jb)
 				if len(jbTrim) > 0 && !bytes.Equal(jbTrim, []byte("null")) {
@@ -497,6 +508,155 @@ func splitYAMLDocEnds(doc []byte) [][]byte {
 		parts = append(parts, bytes.Join(cur, []byte("\n")))
 	}
 	return parts
+}
+
+const maxBundleYAMLDepth = 128
+
+func parseYAMLDocStrict(doc []byte, maxBytes int) (any, error) {
+	var root yamlv3.Node
+	if err := yamlv3.Unmarshal(doc, &root); err != nil {
+		return nil, v.Err(422, "BUNDLE_INVALID", "invalid manifest YAML/JSON: %v", err)
+	}
+	if root.Kind == 0 {
+		return nil, nil
+	}
+	node := &root
+	if node.Kind == yamlv3.DocumentNode {
+		if len(node.Content) == 0 {
+			return nil, nil
+		}
+		node = node.Content[0]
+	}
+	budget := maxBytes
+	return yamlNodeToJSON(node, 0, &budget)
+}
+
+func yamlNodeToJSON(n *yamlv3.Node, depth int, budget *int) (any, error) {
+	if n == nil {
+		return nil, nil
+	}
+	if depth > maxBundleYAMLDepth {
+		return nil, v.Err(422, "BUNDLE_INVALID", "manifest YAML nesting exceeds maximum depth")
+	}
+	*budget -= 4
+	if *budget < 0 {
+		return nil, v.Err(422, "BUNDLE_TOO_LARGE", "manifest document exceeds decoded size limit")
+	}
+	switch n.Kind {
+	case yamlv3.AliasNode:
+		return nil, v.Err(422, "BUNDLE_INVALID", "YAML aliases are not allowed in ManifestBundle")
+	case yamlv3.DocumentNode:
+		if len(n.Content) == 0 {
+			return nil, nil
+		}
+		return yamlNodeToJSON(n.Content[0], depth+1, budget)
+	case yamlv3.MappingNode:
+		if len(n.Content)%2 != 0 {
+			return nil, v.Err(422, "BUNDLE_INVALID", "malformed YAML mapping")
+		}
+		m := make(map[string]any, len(n.Content)/2)
+		for i := 0; i < len(n.Content); i += 2 {
+			kn, vn := n.Content[i], n.Content[i+1]
+			if kn.Kind != yamlv3.ScalarNode || kn.Tag == "!!merge" {
+				return nil, v.Err(422, "BUNDLE_INVALID", "manifest mapping keys must be plain scalars without merge keys")
+			}
+			keyStr, err := yamlScalarKey(kn)
+			if err != nil {
+				return nil, err
+			}
+			*budget -= len(keyStr)
+			if *budget < 0 {
+				return nil, v.Err(422, "BUNDLE_TOO_LARGE", "manifest document exceeds decoded size limit")
+			}
+			if _, exists := m[keyStr]; exists {
+				return nil, v.Err(422, "BUNDLE_INVALID", "duplicate YAML mapping key %q", keyStr)
+			}
+			val, err := yamlNodeToJSON(vn, depth+1, budget)
+			if err != nil {
+				return nil, err
+			}
+			m[keyStr] = val
+		}
+		return m, nil
+	case yamlv3.SequenceNode:
+		arr := make([]any, len(n.Content))
+		for i, item := range n.Content {
+			val, err := yamlNodeToJSON(item, depth+1, budget)
+			if err != nil {
+				return nil, err
+			}
+			arr[i] = val
+		}
+		return arr, nil
+	case yamlv3.ScalarNode:
+		*budget -= len(n.Value)
+		if *budget < 0 {
+			return nil, v.Err(422, "BUNDLE_TOO_LARGE", "manifest document exceeds decoded size limit")
+		}
+		return yamlScalarValue(n)
+	default:
+		return nil, v.Err(422, "BUNDLE_INVALID", "unsupported YAML node kind")
+	}
+}
+
+func yamlScalarKey(n *yamlv3.Node) (string, error) {
+	switch n.ShortTag() {
+	case "!!str":
+		return n.Value, nil
+	case "!!null":
+		return "null", nil
+	default:
+		val, err := yamlScalarValue(n)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprint(val), nil
+	}
+}
+
+func yamlScalarValue(n *yamlv3.Node) (any, error) {
+	switch n.ShortTag() {
+	case "!!null":
+		return nil, nil
+	case "!!str":
+		return n.Value, nil
+	case "!!bool":
+		var b bool
+		if err := n.Decode(&b); err != nil {
+			return nil, v.Err(422, "BUNDLE_INVALID", "invalid YAML boolean")
+		}
+		return b, nil
+	case "!!int":
+		var iv int64
+		if err := n.Decode(&iv); err == nil {
+			return iv, nil
+		}
+		var uv uint64
+		if err := n.Decode(&uv); err == nil {
+			return uv, nil
+		}
+		var fv float64
+		if err := n.Decode(&fv); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			return fv, nil
+		}
+		return nil, v.Err(422, "BUNDLE_INVALID", "invalid YAML integer")
+	case "!!float":
+		var fv float64
+		if err := n.Decode(&fv); err != nil || math.IsNaN(fv) || math.IsInf(fv, 0) {
+			return nil, v.Err(422, "BUNDLE_INVALID", "invalid YAML float")
+		}
+		return fv, nil
+	case "!!timestamp":
+		return n.Value, nil
+	case "!!binary":
+		var raw string
+		if err := n.Decode(&raw); err != nil {
+			return nil, v.Err(422, "BUNDLE_INVALID", "invalid YAML binary value")
+		}
+		return []byte(raw), nil
+	default:
+		return nil, v.Err(422, "BUNDLE_INVALID", "unsupported YAML tag %q", n.Tag)
+	}
 }
 
 func normalizeJSONNumbers(val any) error {

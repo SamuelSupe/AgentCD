@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载 v1.2.0</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1">下载 v1.2.1</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.2.0 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -93,7 +93,7 @@ agentctl openapi
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.2.0** 新增[人类把关的有状态交付与 `ManifestBundle`](docs/zh/stateful.md)（`StatefulSet` 分区灰度、Operator `CustomResource` 白名单 SSA、`DaemonSet` `OnDelete` 分波、`forwardOnly`/`backwardCompatible` 数据兼容性契约、零写权 AI 评估、双面板 `agentctl review` 与只读 `agentctl discover`），同时支持蓝绿 HPA/KEDA 共管、CI 审核 Pod 模板、托管版本固定变量、预授权环境（`provision`/`detach`/`uninstall`）、非级联 [Argo CD 双向交接](docs/zh/verification.md#真实-argo-cd-双向交接)，并完成覆盖全部 17 个 Go 包的深度正确性加固（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
+**1.2.1** 在 1.2.0 [人类把关的有状态交付与 `ManifestBundle`](docs/zh/stateful.md) 基础上完成了覆盖全部 17 个 Go 包的 54 项正确性与安全深度加固——阻断独立 `operation_submit` 直接调用内部计划动作、消除并发事件写入导致的策略通知丢失与跨泳道重复投递、解除 `RecoveryRequired` 原控制者失联死锁、修复生产全挂时冷回滚阻塞、将不确定结果的 `bundleApply` 写入标记为 `Unknown`、支持同包 CRD+CR 顺序安装、拦截 OCI 清单包 YAML 别名炸弹与重复键、加固单端口 `EndpointSlice`/终态 Pod/前台卸载核验，并增强 `agentctl review`/`discover`（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
 
 启用有状态工作负载、`ManifestBundle`、`spec.autoscaling`、`spec.idleSlot` 或 `spec.templateReconciliation` 前，请先[升级 12 类 CRD、RBAC、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
 

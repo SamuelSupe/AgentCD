@@ -305,12 +305,8 @@ func (r *compiledRule) allows(t *v.Target, a *v.Action) bool {
 			return false
 		}
 	case "bundlePlan", "bundleRegister", "bundleAdopt", "bundleRepair", "bundleRollback":
-		if a.Name != "" {
-			if !r.res[kBnd].has(a.Name) {
-				return false
-			}
-		} else if len(r.res[kBnd]) > 0 {
-			if !r.res[kBnd].has(t.App) {
+		if len(r.res[kBnd]) > 0 {
+			if !r.res[kBnd].has(cmp.Or(a.Name, t.App)) {
 				return false
 			}
 		} else if !slices.Contains(r.Actions, at) {
@@ -482,14 +478,28 @@ func IsHumanActor(ctx context.Context, hp *v.HumanPolicy, actor string, groups [
 	if v.IsNonHumanSubject(actor) {
 		return false
 	}
-	for _, g := range groups {
-		lg := strings.ToLower(strings.TrimSpace(g))
-		if lg == "system:serviceaccounts" || strings.HasPrefix(lg, "system:serviceaccounts:") {
+	hasSAGroup := func(gs []string) bool {
+		for _, g := range gs {
+			lg := strings.ToLower(strings.TrimSpace(g))
+			if lg == "system:serviceaccounts" || strings.HasPrefix(lg, "system:serviceaccounts:") {
+				return true
+			}
+		}
+		return false
+	}
+	if hasSAGroup(groups) {
+		return false
+	}
+	if p, ok := v.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.Subject) == strings.TrimSpace(actor) {
+		if hasSAGroup(p.Groups) {
 			return false
 		}
-	}
-	if v.ContextIsHuman(ctx, actor) {
-		return true
+		if p.PrincipalClass != "" {
+			return p.IsHuman
+		}
+		if p.IsHuman {
+			return true
+		}
 	}
 	return hp != nil && hp.IsHuman(actor, groups)
 }
@@ -607,6 +617,12 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 		c.DoIf(a.Type != "", func() { c.Must(p.Check(ctx, actor, t, a)) })
 	}
 	need(true, c.Pick(ch.Created && res.Kind != "ConfigMap", v.Action{Type: "rollbackCreated"}, v.Action{}))
+	if _, hasAPI := f["apiVersion"]; hasAPI {
+		apiVer := c.As[string](f["apiVersion"])
+		imgStr := c.As[string](f["image"])
+		need(apiVer != "" && workflow.ValidCRAPIVersion(apiVer) && workflow.ValidK8sKind(res.Kind) && !strings.EqualFold(res.Kind, "Secret") && imgStr != "", v.Action{Type: "crPatch", Name: res.Name, APIVersion: apiVer, ResourceKind: res.Kind, Image: imgStr})
+		return nil
+	}
 	if c.OneOf(res.Kind, v.HorizontalPodAutoscaler, v.ScaledObject) && f["scaleTarget"] != nil {
 		target := c.As[string](f["scaleTarget"])
 		need(!ch.Created && len(f) == 1 && workflow.Name(target), v.Autoscaling{Kind: res.Kind, Name: res.Name}.Retarget(target))
@@ -712,13 +728,7 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 		dig := c.As[string](f["bundleDigest"])
 		need(dig != "" && workflow.ValidBundleDigestRef(dig), v.Action{Type: "bundleApply", Name: res.Name, BundleDigest: dig})
 	default:
-		apiVer := c.As[string](f["apiVersion"])
-		if apiVer != "" && workflow.ValidCRAPIVersion(apiVer) && workflow.ValidK8sKind(res.Kind) && !strings.EqualFold(res.Kind, "Secret") {
-			img := c.As[string](f["image"])
-			need(true, v.Action{Type: "crPatch", Name: res.Name, APIVersion: apiVer, ResourceKind: res.Kind, Image: img})
-		} else {
-			need(false, v.Action{})
-		}
+		need(false, v.Action{})
 	}
 	return nil
 }

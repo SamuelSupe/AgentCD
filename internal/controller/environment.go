@@ -257,6 +257,15 @@ func (e *Engine) commitEnvironment(ctx context.Context, req v.Request, prior v.T
 		}
 	}
 	fail(len(e.environmentRetentions(ctx, t, recheck)) != 0, 409, "PREVIEW_STALE", "a remaining workload now references a configuration")
+	slices.SortStableFunc(remove, func(a, b v.EnvironmentResource) int {
+		rank := func(kind string) int {
+			if kind == "ConfigMap" {
+				return 1
+			}
+			return 0
+		}
+		return cmp.Compare(rank(a.Resource.Kind), rank(b.Resource.Kind))
+	})
 	for _, item := range remove {
 		e.environmentObject(ctx, auth, actor, t, item, true)
 	}

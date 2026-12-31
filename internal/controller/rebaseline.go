@@ -259,7 +259,8 @@ func (e *Engine) applyBaseline(ctx context.Context, state *v.TargetState, r *v.R
 	p, a := e.buildBaselinePlan(ctx, request.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
 	previewOK := p.PreviewDigest == in.PreviewDigest
 	if !previewOK && state.Approval != nil && isAIDraftedProposal(state.Approval) && in.ApprovalDigest == state.Approval.Digest && in.PreviewDigest == state.Approval.PreviewDigest {
-		draft, _ := e.buildBaselinePlan(ctx, state.Approval.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
+		draftCtx := v.WithPrincipal(ctx, v.Principal{Subject: state.Approval.Subject, IsHuman: false, PrincipalClass: v.PrincipalClassAgent})
+		draft, _ := e.buildBaselinePlan(draftCtx, state.Approval.Subject, request.Target, in.ReleaseVersion, in.EvidenceRefs, request.Command.Kind)
 		previewOK = draft.Allowed && draft.PreviewDigest == in.PreviewDigest &&
 			v.Digest([]any{p.RebaselineObservation, p.Target, p.Previous, p.Generation, p.AppDigest, p.EvidenceRefs}) ==
 				v.Digest([]any{draft.RebaselineObservation, draft.Target, draft.Previous, draft.Generation, draft.AppDigest, draft.EvidenceRefs})

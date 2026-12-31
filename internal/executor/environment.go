@@ -1,7 +1,10 @@
 package executor
 
 import (
+	"cmp"
 	"context"
+	"slices"
+	"time"
 
 	v "agentcd/api/v1alpha1"
 	c "agentcd/internal/contract"
@@ -94,6 +97,36 @@ func (k *Kubernetes) EnvironmentRetentions(ctx context.Context, t v.Target, item
 	return keep, nil
 }
 
+func envObjectDigest(o *obj) string {
+	return v.Digest([]any{o.GetUID(), o.GetLabels(), o.GetAnnotations(), o.Object["spec"], o.Object["data"]})
+}
+
+func (k *Kubernetes) waitEnvironmentExit(ctx context.Context, t v.Target, item v.EnvironmentResource, live *obj) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	for {
+		if live != nil {
+			finalizers := live.GetFinalizers()
+			if !del(live) || uid(live) != item.UID || len(live.GetOwnerReferences()) != 0 ||
+				len(finalizers) != 0 && !slices.Equal(finalizers, []string{metav1.FinalizerDeleteDependents}) ||
+				item.LiveDigest == "" || envObjectDigest(live) != item.LiveDigest {
+				return drift(item.Resource, "object changed during uninstall")
+			}
+			if !until(ctx, cmp.Or(k.PollInterval, 200*time.Millisecond)) {
+				return ctx.Err()
+			}
+		}
+		var err error
+		live, err = k.client(t, item.Resource.Kind).Get(ctx, item.Resource.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // EnvironmentObject performs the same preflight for previews and deletion.
 // Compare the reviewed spec, labels and annotations, ignoring status churn.
 func (k *Kubernetes) EnvironmentObject(ctx context.Context, t v.Target, item v.EnvironmentResource, remove bool) (digest string, err error) {
@@ -105,16 +138,32 @@ func (k *Kubernetes) EnvironmentObject(ctx context.Context, t v.Target, item v.E
 		return "", nil
 	}
 	rec, state, ok := k.bindingOf(ctx, t, r)
+	finalizers := o.GetFinalizers()
+	deletingOK := del(o) && item.LiveDigest != "" && (len(finalizers) == 0 || slices.Equal(finalizers, []string{metav1.FinalizerDeleteDependents}))
 	c.Ensure(ok && rec.UID == item.BindingUID && v.Digest(state) == item.BindingDigest &&
 		state.Created && state.UID == item.UID && state.UID != "" && state.UID == uid(o) &&
-		o.GetResourceVersion() != "" && !del(o) && o.GetLabels()[appLabel] == t.App && token(o) != "" &&
-		len(o.GetOwnerReferences()) == 0 && len(o.GetFinalizers()) == 0, drift(r, "ownership changed or deletion is unsafe"))
+		o.GetResourceVersion() != "" && (!del(o) && len(finalizers) == 0 || deletingOK) &&
+		o.GetLabels()[appLabel] == t.App && token(o) != "" &&
+		len(o.GetOwnerReferences()) == 0, drift(r, "ownership changed or deletion is unsafe"))
 	if r.Kind == "ConfigMap" {
 		c.Ensure(state.Config != nil && state.Config.Digest == configProofDigest(o) &&
 			state.Config.Marker == token(o) && o.Object["immutable"] == true, drift(r, "configuration changed"))
 	}
-	digest = v.Digest([]any{o.GetUID(), o.GetLabels(), o.GetAnnotations(), o.Object["spec"], o.Object["data"]})
-	opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: new(o.GetUID()), ResourceVersion: new(o.GetResourceVersion())}}
+	digest = envObjectDigest(o)
+	if del(o) {
+		if digest != item.LiveDigest {
+			return "", v.Err(409, "PREVIEW_STALE", "%s changed during uninstall", r)
+		}
+		if !remove {
+			return digest, nil
+		}
+		c.Check(k.waitEnvironmentExit(ctx, t, item, o))
+		return digest, nil
+	}
+	opts := metav1.DeleteOptions{
+		PropagationPolicy: new(metav1.DeletePropagationForeground),
+		Preconditions:     &metav1.Preconditions{UID: new(o.GetUID()), ResourceVersion: new(o.GetResourceVersion())},
+	}
 	if !remove {
 		opts.DryRun = []string{metav1.DryRunAll}
 	} else if digest != item.LiveDigest {
@@ -128,5 +177,8 @@ func (k *Kubernetes) EnvironmentObject(ctx context.Context, t v.Target, item v.E
 		return "", v.Err(409, "PREVIEW_STALE", "%s changed during uninstall", r)
 	}
 	c.Ensure(err == nil || apierrors.IsNotFound(err), err)
+	if remove && err == nil {
+		c.Check(k.waitEnvironmentExit(ctx, t, item, nil))
+	}
 	return digest, nil
 }

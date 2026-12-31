@@ -364,6 +364,7 @@ func validateDaemonSetApplication(app v.Application) error {
 			rule{!c.OneOf(a.Mode, "", "autonomous", "evidence", "independent", "dual") || a.TTLSeconds != 0 && outRange(a.TTLSeconds, 30, 86400) || !validUTCWindow(a, a.Mode == "dual"), "invalid approval policy"},
 			rule{!c.OneOf(p.Mode, "", "monitor", "enforce") || p.IntervalSeconds != 0 && (p.Mode == "" || outRange(p.IntervalSeconds, 5, 86400)), "invalid artifactPolicy"},
 			rule{outRange(r.DecisionTimeoutSeconds, 1, 86400) || !c.OneOf(r.OnBreach, "pause", "rollback") || !c.OneOf(r.OnDecisionTimeout, "pause", "rollback"), "invalid risk policy"},
+			rule{r.MaxStepPercent != 0 && outRange(r.MaxStepPercent, 1, 100) || r.MaxReplicas != 0 && outRange(r.MaxReplicas, 1, 10000) || outRange(r.MaxScaleDelta, 0, 10000) || r.MaxChangedResources != 0 && outRange(r.MaxChangedResources, 1, v.MaxSteps), "invalid risk limits"},
 			rule{outRange(len(app.Waves), 1, v.MaxDaemonWaves), fmt.Sprintf("DaemonSet waves must contain 1..%d entries", v.MaxDaemonWaves)},
 			rule{len(app.Versions) == 0 && app.ArtifactSource == nil || len(app.Versions) > 2*MaxVersions, "invalid version catalog"},
 		),

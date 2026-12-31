@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n ${AGENTCD_TLS_CERT:-} && $AGENTCD_TLS_CERT != /* ]]; then
+  AGENTCD_TLS_CERT="$PWD/$AGENTCD_TLS_CERT"
+fi
+if [[ -n ${AGENTCD_TLS_KEY:-} && $AGENTCD_TLS_KEY != /* ]]; then
+  AGENTCD_TLS_KEY="$PWD/$AGENTCD_TLS_KEY"
+fi
 cd "$(dirname "$0")"
 : "${AGENTCD_IMAGE:?set AGENTCD_IMAGE to an image available to the target cluster}"
 : "${AGENTCD_CLUSTER_ID:?set a stable, unique AGENTCD_CLUSTER_ID}"
@@ -56,7 +62,7 @@ fi
 sed -e "s|-registry-config=\$|-registry-config=$registry_config|" \
     -e "s| -event-webhook-config=\$| -event-webhook-config=$event_config|" \
     -e "s| -notification-secrets-dir=\$| -notification-secrets-dir=$notification_secrets_dir|" \
-    -e "s| -notification-allowed-hosts=\$| -notification-allowed-hosts=$notification_allowed_hosts|" \
+    -e "s| -notification-allowed-hosts=\$| '-notification-allowed-hosts=$notification_allowed_hosts'|" \
     -e "s| -human-prefixes=\$| '-human-prefixes=$human_prefixes'|" \
     -e "s| -human-groups=\$| '-human-groups=$human_groups'|" \
     -e "s|image: agentcd:dev|image: $AGENTCD_IMAGE|" \
