@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1">下载 v1.2.1</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2">下载 v1.2.2</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.2.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -69,7 +69,7 @@ agentctl openapi
 - **紧急更新后**。逐个独立核实后端实际运行的版本，再用 [`app_rebaseline`](docs/zh/onboarding.md#重新确认已接管应用的基线) 确认新基线，无需重启 Pod 或切换流量。旧基线保留在审计记录中，不能直接回退。
 - **外部变更模板后**。用 [`app_reconcile_template`](docs/zh/onboarding.md#确认已接管应用的模板变更) 记录新增的 HTTP 启动探针、[经摘要审核的 exec 启动探针](docs/zh/onboarding.md#审核-exec-启动探针)或只读遥测 Secret 挂载。可保留当前版本，也可同时确认一致的制品版本变更。
 - **每次流量切换与生命周期钩子**。蓝绿切换和灰度阶段都要求显式决策，流量到达 100% 后仍要确认。支持基于管理员审批 Kubernetes Job 的[发布生命周期钩子](docs/zh/applications.md#发布生命周期钩子)（`preDeploy`、`postDeploy`、`prePromote`、`postPromote`、`postRollback`），具备锚定切流截止时间、fail-closed 判定和防循环回退验证。查看 [v1 → v2 → v3 → 回退 v2 → v4](docs/zh/applications.md) 的连续发布过程。
-- **跨会话执行与多通道通知**。[交接任务](docs/zh/autonomy.md)保留原截止时间。Agent 可以按请求 ID 找回结果，消费持久化事件，通过声明式 [`NotificationPolicy`](docs/zh/maintenance.md#通知策略与飞书投递) 向加签飞书自定义机器人及多路 HTTPS Webhook 扇出通知（内置 SSRF 防护），并查看[漂移修复预览](docs/zh/maintenance.md)。
+- **跨会话执行与多通道通知**。[交接任务](docs/zh/autonomy.md)保留原截止时间。Agent 可以按请求 ID 找回结果，消费持久化事件，通过声明式 [`NotificationPolicy`](docs/zh/maintenance.md#通知策略与飞书投递) 向飞书、Slack、钉钉、企业微信及通用 HTTPS Webhook 扇出通知（共用 SSRF 防护），并查看[漂移修复预览](docs/zh/maintenance.md)。
 - **人类把关的有状态交付与基础设施清单包**。采用[零写权 AI 副驾 + 人类持最终钥匙](docs/zh/stateful.md)模式，支持 `StatefulSet` 分区灰度（`strategy: partition`）、Operator 托管 `CustomResource` 白名单 SSA（`strategy: operator`）、`DaemonSet` `OnDelete` 分波升级（`strategy: wave`）、Day-2 运维 Job 提案以及不可变 OCI `ManifestBundle` 交付——硬性禁止读写明文 `v1/Secret`、GVK `"*"` 通配和删除 PVC/PV/Namespace/CRD，并提供双面板 `agentctl review` 与只读 `agentctl discover`。
 - **恢复边界**。[回退](docs/zh/workflows.md#回退)恢复单 Service 或多 Service 受管 Kubernetes 资源。数据库迁移等外部效果需要单独核验，必要时执行补偿。
 
@@ -93,7 +93,7 @@ agentctl openapi
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.2.1** 在 1.2.0 [人类把关的有状态交付与 `ManifestBundle`](docs/zh/stateful.md) 基础上完成了覆盖全部 17 个 Go 包的 54 项正确性与安全深度加固——阻断独立 `operation_submit` 直接调用内部计划动作、消除并发事件写入导致的策略通知丢失与跨泳道重复投递、解除 `RecoveryRequired` 原控制者失联死锁、修复生产全挂时冷回滚阻塞、将不确定结果的 `bundleApply` 写入标记为 `Unknown`、支持同包 CRD+CR 顺序安装、拦截 OCI 清单包 YAML 别名炸弹与重复键、加固单端口 `EndpointSlice`/终态 Pod/前台卸载核验，并增强 `agentctl review`/`discover`（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
+**1.2.2** 在 1.2.1 基础上完成控制面生态泛化与第三轮正确性加固——抽离共享 SSRF/DNS 重绑定防护包（`internal/egress`），在 `feishu` 与增强版通用 `webhook` 之外内置 `slack`、`dingtalk` 与 `wecom` 通知通道，将 `TemplatePolicy` 泛化为通用 `readonlySecretMounts`（支持 `secret-items-digest`），扩展 Operator CR 多路径 `managedFields`（`versionPath` + `fields[]`），为 `agentctl discover` 新增 Flux 与 Helm 归属探测，沉淀厂商中立的 Feature Flags `FlagProvider` 契约骨架，并进一步加固 `ManifestBundle` 同包 Namespace/CRD `DeferredDryRun` 与准入漂移校验、StatefulSet `PVCIdentityDigest`、Operator CR 条件选择器、`idleSlot`/DaemonSet 可用性护栏以及通知与请求恢复路径（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
 
 启用有状态工作负载、`ManifestBundle`、`spec.autoscaling`、`spec.idleSlot` 或 `spec.templateReconciliation` 前，请先[升级 12 类 CRD、RBAC、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
 

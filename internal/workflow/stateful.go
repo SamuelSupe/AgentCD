@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -62,20 +63,120 @@ func ValidCRFieldPath(path, prefix string) bool {
 	return true
 }
 
+func crPathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
+}
+
 // ValidateManagedFields checks CustomResource SSA field allowlist paths.
 func ValidateManagedFields(m v.ManagedFieldsSpec) error {
-	if !ValidCRFieldPath(m.ImagePath, ".spec.") {
-		return Invalid("managedFields.imagePath must be a valid .spec.* field path")
+	if (m.ImagePath == "") == (m.VersionPath == "") {
+		return Invalid("managedFields must declare exactly one of imagePath or versionPath")
 	}
+	primary := m.PrimaryPath()
+	if !ValidCRFieldPath(primary, ".spec.") {
+		return Invalid("managedFields primary path must be a valid .spec.* field path")
+	}
+	paths := []string{primary}
 	if m.ConfigPath != "" {
 		if !ValidCRFieldPath(m.ConfigPath, ".spec.") {
 			return Invalid("managedFields.configPath must be a valid .spec.* field path")
 		}
-		if m.ConfigPath == m.ImagePath || strings.HasPrefix(m.ConfigPath, m.ImagePath+".") || strings.HasPrefix(m.ImagePath, m.ConfigPath+".") {
-			return Invalid("managedFields.imagePath and configPath must be distinct non-overlapping paths")
+		if crPathsOverlap(primary, m.ConfigPath) {
+			return Invalid("managedFields primary path and configPath must be distinct non-overlapping paths")
+		}
+		paths = append(paths, m.ConfigPath)
+	}
+	if len(paths)+len(m.Fields) > v.MaxCRManagedFields {
+		return Invalid("managedFields may declare at most %d total .spec.* paths", v.MaxCRManagedFields)
+	}
+	for _, f := range m.Fields {
+		if !ValidCRFieldPath(f.Path, ".spec.") {
+			return Invalid("managedFields.fields path %q must be a valid .spec.* field path", f.Path)
+		}
+		if f.Type != "" && f.Type != "scalar" && f.Type != "map" {
+			return Invalid("managedFields.fields type %q must be scalar or map", f.Type)
+		}
+		for _, prev := range paths {
+			if crPathsOverlap(f.Path, prev) {
+				return Invalid("managedFields path %q overlaps with %q", f.Path, prev)
+			}
+		}
+		paths = append(paths, f.Path)
+	}
+	return nil
+}
+
+func validCRScalar(val any) bool {
+	switch x := val.(type) {
+	case string:
+		return len(x) <= 512 && !strings.ContainsAny(x, "\x00\r\n")
+	case bool, int, int64:
+		return true
+	case float64:
+		return !math.IsNaN(x) && !math.IsInf(x, 0)
+	default:
+		return false
+	}
+}
+
+// ValidateCRFieldValues validates artifact or action values against declared managedFields.fields rules.
+func ValidateCRFieldValues(m v.ManagedFieldsSpec, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	if v.Size(fields) > 8192 {
+		return Invalid("CustomResource fields exceed 8192 bytes")
+	}
+	rules := make(map[string]string, len(m.Fields))
+	for _, f := range m.Fields {
+		rules[f.Path] = cmp.Or(f.Type, "scalar")
+	}
+	for path, val := range fields {
+		typ, ok := rules[path]
+		if !ok {
+			return Invalid("CustomResource field %q is not declared in managedFields.fields", path)
+		}
+		if typ == "map" {
+			switch mval := val.(type) {
+			case map[string]string:
+				if len(mval) == 0 {
+					return Invalid("CustomResource map field %q must be non-empty", path)
+				}
+				for k, sv := range mval {
+					if len(k) == 0 || len(k) > 253 || strings.ContainsAny(k, "\x00\r\n") || !validCRScalar(sv) {
+						return Invalid("invalid map entry %q in CustomResource field %q", k, path)
+					}
+				}
+			case map[string]any:
+				if len(mval) == 0 {
+					return Invalid("CustomResource map field %q must be non-empty", path)
+				}
+				for k, sv := range mval {
+					if len(k) == 0 || len(k) > 253 || strings.ContainsAny(k, "\x00\r\n") || !validCRScalar(sv) {
+						return Invalid("invalid map entry %q in CustomResource field %q", k, path)
+					}
+				}
+			default:
+				return Invalid("CustomResource map field %q must be a flat object", path)
+			}
+		} else if !validCRScalar(val) {
+			return Invalid("CustomResource scalar field %q requires a scalar value", path)
 		}
 	}
 	return nil
+}
+
+// Named conditions are read-only selectors. Keep the write-path grammar
+// limited to literal fields.
+func validConditionPath(path string) bool {
+	if rest, ok := strings.CutPrefix(path, ".status.conditions[type="); ok {
+		name, suffix, found := strings.Cut(rest, "].")
+		if !found || len(path) > 256 || !LabelKey(name) {
+			return false
+		}
+		path = ".status." + suffix
+	}
+	return ValidCRFieldPath(path, ".status.")
 }
 
 // ValidateCRReadiness checks CustomResource .status convergence assertions.
@@ -88,7 +189,7 @@ func ValidateCRReadiness(r v.CRReadinessSpec) error {
 	}
 	seen := make(map[string]bool, len(r.Conditions))
 	for _, cond := range r.Conditions {
-		if !ValidCRFieldPath(cond.Path, ".status.") || seen[cond.Path] {
+		if !validConditionPath(cond.Path) || seen[cond.Path] {
 			return Invalid("readiness condition path %q must be a unique valid .status.* path", cond.Path)
 		}
 		if outRange(len(cond.Equals), 1, 256) || strings.ContainsAny(cond.Equals, "\x00\r\n") {
@@ -298,6 +399,7 @@ func validateStatefulApplication(app v.Application) error {
 		repo, digest, _ := strings.Cut(art.Image, "@")
 		hasCfg := art.ConfigMap != "" || len(art.Config) > 0
 		if err := cmp.Or(check(
+			rule{len(art.Fields) > 0, "artifact fields are only supported for CustomResource workloads"},
 			rule{!Version(art.Version) || versions[art.Version] || !validImageRef(art.Image) || app.ArtifactPolicy.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{outRange(art.Replicas, minRep, maxRep), fmt.Sprintf("artifact %q replicas (%d) must be in %d..%d (> first partition %d)", art.Version, art.Replicas, minRep, maxRep, app.Partitions[0])},
 			rule{(art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), "all versions must consistently declare or omit configMap"},
@@ -336,11 +438,12 @@ func validateOperatorApplication(app v.Application) error {
 	versions := map[string]bool{}
 	for _, art := range app.Versions {
 		repo, digest, _ := strings.Cut(art.Image, "@")
-		if err := check(
-			rule{!Version(art.Version) || versions[art.Version] || !validImageRef(art.Image) || app.ArtifactPolicy.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
-			rule{art.ConfigMap != "", "CustomResource versions use inline config with managedFields.configPath rather than configMap"},
+		enforcePinned := wl.ManagedFields.ImagePath != "" && app.ArtifactPolicy.Mode == "enforce"
+		if err := cmp.Or(check(
+			rule{!Version(art.Version) || versions[art.Version] || !validImageRef(art.Image) || enforcePinned && (!Repository(repo) || !SHA256Digest(digest)), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
+			rule{art.ConfigMap != "", "CustomResource versions use inline config or fields with managedFields rather than configMap"},
 			rule{len(art.Config) > 0 && (wl.ManagedFields.ConfigPath == "" || v.Size(art.Config) > 8192), "CustomResource version config requires managedFields.configPath and <= 8192 bytes"},
-		); err != nil {
+		), ValidateCRFieldValues(*wl.ManagedFields, art.Fields)); err != nil {
 			return err
 		}
 		versions[art.Version] = true
@@ -403,6 +506,7 @@ func validateDaemonSetApplication(app v.Application) error {
 		repo, digest, _ := strings.Cut(art.Image, "@")
 		hasCfg := art.ConfigMap != "" || len(art.Config) > 0
 		if err := cmp.Or(check(
+			rule{len(art.Fields) > 0, "artifact fields are only supported for CustomResource workloads"},
 			rule{!Version(art.Version) || versions[art.Version] || !validImageRef(art.Image) || app.ArtifactPolicy.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{(art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), "all versions must consistently declare or omit configMap"},
 			rule{hasCfg && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version"},
@@ -531,10 +635,10 @@ func OperatorPlan(app v.Application, art v.Artifact, bootstrap bool) (p v.Plan, 
 	if err = validateOperatorApplication(app); err != nil {
 		return p, err
 	}
-	if err = check(
+	if err = cmp.Or(check(
 		rule{!validImageRef(art.Image), "invalid artifact image"},
 		rule{len(art.Config) > 0 && (app.Workload.ManagedFields.ConfigPath == "" || v.Size(art.Config) > 8192), "invalid CustomResource config"},
-	); err != nil {
+	), ValidateCRFieldValues(*app.Workload.ManagedFields, art.Fields)); err != nil {
 		return p, err
 	}
 	wl, risk, wlName := app.Workload, EffectiveRisk(app), app.WorkloadName()
@@ -548,6 +652,7 @@ func OperatorPlan(app v.Application, art v.Artifact, bootstrap bool) (p v.Plan, 
 		})
 	}
 	mfCopy := *wl.ManagedFields
+	mfCopy.Fields = slices.Clone(wl.ManagedFields.Fields)
 	readyCopy := *wl.Readiness
 	readyCopy.Conditions = slices.Clone(wl.Readiness.Conditions)
 	p.Steps = append(p.Steps,
@@ -561,6 +666,7 @@ func OperatorPlan(app v.Application, art v.Artifact, bootstrap bool) (p v.Plan, 
 				Image:         art.Image,
 				ManagedFields: &mfCopy,
 				Data:          maps.Clone(art.Config),
+				Fields:        cloneCRFields(art.Fields),
 			},
 			OnFailure: "pause",
 		},
@@ -783,4 +889,22 @@ func statefulOrBundleRestoreOrder(r *v.Run) ([]string, bool) {
 	}
 	out = append(out, createdCfg...)
 	return out, true
+}
+
+func cloneCRFields(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, val := range in {
+		switch m := val.(type) {
+		case map[string]string:
+			out[k] = maps.Clone(m)
+		case map[string]any:
+			out[k] = maps.Clone(m)
+		default:
+			out[k] = val
+		}
+	}
+	return out
 }

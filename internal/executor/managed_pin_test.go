@@ -344,9 +344,14 @@ func TestManagedPinPromotedSlotPatrolDriftAndColdScaleVerify(t *testing.T) {
 				t.Fatalf("unexpected Deployment pin leaked into ObserveStable: %s", raw)
 			}
 
-			// Cold-rollback scale Prepare MUST reject tampered Deployment pin BEFORE scaling up!
+			// Move both protected Services back to blue, then test a cold
+			// rollback to green. Only the pin differs between the two attempts.
+			f.rollout("3", "shop:v1", "build-41")
+			driftedDep["spec"].(M)["replicas"], origDep["spec"].(M)["replicas"] = int64(0), int64(0)
+			f.put("deployments", "green", driftedDep)
 			coldTask := &Task{
 				ApplicationContainer: "gateway", Target: f.app.Target, InRestore: true,
+				Protect:  &v.Availability{Services: f.app.ServiceNames(), MinReady: f.app.MinReady},
 				Release:  &v.ReleaseRecord{Stable: &promoted},
 				Expected: &v.Run{Plan: v.Plan{Steps: []v.Step{{ID: "candidate", Action: workflow.StableActions(f.app, promoted)[0]}}}},
 				Action:   v.Action{Type: "scale", Name: "green", Replicas: new(2)},

@@ -2174,11 +2174,18 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	state, cerr := v.RequestState{}, error(nil)
 	func() {
 		defer e.unlockTarget(e.lockTarget(req.Target))
-		e.markPending(name)
 		if row, err := e.DB.Create(ctx, store.Requests, name, req); err == nil {
 			slog.Info("request recorded", "request", id, "run", req.RunID, "kind", c.Kind, "target", req.Target.String())
-			state = ct.Must(e.process(ctx, row, false))
+			state, err = e.process(ctx, row, false)
+			if err != nil && err != state.Error {
+				// A persisted rejection already has its final receipt.
+				e.markPending(name)
+			}
+			ct.Check(err)
 		} else {
+			// A lost create response may hide a committed request. Register
+			// recovery after the call so a pre-create GET cannot drop it.
+			e.markPending(name)
 			cerr = err
 		}
 	}()
@@ -2301,6 +2308,12 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	reqRow, result := dec[v.Request, v.RequestState](row)
 	if lock {
 		defer e.unlockTarget(e.lockTarget(reqRow.Target))
+		// The submitter may have committed and cleared its pending receipt
+		// while reconciliation waited for the same target lock.
+		current := ct.Must(e.DB.Get(ctx, store.Requests, row.Name))
+		fresh, status := dec[v.Request, v.RequestState](current)
+		req(current.UID != row.UID || fresh.Target != reqRow.Target, store.Conflict)
+		row, reqRow, result = current, fresh, status
 	}
 	retIf(ct.OneOf(result.State, "Applied", "Rejected"), func() {
 		if result.State == "Applied" {
@@ -2546,6 +2559,11 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				converged := *p.Release.Stable
 				state.Application.Stable = &converged
 			}
+			if stable := state.Application.Stable; p.Release.WorkloadKind == v.WorkloadStatefulSet && stable != nil && stable.PVCIdentityDigest == "" && p.Release.Stable != nil {
+				// Preserve the approved legacy baseline even if this release
+				// is rolled back before promotion.
+				stable.PVCIdentityDigest = p.Release.Stable.PVCIdentityDigest
+			}
 			ct.Check(e.setPlan(ctx, r, p.Plan, actor))
 		case "bundleSubmit", "bundleAdopt", "bundleRepair", "bundleRollback":
 			e.transitionBundle(ctx, state, r, reqRow)
@@ -2592,7 +2610,7 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				}
 				ops := workflow.RestoreOrder(source)
 				conf(len(ops) == 0, source, "NO_ROLLBACK", "no recorded managed writes to restore")
-				ops = prependColdRollbackScale(state, source, ops)
+				ops = e.prependColdRollbackScale(ctx, state, source, ops)
 				ops = appendPostRollbackHook(r, source, r.Subject, now, ops)
 				r.Restore, r.State = &v.Restore{StartedAt: r.Created, SourceRunID: source.ID, Operations: ops, Actor: r.Subject, State: v.Running}, v.Running
 			} else if tp, hasTP := e.targetApprovalPolicy(ctx, reqRow.Target); inp.ApprovalDigest != "" || (hasTP && tp.RequireHuman && tp.Required() > 0) {
@@ -3409,9 +3427,10 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 			}
 			transition := &v.TemplateChange{PreviousDigest: driftInfo.PreviousDigest, ProposedDigest: driftInfo.LiveReviewed}
 			cfg := app.TemplateReconciliation
-			telemetryConsistent := cfg == nil || cfg.Telemetry == nil ||
-				(a.state.Stable.Template != nil && a.state.Stable.Template.Policy.Telemetry != nil && a.state.Stable.Template.Policy.Telemetry.Equal(*cfg.Telemetry))
-			matchesDeclared := cfg != nil && cfg.ReviewedDigest != "" && telemetryConsistent &&
+			cfgMounts := ct.Deref(cfg).EffectiveSecretMounts()
+			secretMountsConsistent := len(cfgMounts) == 0 ||
+				(a.state.Stable.Template != nil && v.EqualSecretMounts(a.state.Stable.Template.Policy.EffectiveSecretMounts(), cfgMounts))
+			matchesDeclared := cfg != nil && cfg.ReviewedDigest != "" && secretMountsConsistent &&
 				driftInfo.LiveReviewed == cfg.ReviewedDigest && driftInfo.LiveReviewed != driftInfo.PreviousDigest
 			if !matchesDeclared {
 				cand := v.VersionRef{Version: version, Image: art.Image, Replicas: art.Replicas, ConfigMap: art.ConfigMap, ArtifactDigest: artDigest, Slot: a.idleSlot(), ConfigDigest: ct.Pick(art.ConfigMap != "", v.Digest(art.Config), "")}
@@ -3557,6 +3576,16 @@ func prepareHistoricalRestore(state *v.TargetState, r, source *v.Run) (err error
 	conf(app == nil || source.Release == nil, source, "MANAGED_APPLICATION", "restore a release of this registered application")
 	confAny(source, app.RecoveryRun != "" && app.RecoveryRun != source.ID, "RECOVERY_REQUIRED", "another recovery is pending", app.RecoveryRun == "" && (app.Stable == nil || app.Stable.RunID != source.ID || source.Release.PromotedAt == nil), "STALE_RELEASE", "only the current stable release can be reversed", app.RecoveryRun == "" && source.Release.Stable == nil, "NO_PREVIOUS_VERSION", "bootstrap has no previous stable version")
 	rel := clone(*source.Release)
+	if rel.WorkloadKind == v.WorkloadStatefulSet && app.Stable != nil && app.Stable.PVCIdentityDigest != "" {
+		// A pre-upgrade release may have acquired a reviewed PVC baseline
+		// after archival. Keep it through a subsequent historical rollback.
+		for _, ref := range []*v.VersionRef{&rel.Candidate, rel.Stable} {
+			if ref != nil {
+				conf(ref.PVCIdentityDigest != "" && ref.PVCIdentityDigest != app.Stable.PVCIdentityDigest, source, "HISTORY_INCOMPLETE", "StatefulSet PVC identity is inconsistent")
+				ref.PVCIdentityDigest = app.Stable.PVCIdentityDigest
+			}
+		}
+	}
 	rel.Parent, rel.PromotedAt, rel.RestoredAt, rel.Protection, rel.FinalOutcome, rel.RollbackLimits, rel.Generation, rel.Result = app.LastRelease, nil, nil, nil, nil, state.RollbackLimits, app.Generation, "Restoring"
 	app.LastRelease, r.Release = r.ID, &rel
 	return nil
@@ -3998,7 +4027,7 @@ func (e *Engine) repairAuthority(ctx context.Context, who string, app v.Applicat
 		}, func() { delete(changed, a.Resource()) })
 	})
 	if depChanged {
-		if m := ct.Deref(stable.Template).Policy.Telemetry; m != nil {
+		for _, m := range ct.Deref(stable.Template).Policy.EffectiveSecretMounts() {
 			addV(v.Action{Type: "deploy", Name: stable.Slot.Deployment, Image: stable.Image, Replicas: &stable.Replicas, ConfigMap: stable.ConfigMap, Secret: m.SecretName})
 		}
 	}
@@ -4028,7 +4057,7 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 	// Image and config alone cannot restore a version that failed its
 	// runtime proof, even if only an admitted Pod's probe changed.
 	unverified := slices.ContainsFunc(view.Differences, func(d v.Difference) bool {
-		if d.Field == "runningPodRuntime" || d.Field == "extraConfiguration" {
+		if d.Field == "runningPodRuntime" || d.Field == "extraConfiguration" || d.Field == "pvcIdentity" {
 			return true
 		}
 		if d.Field == "managedConfig" {
@@ -4067,7 +4096,9 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 		return catalog[[2]string{img, cfg}]
 	}
 	view.ObservedVersion = match(view.ObservedImage, view.ObservedConfig)
-	ct.EachPtr(view.Running, func(r *v.PodVersion) { r.Version = match(r.Image, r.ConfigMap) })
+	ct.EachPtr(view.Running, func(r *v.PodVersion) {
+		r.Version = ct.Pick(r.Unverified, "", match(r.Image, r.ConfigMap))
+	})
 	fields, old := driftFields(view), s.Inspection
 	ct.Each(workflow.StableActions(app, ref), func(a v.Action) {
 		step := v.RepairStep{Operation: a.Type, Resource: a.Resource()}
@@ -4207,7 +4238,10 @@ func (e *Engine) checkArtifacts(ctx context.Context, a application, version stri
 			report.RollbackReady = report.RollbackReason == ""
 			idle, mode, wu := e.idleSlotView(ctx, a, source)
 			report.IdleSlot = idle
-			if !badPast && !badSnap {
+			if idle != nil && idle.Status == "Blocked" {
+				report.RollbackReady = false
+				report.RollbackReason = cmp.Or(report.RollbackReason, idle.Error, "IDLE_SLOT_BLOCKED")
+			} else if !badPast && !badSnap {
 				report.RollbackMode = cmp.Or(mode, "warm")
 				report.WarmUntil = wu
 			}
@@ -4286,10 +4320,6 @@ func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.Del
 	ev.Sequence, ev.At = log.Sequence+1, ct.Pick(ev.At.IsZero(), e.now(), ev.At)
 	ev.ID = fmt.Sprintf("%d.%s", ev.Sequence, v.Digest([]any{e.Cluster, t, ev})[:32])
 	ct.DoIf(e.EventHook != nil && e.EventHook.Matches(t, ev.Type), func() { ev.Hook = e.EventHook.Route() })
-	for lane := range laneCount {
-		q := lane.state(log)
-		ifElse(ev.Hook != "" && eventLane(ev) == lane, func() { q.Oldest, q.Pending = ct.Pick(q.Pending == 0, ev.At, q.Oldest), q.Pending+1 }, func() { ct.SetIf(&q.Delivery.Ack, q.Delivery.Ack == log.Sequence, ev.Sequence) })
-	}
 	var matched []string
 	var activeKeys map[string]bool
 	if router := ct.Must(e.loadNotificationRouter(ctx)); router.PolicyCount() > 0 {
@@ -4306,23 +4336,26 @@ func (e *Engine) emit(ctx context.Context, t v.Target, log *v.EventLog, ev v.Del
 		}
 	}
 	ev.Routes = matched
+	// Resolve the target before advancing any cursor. A failed lookup can be retried.
+	for lane := range laneCount {
+		q := lane.state(log)
+		ifElse(ev.Hook != "" && eventLane(ev) == lane, func() { q.Oldest, q.Pending = ct.Pick(q.Pending == 0, ev.At, q.Oldest), q.Pending+1 }, func() { ct.SetIf(&q.Delivery.Ack, q.Delivery.Ack == log.Sequence, ev.Sequence) })
+	}
 	if len(matched) > 0 || len(log.PolicyPins) > 0 {
+		// Resolve caps active destinations. Retired cursors must survive a policy
+		// rotation until their backlog drains, without displacing new routes.
+		if len(log.PolicyPins) >= vMaxDestinationsPerTarget {
+			log.PolicyPins = slices.DeleteFunc(log.PolicyPins, func(p v.PolicyDeliveryPin) bool {
+				return !activeKeys[p.Key] && p.Pending == 0 && p.Ack >= log.Sequence
+			})
+		}
 		matchedSet := make(map[string]bool, len(matched))
 		for _, k := range matched {
 			matchedSet[k] = true
 			if i := policyPinIdx(log.PolicyPins, k); i >= 0 {
 				log.PolicyPins[i].Pending++
 			} else {
-				if len(log.PolicyPins) >= vMaxDestinationsPerTarget {
-					if drop := slices.IndexFunc(log.PolicyPins, func(p v.PolicyDeliveryPin) bool {
-						return !activeKeys[p.Key] && p.Pending == 0 && p.Ack >= log.Sequence
-					}); drop >= 0 {
-						log.PolicyPins = slices.Delete(log.PolicyPins, drop, drop+1)
-					}
-				}
-				if len(log.PolicyPins) < vMaxDestinationsPerTarget {
-					log.PolicyPins = append(log.PolicyPins, v.PolicyDeliveryPin{Key: k, Ack: ev.Sequence - 1, Pending: 1})
-				}
+				log.PolicyPins = append(log.PolicyPins, v.PolicyDeliveryPin{Key: k, Ack: log.Sequence, Pending: 1})
 			}
 		}
 		for i := range log.PolicyPins {
@@ -4724,6 +4757,7 @@ func (e *Engine) quarantine(ctx context.Context, t v.Target, q *v.WebhookState, 
 		if len(q.Tail) == pageEntries {
 			q.Pages, q.Tail = append(q.Pages, v.DeadPage{Name: e.seal(ctx, "", v.Archive{Kind: "dead", Target: t, Dead: q.Tail}).Name, End: dead.Event.Sequence}), nil
 			for len(q.Pages) > vMaxDeadPages {
+				q.UnverifiedThrough = max(q.UnverifiedThrough, q.Pages[0].End)
 				q.Pages, q.DeadCount = q.Pages[1:], q.DeadCount-int64(len(e.deadPage(ctx, t, q, 0)))
 			}
 		}
@@ -4818,6 +4852,10 @@ func (l deliveryLane) policyState(nd *v.NotificationDeliveryStatus) *v.WebhookSt
 func policyPinIdx(pins []v.PolicyDeliveryPin, key string) int {
 	return slices.IndexFunc(pins, func(p v.PolicyDeliveryPin) bool { return p.Key == key })
 }
+func pendingPolicyEvent(log *v.EventLog, key string, sequence int64) bool {
+	i := policyPinIdx(log.PolicyPins, key)
+	return i >= 0 && log.PolicyPins[i].Ack < sequence
+}
 func policyPinsDue(log *v.EventLog) bool {
 	return slices.ContainsFunc(log.PolicyPins, func(p v.PolicyDeliveryPin) bool { return p.Ack < log.Sequence || p.Pending > 0 })
 }
@@ -4850,10 +4888,10 @@ func (e *Engine) loadNotificationRouter(ctx context.Context) (*notification.Rout
 	return notification.CompilePolicies(rows), nil
 }
 func (e *Engine) targetLabelsAndKind(ctx context.Context, t v.Target) (map[string]string, bool) {
-	if ent, err := e.appSpecEnt(ctx, t); err == nil {
+	if ent, err := e.appSpecEnt(ctx, t); noNF(err) {
 		return ent.spec.Labels, true
 	}
-	if bent, err := e.bundleSpecEnt(ctx, t); err == nil {
+	if bent, err := e.bundleSpecEnt(ctx, t); noNF(err) {
 		return bent.spec.Labels, true
 	}
 	return nil, false
@@ -4867,6 +4905,12 @@ func (e *Engine) sinkFor(providerType string) notification.Sink {
 	switch providerType {
 	case "feishu":
 		return &notification.FeishuSink{Egress: e.NotificationEgress, Now: e.now}
+	case "slack":
+		return &notification.SlackSink{Egress: e.NotificationEgress, Now: e.now}
+	case "dingtalk":
+		return &notification.DingTalkSink{Egress: e.NotificationEgress, Now: e.now}
+	case "wecom":
+		return &notification.WeComSink{Egress: e.NotificationEgress, Now: e.now}
 	case "webhook":
 		return &notification.WebhookSink{Egress: e.NotificationEgress, Now: e.now}
 	default:
@@ -5017,8 +5061,8 @@ func (e *Engine) ensurePolicyDelivery(ctx context.Context, t v.Target, policyNam
 		return ndRow, decStat[v.NotificationDeliveryStatus](ndRow), nil
 	}
 	nd = v.NotificationDeliveryStatus{
-		Standard:  v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}},
-		Incidents: v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}},
+		Standard:  v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}, UnverifiedThrough: initAck},
+		Incidents: v.WebhookState{Delivery: v.EventDelivery{Ack: initAck}, UnverifiedThrough: initAck},
 		UpdatedAt: e.now(),
 	}
 	ndRow, err = e.DB.Update(ctx, store.NotificationDeliveries, ndRow, nd)
@@ -5034,6 +5078,12 @@ func matchesPolicyDeadLetter(d v.DeadLetter, move v.RouteTransfer, eventID strin
 	// A missing Secret on first delivery leaves no original route. Only an explicit
 	// single-event replay can bind it to the operator-confirmed current receiver.
 	return ct.OneOf(d.Error, "RouteUnavailable", "OperatorIsolated") && eventID != "" && move.From != "" && move.From == move.To
+}
+func migrationRoute(q *v.WebhookState, sequence int64) string {
+	if q.Transfer != nil && sequence <= q.Transfer.Through {
+		return q.Transfer.To
+	}
+	return ""
 }
 func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string, lane deliveryLane) (delay time.Duration, err error) {
 	defer ct.Catch(&err)
@@ -5092,6 +5142,10 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		ret(wait > 0, &delay, wait)
 		item = e.nextPolicyEvent(ctx, t, log, current.Ack, key, lane)
 	}
+	confirmed := migrationRoute(q, item.Sequence)
+	if replay {
+		confirmed = q.Replay.To
+	}
 	router := ct.Must(e.loadNotificationRouter(ctx))
 	dest, destFound := router.LookupDestination(policyName, destName)
 	maxAttempts, maxPendingSec := 6, 600
@@ -5107,14 +5161,11 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		tracing, finished := e.Telemetry.Delivery(ctx, sinkLabel, item.RunID)
 		failure = "RouteUnavailable"
 		if destFound {
-			creds, _, cerr := e.resolveDestCreds(tracing, dest.Spec.SecretRef, replay || current.Attempts > 0)
+			creds, _, cerr := e.resolveDestCreds(tracing, dest.Spec.SecretRef, confirmed != "" || current.Attempts > 0)
 			if cerr == nil {
-				liveRoute = creds.RouteFor(dest.Spec.Type)
-				routeOK := true
-				if replay && q.Replay.To != liveRoute {
-					routeOK = false
-				}
-				if sink := e.sinkFor(dest.Spec.Type); routeOK && sink != nil {
+				route := creds.RouteFor(dest.Spec.Type)
+				if sink := e.sinkFor(dest.Spec.Type); (confirmed == "" || confirmed == route) && sink != nil {
+					liveRoute = route
 					sendEv := item
 					sendEv.Hook, sendEv.Routes = "", nil
 					now := e.now()
@@ -5213,7 +5264,7 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 				w.Delivery = v.EventDelivery{Ack: item.Sequence - 1, Attempts: attempts, LastError: failure, RetryAt: now.Add(min(rem, 5*time.Minute, time.Second<<min(attempts, 9)))}
 			} else {
 				deadEv := item
-				deadEv.Hook, deadEv.Routes = cmp.Or(liveRoute, curND.Route), nil
+				deadEv.Hook, deadEv.Routes = cmp.Or(confirmed, liveRoute, curND.Route), nil
 				ct.Check(e.quarantine(ctx, t, w, v.DeadLetter{Event: deadEv, Attempts: attempts, Error: failure, FailedAt: now}))
 				e.advancePolicyDelivery(ctx, t, curLog, key, lane, item.Sequence, w)
 			}
@@ -5260,12 +5311,12 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 			newMinAck := min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)
 			log.PolicyPins[i].Ack = min(log.Sequence, max(log.PolicyPins[i].Ack, newMinAck))
 			var pend int64
-			_ = e.visitEvents(ctx, t, log, max(log.PolicyPins[i].Ack, log.Floor), func(x v.DeliveryEvent) bool {
+			ct.Check(e.visitEvents(ctx, t, log, max(log.PolicyPins[i].Ack, log.Floor), func(x v.DeliveryEvent) bool {
 				if slices.Contains(x.Routes, key) {
 					pend++
 				}
 				return true
-			})
+			}))
 			log.PolicyPins[i].Pending = pend
 			trimEvents(log)
 		}
@@ -5279,7 +5330,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 		x := e.nextPolicyEvent(ctx, t, log, q.Delivery.Ack, key, lane)
 		fail(x.ID != inp.EventID, 409, "DELIVERY_CHANGED", "refresh notification_status before isolating the head")
 		deadEv := x
-		deadEv.Hook, deadEv.Routes = cmp.Or(nd.Route, liveRoute), nil
+		deadEv.Hook, deadEv.Routes = cmp.Or(migrationRoute(q, x.Sequence), nd.Route, liveRoute), nil
 		ct.Check(e.quarantine(ctx, t, q, v.DeadLetter{Event: deadEv, Error: "OperatorIsolated", Attempts: q.Delivery.Attempts, FailedAt: e.now()}))
 		e.advancePolicyDelivery(ctx, t, log, key, lane, x.Sequence, q)
 		q.LastIsolatedRunID = reqRow.RunID
@@ -5426,20 +5477,17 @@ func (e *Engine) findDeadByEvent(ctx context.Context, t v.Target, q *v.WebhookSt
 	if q.DeadCount == 0 {
 		return v.DeadLetter{}, false
 	}
-	loadPage := func(i int) ([]v.DeadLetter, bool) {
+	loadPage := func(i int) []v.DeadLetter {
 		if i == len(q.Pages) {
-			return q.Tail, true
+			return q.Tail
 		}
 		name := q.Pages[i].Name
 		if cached, ok := pageCache[name]; ok {
-			return cached, true
+			return cached
 		}
-		var items []v.DeadLetter
-		if ct.Try(func() { items = e.deadPage(ctx, t, q, i) }) != nil {
-			return nil, false
-		}
+		items := e.deadPage(ctx, t, q, i)
 		pageCache[name] = items
-		return items, true
+		return items
 	}
 	start, end := 0, len(q.Pages)
 	if seq > 0 {
@@ -5447,11 +5495,7 @@ func (e *Engine) findDeadByEvent(ctx context.Context, t v.Target, q *v.WebhookSt
 		start, end = i, i
 	}
 	for i := start; i <= end; i++ {
-		items, ok := loadPage(i)
-		if !ok {
-			continue
-		}
-		for _, d := range items {
+		for _, d := range loadPage(i) {
 			if d.Event.ID == evID {
 				return d, true
 			}
@@ -5479,6 +5523,10 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 	// Gather existing NotificationDelivery CRDs for this target.
 	ndByKey := map[string]v.NotificationDeliveryStatus{}
 	if werr := e.walk(ctx, store.NotificationDeliveries, func(row store.Record) {
+		// Creation and cursor initialization are separate Kubernetes writes.
+		if len(row.Status) == 0 {
+			return
+		}
 		spec, nd := dec[v.NotificationDeliverySpec, v.NotificationDeliveryStatus](row)
 		req(spec.Target != t || row.Name != v.NotificationDeliveryName(spec.Target, spec.Policy, spec.Destination), nil)
 		ndByKey[spec.Policy+"/"+spec.Destination] = nd
@@ -5495,6 +5543,12 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 	}
 	for k := range matchByKey {
 		keySet[k] = true
+	}
+	// A policy can retire between emission and the first delivery worker.
+	for _, pin := range s.Feed.PolicyPins {
+		if pin.Pending > 0 {
+			keySet[pin.Key] = true
+		}
 	}
 	destinations := []M{}
 	for _, k := range slices.Sorted(maps.Keys(keySet)) {
@@ -5513,8 +5567,6 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 			} else {
 				secStatus = st
 			}
-		} else if !hasND {
-			continue
 		}
 		// Compute live pending from ReleaseTarget.Feed if ahead of NotificationDelivery.
 		ack := q.Delivery.Ack
@@ -5526,6 +5578,9 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 			}
 		}
 		pending, _, oldest := e.scanPolicyPending(ctx, t, &s.Feed, ack, k, lane)
+		if !hasMatch && !hasND && pending == 0 {
+			continue
+		}
 		items, next := make([]v.DeadLetter, 0, limit), ""
 		ct.Check(e.visitDead(ctx, t, q, pos, func(x v.DeadLetter) bool {
 			if len(items) == limit {
@@ -5565,7 +5620,7 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 		"destinations": destinations,
 	}
 
-	// Optional runId / eventId 6-state explain!
+	// Explain each event using the lane selected when it was recorded.
 	if runID != "" || eventID != "" {
 		var matchedEvents []v.DeliveryEvent
 		ct.Check(e.visitEvents(ctx, t, &s.Feed, s.Feed.Floor, func(x v.DeliveryEvent) bool {
@@ -5634,7 +5689,10 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 						if dl, isDead := e.findDeadByEvent(ctx, t, q, ev.ID, ev.Sequence, deadPageCache); isDead {
 							putStr(dEntry, "route", dl.Event.Hook)
 							dEntry["state"], dEntry["attempts"], dEntry["lastError"], dEntry["failedAt"] = "dead_lettered", dl.Attempts, dl.Error, dl.FailedAt
+						} else if ev.Sequence <= q.UnverifiedThrough || !hasND && !pendingPolicyEvent(&s.Feed, k, ev.Sequence) {
+							dEntry["state"], dEntry["reason"] = "unknown", "delivery_history_unavailable"
 						} else if !hasND || ev.Sequence > q.Delivery.Ack {
+							putStr(dEntry, "route", migrationRoute(q, ev.Sequence))
 							headKey := k + "\x00" + strconv.Itoa(int(evLane))
 							head, ok := headCache[headKey]
 							if !ok {
@@ -6363,6 +6421,7 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 								dropPages, dropItems = dropPages+1, dropItems+int64(len(items))
 							}
 							if dropPages > 0 {
+								q.UnverifiedThrough = max(q.UnverifiedThrough, q.Pages[dropPages-1].End)
 								q.Pages, q.DeadCount, ndChanged = q.Pages[dropPages:], q.DeadCount-dropItems, true
 							}
 						}

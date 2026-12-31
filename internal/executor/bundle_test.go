@@ -37,6 +37,7 @@ type bundleMockServer struct {
 	client           dynamic.Interface
 	beforeWrite      func(string)
 	beforeRead       func(string)
+	admit            func(key string, body M, dryRun bool) *apierrors.StatusError
 }
 
 func newBundleMockServer(t *testing.T) *bundleMockServer {
@@ -137,6 +138,14 @@ func newBundleMockServer(t *testing.T) *bundleMockServer {
 			}
 			if !dryRun && bm.beforeWrite != nil {
 				bm.beforeWrite(key)
+			}
+			if bm.admit != nil {
+				if err := bm.admit(key, body, dryRun); err != nil {
+					err.ErrStatus.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+					w.WriteHeader(int(err.ErrStatus.Code))
+					_ = json.NewEncoder(w).Encode(err.ErrStatus)
+					return
+				}
 			}
 			existing := bm.objects[key]
 			if r.Method == http.MethodPost && existing != nil {

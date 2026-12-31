@@ -256,6 +256,9 @@ func TestDaemonTargetPrefersTemplateGenerationAndExecWaveIgnoresNodeSelectorInRe
 		"spec":   M{"nodeName": "node-prod", "containers": []any{M{"name": "agent", "image": "img:v2"}}},
 		"status": M{"phase": "Running", "conditions": []any{M{"type": "Ready", "status": "True"}}},
 	}
+	for _, pod := range dm.pods {
+		pod["status"].(M)["containerStatuses"] = []any{M{"name": "agent", "ready": true, "image": "img:v2", "imageID": "img:v2", "state": M{"running": M{}}}}
+	}
 	dm.mu.Unlock()
 
 	db := newSecPropStore()

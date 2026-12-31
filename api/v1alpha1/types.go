@@ -61,6 +61,7 @@ type Action struct {
 	ConfigMap        string             `json:"configMap,omitempty"`
 	Secret           string             `json:"secret,omitempty"`
 	Data             map[string]string  `json:"data,omitempty"`
+	Fields           map[string]any     `json:"fields,omitempty"`
 	Host             string             `json:"host,omitempty"`
 	Path             string             `json:"path,omitempty"`
 	Service          string             `json:"service,omitempty"`
@@ -385,6 +386,7 @@ type Artifact struct {
 	Replicas  int               `json:"replicas"`
 	ConfigMap string            `json:"configMap,omitempty"`
 	Config    map[string]string `json:"config,omitempty"`
+	Fields    map[string]any    `json:"fields,omitempty"`
 
 	PodTemplate *ArtifactPodTemplate `json:"podTemplate,omitempty"`
 }
@@ -443,6 +445,7 @@ type OriginalBackend struct {
 	SelectorDigest string `json:"selectorDigest"`
 }
 type VersionRef struct {
+	PVCIdentityDigest      string           `json:"pvcIdentityDigest,omitempty"`
 	InheritedEnvFromDigest string           `json:"inheritedEnvFromDigest,omitempty"`
 	Template               *TemplateBinding `json:"template,omitempty"`
 	VersionEnv             string           `json:"versionEnv,omitempty"`
@@ -913,10 +916,12 @@ type Redrive struct {
 	Done      bool   `json:"done"`
 }
 type WebhookState struct {
-	Delivery          EventDelivery  `json:"delivery,omitzero"`
-	Pending           int64          `json:"pending,omitempty"`
-	Oldest            time.Time      `json:"oldest,omitzero"`
-	DeadCount         int64          `json:"deadCount,omitempty"`
+	Delivery  EventDelivery `json:"delivery,omitzero"`
+	Pending   int64         `json:"pending,omitempty"`
+	Oldest    time.Time     `json:"oldest,omitzero"`
+	DeadCount int64         `json:"deadCount,omitempty"`
+	// Acknowledgement alone cannot prove delivery through this sequence after history is discarded.
+	UnverifiedThrough int64          `json:"unverifiedThrough,omitempty"`
 	Pages             []DeadPage     `json:"pages,omitempty"`
 	Tail              []DeadLetter   `json:"tail,omitempty"`
 	Transfer          *RouteTransfer `json:"transfer,omitempty"`
@@ -1146,6 +1151,8 @@ type PodVersion struct {
 	ConfigMap string `json:"configMap,omitempty"`
 	Replicas  int    `json:"replicas"`
 	Ready     int    `json:"ready"`
+	// The image and ConfigMap alone cannot identify a Pod with different envFrom references.
+	Unverified bool `json:"-"`
 }
 type RepairStep struct {
 	Resource  Resource `json:"resource"`

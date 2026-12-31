@@ -32,6 +32,12 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 	if accepted.Policy.Telemetry != nil {
 		next.Policy.Telemetry = accepted.Policy.Telemetry.Clone()
 	}
+	if len(accepted.Policy.ReadonlySecretMounts) > 0 {
+		next.Policy.ReadonlySecretMounts = v.CloneSecretMounts(accepted.Policy.ReadonlySecretMounts)
+	}
+	if len(accepted.SecretMounts) > 0 {
+		next.SecretMounts = v.CloneSecretMountBindings(accepted.SecretMounts)
+	}
 	spec := mapAt(prior, "spec", "template", "spec")
 	main := container(prior, app.Container, true)
 	prefix := "spec.template.spec.containers[" + app.Container + "]."
@@ -63,6 +69,7 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 		}
 	}
 	if mount := cfg.Telemetry; mount != nil {
+		c.Ensure(len(accepted.Policy.ReadonlySecretMounts) == 0, templateConflict("cannot replace verified readonlySecretMounts with legacy telemetry"))
 		if old := accepted.Policy.Telemetry; old != nil {
 			c.Ensure(old.Equal(*mount), templateConflict("the verified telemetry mount cannot be changed"))
 		} else {
@@ -79,6 +86,52 @@ func (p *rebaselineCheck) templateAdditions(app v.Application, prior, live *obj)
 			p.add("spec.template.spec.volumes["+mount.VolumeName+"]", "absent", desc)
 			p.add(prefix+"volumeMounts["+mount.VolumeName+"]", "absent", "readOnly "+mount.MountPath)
 		}
+	}
+	if len(cfg.ReadonlySecretMounts) > 0 {
+		acceptedMounts := accepted.Policy.EffectiveSecretMounts()
+		acceptedByVol := make(map[string]v.ReadonlySecretMount, len(acceptedMounts))
+		for _, old := range acceptedMounts {
+			acceptedByVol[old.VolumeName] = old
+		}
+		// Every previously verified mount must remain declared identically.
+		for _, old := range acceptedMounts {
+			found := slices.ContainsFunc(cfg.ReadonlySecretMounts, func(cur v.ReadonlySecretMount) bool {
+				return cur.Equal(old)
+			})
+			c.Ensure(found, templateConflict("verified readonlySecretMounts cannot be removed or modified"))
+		}
+		nextMounts := v.CloneSecretMounts(cfg.ReadonlySecretMounts)
+		nextBindings := make([]v.SecretMountBinding, 0, len(nextMounts))
+		for _, mount := range nextMounts {
+			if _, existed := acceptedByVol[mount.VolumeName]; existed {
+				prevBind, ok := accepted.SecretMountBindingFor(mount.VolumeName)
+				c.Ensure(ok, templateConflict("missing binding for previously verified Secret mount"))
+				nextBindings = append(nextBindings, prevBind)
+				continue
+			}
+			volDig := removeAddition(spec, "volumes", mount.VolumeName)
+			mntDig := removeAddition(main, "volumeMounts", mount.VolumeName)
+			nextBindings = append(nextBindings, v.SecretMountBinding{
+				VolumeName:   mount.VolumeName,
+				SecretName:   mount.SecretName,
+				VolumeDigest: volDig,
+				MountDigest:  mntDig,
+			})
+			desc := "immutable Secret " + mount.SecretName
+			if mount.DefaultMode != nil {
+				desc += fmt.Sprintf(" defaultMode=%04o", *mount.DefaultMode)
+			}
+			if mount.ItemsDigest != "" {
+				desc += " itemsDigest=" + mount.ItemsDigest
+			}
+			p.add("spec.template.spec.volumes["+mount.VolumeName+"]", "absent", desc)
+			p.add(prefix+"volumeMounts["+mount.VolumeName+"]", "absent", "readOnly "+mount.MountPath)
+		}
+		// Migrate cleanly into the generalized multi-mount representation.
+		next.Policy.Telemetry = nil
+		next.SecretUID, next.VolumeDigest, next.MountDigest = "", "", ""
+		next.Policy.ReadonlySecretMounts = nextMounts
+		next.SecretMounts = nextBindings
 	}
 	if cfg.ReviewedDigest != "" {
 		c.Ensure(p.previous.Adopted != nil && c.IsHex64(p.previous.Adopted.CoreDigest),
@@ -140,8 +193,7 @@ func matchesStartupProbe(raw M, probe *v.HTTPStartupProbe) bool {
 	})
 }
 
-func matchesTelemetry(spec M, mainName string, binding *v.TemplateBinding) bool {
-	m := binding.Policy.Telemetry
+func matchesSingleSecretMount(spec M, mainName string, m v.ReadonlySecretMount, bind v.SecretMountBinding) bool {
 	var volume, mount M
 	for _, raw := range at[[]any](spec, "volumes") {
 		item := c.As[M](raw)
@@ -160,12 +212,12 @@ func matchesTelemetry(spec M, mainName string, binding *v.TemplateBinding) bool 
 		}
 	}
 	secret := at[M](volume, "secret")
-	if len(volume) != 2 || secret["secretName"] != m.SecretName || v.Digest(volume) != binding.VolumeDigest {
+	if len(volume) != 2 || secret["secretName"] != m.SecretName || v.Digest(volume) != bind.VolumeDigest {
 		return false
 	}
 	expectedMode := 0644
 	if m.DefaultMode != nil {
-		if !workflow.ValidTelemetryMode(*m.DefaultMode) {
+		if !workflow.ValidSecretMountMode(*m.DefaultMode) {
 			return false
 		}
 		expectedMode = *m.DefaultMode
@@ -188,7 +240,7 @@ func matchesTelemetry(spec M, mainName string, binding *v.TemplateBinding) bool 
 		if !exists {
 			return false
 		}
-		digest, err := workflow.TelemetryItemsDigest(rawItems)
+		digest, err := workflow.SecretMountItemsDigest(rawItems)
 		if err != nil || digest != m.ItemsDigest {
 			return false
 		}
@@ -231,7 +283,26 @@ func matchesTelemetry(spec M, mainName string, binding *v.TemplateBinding) bool 
 		}
 	}
 	return v.JSONEqual(mount, M{"name": m.VolumeName, "readOnly": true, "mountPath": m.MountPath}) &&
-		v.Digest(mount) == binding.MountDigest
+		v.Digest(mount) == bind.MountDigest
+}
+
+func matchesSecretMounts(spec M, mainName string, binding *v.TemplateBinding) bool {
+	mounts := binding.Policy.EffectiveSecretMounts()
+	bindings := binding.EffectiveSecretMountBindings()
+	if len(mounts) == 0 {
+		return true
+	}
+	if len(mounts) != len(bindings) {
+		return false
+	}
+	for i, m := range mounts {
+		bind := bindings[i]
+		if bind.VolumeName != m.VolumeName || bind.SecretName != m.SecretName ||
+			!matchesSingleSecretMount(spec, mainName, m, bind) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
@@ -251,8 +322,8 @@ func matchesTemplate(spec M, mainName string, binding *v.TemplateBinding) bool {
 			return false
 		}
 	}
-	if binding.Policy.Telemetry != nil {
-		return matchesTelemetry(spec, mainName, binding)
+	if len(binding.Policy.EffectiveSecretMounts()) > 0 {
+		return matchesSecretMounts(spec, mainName, binding)
 	}
 	return binding.Policy.StartupProbe != nil || binding.Policy.ExecStartupProbe != nil
 }
@@ -291,40 +362,56 @@ func secretHasProjectedKeys(dep *obj, volumeName string, secret *obj) bool {
 // Keep Secret reads out of the generic managed-resource path. The read is
 // always by declared name. Neither object data nor API error bodies are used
 // in a fingerprint, approval, status or log.
-func (k *Kubernetes) verifyTelemetry(ctx context.Context, t v.Target, b *v.TemplateBinding, dep *obj, pods []obj, proof *rebaselineCheck) bool {
-	m := b.Policy.Telemetry
-	if m == nil {
+func (k *Kubernetes) verifySecretMounts(ctx context.Context, t v.Target, b *v.TemplateBinding, dep *obj, pods []obj, proof *rebaselineCheck) bool {
+	mounts := b.Policy.EffectiveSecretMounts()
+	if len(mounts) == 0 {
 		return true
 	}
-	if !workflow.Subdomain(m.SecretName) {
+	bindings := b.EffectiveSecretMountBindings()
+	if len(mounts) != len(bindings) {
 		return false
 	}
 	client := k.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(t.Namespace)
-	secret, err := client.Get(ctx, m.SecretName, metav1.GetOptions{})
-	if err != nil || secret == nil || del(secret) || uid(secret) == "" || secret.GetName() != m.SecretName ||
-		secret.GetNamespace() != t.Namespace || secret.Object["immutable"] != true || secret.GetResourceVersion() == "" {
-		return false
-	}
-	if m.ItemsDigest != "" && !secretHasProjectedKeys(dep, m.VolumeName, secret) {
-		return false
-	}
-	if proof != nil {
-		proof.track(secret)
-		if proof.reconcile && c.Deref(proof.previous.Template).Policy.Telemetry == nil {
-			// A fresh Secret cannot prove what an older Pod mounted. The API
-			// exposes timestamps at second precision, so ties need external evidence.
-			created := secret.GetCreationTimestamp()
-			for i := range pods {
-				if started := pods[i].GetCreationTimestamp(); !started.IsZero() && created.Unix() > started.Unix() {
-					return false
+	for i, m := range mounts {
+		if !workflow.Subdomain(m.SecretName) {
+			return false
+		}
+		secret, err := client.Get(ctx, m.SecretName, metav1.GetOptions{})
+		if err != nil || secret == nil || del(secret) || uid(secret) == "" || secret.GetName() != m.SecretName ||
+			secret.GetNamespace() != t.Namespace || secret.Object["immutable"] != true || secret.GetResourceVersion() == "" {
+			return false
+		}
+		if m.ItemsDigest != "" && !secretHasProjectedKeys(dep, m.VolumeName, secret) {
+			return false
+		}
+		expectedUID := bindings[i].SecretUID
+		if proof != nil {
+			proof.track(secret)
+			_, alreadyBound := c.Deref(proof.previous.Template).SecretMountBindingFor(m.VolumeName)
+			if proof.reconcile && !alreadyBound {
+				// A fresh Secret cannot prove what an older Pod mounted. The API
+				// exposes timestamps at second precision, so ties need external evidence.
+				created := secret.GetCreationTimestamp()
+				for j := range pods {
+					if started := pods[j].GetCreationTimestamp(); !started.IsZero() && created.Unix() > started.Unix() {
+						return false
+					}
+				}
+				if expectedUID == "" {
+					expectedUID = uid(secret)
+					if len(b.SecretMounts) > i {
+						b.SecretMounts[i].SecretUID = expectedUID
+					} else if b.Policy.Telemetry != nil {
+						b.SecretUID = expectedUID
+					}
 				}
 			}
-			if b.SecretUID == "" {
-				b.SecretUID = uid(secret)
-			}
+		}
+		if uid(secret) != expectedUID {
+			return false
 		}
 	}
-	return uid(secret) == b.SecretUID
+	return true
 }
 
 func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.VersionRef, mainName string, dep *obj, pods []obj, report *stableCheck, proof *rebaselineCheck) {
@@ -333,6 +420,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 		return
 	}
 	valid := dep != nil
+	hasMounts := len(b.Policy.EffectiveSecretMounts()) > 0
 	if valid && b.ReviewedDigest != "" {
 		_, depReviewed, depExec, err := workflow.SplitDeploymentTemplate(mapAt(dep, "spec"), mainName, ref.VersionEnv)
 		depPodReviewed, depPodExec, perr := workflow.ReviewedPodDigest(mapAt(dep, "spec", "template", "spec"), mainName, ref.VersionEnv)
@@ -341,8 +429,8 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 			depReviewed == b.Policy.ReviewedDigest &&
 			depExec == b.HasExecStartupProbe &&
 			depPodExec == b.HasExecStartupProbe
-		if valid && b.Policy.Telemetry != nil {
-			valid = matchesTelemetry(mapAt(dep, "spec", "template", "spec"), mainName, b)
+		if valid && hasMounts {
+			valid = matchesSecretMounts(mapAt(dep, "spec", "template", "spec"), mainName, b)
 		}
 		depMain := podContainer(&obj{Object: mapAt(dep, "spec", "template", "spec")}, mainName, "containers")
 		hasStartupProbe := b.HasExecStartupProbe || depMain != nil && depMain["startupProbe"] != nil
@@ -350,8 +438,8 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 			pod := &pods[i]
 			podReviewed, podExec, podErr := workflow.ReviewedPodDigest(mapAt(pod, "spec"), mainName, ref.VersionEnv)
 			valid = valid && podErr == nil && podReviewed == depPodReviewed && podExec == b.HasExecStartupProbe
-			if valid && b.Policy.Telemetry != nil {
-				valid = matchesTelemetry(mapAt(pod, "spec"), mainName, b)
+			if valid && hasMounts {
+				valid = matchesSecretMounts(mapAt(pod, "spec"), mainName, b)
 			}
 			if hasStartupProbe && (proof != nil || !del(pod)) {
 				status := podContainer(pod, mainName, "status", "containerStatuses")
@@ -375,7 +463,7 @@ func (k *Kubernetes) verifyTemplate(ctx context.Context, t v.Target, ref v.Versi
 			}
 		}
 	}
-	if valid && k.verifyTelemetry(ctx, t, b, dep, pods, proof) {
+	if valid && k.verifySecretMounts(ctx, t, b, dep, pods, proof) {
 		return
 	}
 	if proof != nil {
@@ -658,6 +746,12 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 		if nextTemplate.Policy.Telemetry != nil {
 			nextTemplate.Policy.Telemetry = nextTemplate.Policy.Telemetry.Clone()
 		}
+		if len(nextTemplate.Policy.ReadonlySecretMounts) > 0 {
+			nextTemplate.Policy.ReadonlySecretMounts = v.CloneSecretMounts(nextTemplate.Policy.ReadonlySecretMounts)
+		}
+		if len(nextTemplate.SecretMounts) > 0 {
+			nextTemplate.SecretMounts = v.CloneSecretMountBindings(nextTemplate.SecretMounts)
+		}
 		nextTemplate.Policy.StartupProbe = nil
 		nextTemplate.Policy.ExecStartupProbe = nil
 		nextTemplate.ProbeDigest = ""
@@ -699,11 +793,13 @@ func (k *Kubernetes) InspectAdoptedDrift(ctx context.Context, app v.Application,
 			k.verifyEndpoints(ctx, app.Target, svc, liveReplicas, ready, wantPorts, nil)
 			svcs = append(svcs, svc)
 		}
-		if tel := nextTemplate.Policy.Telemetry; tel != nil {
+		if binds := nextTemplate.EffectiveSecretMountBindings(); len(binds) > 0 {
 			secClient := k.Client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(app.Target.Namespace)
-			sec, gerr := secClient.Get(ctx, tel.SecretName, metav1.GetOptions{})
-			c.Ensure(gerr == nil && sec != nil && !del(sec) && uid(sec) == nextTemplate.SecretUID, drift(depRes, "telemetry Secret unverified"))
-			revisions["Secret/"+sec.GetName()] = v.Digest([]any{uid(sec), sec.GetResourceVersion()})
+			for _, bind := range binds {
+				sec, gerr := secClient.Get(ctx, bind.SecretName, metav1.GetOptions{})
+				c.Ensure(gerr == nil && sec != nil && !del(sec) && uid(sec) == bind.SecretUID, drift(depRes, "read-only Secret mount unverified"))
+				revisions["Secret/"+sec.GetName()] = v.Digest([]any{uid(sec), sec.GetResourceVersion()})
+			}
 		}
 		if ref.ConfigMap != "" {
 			c.Ensure(cfgObj != nil && matchesConfig(cfgObj, ref.ConfigDigest), drift(res("ConfigMap", ref.ConfigMap), "adopted ConfigMap mismatch"))

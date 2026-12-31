@@ -237,7 +237,7 @@ AgentCD seeds a **new** Deployment from the version's `replicas`. Existing slots
 
 Blue-green releases check the main container image and configuration references on the actual backend Pods. Shared `envFrom` references inherited at adoption are tracked by reference. The original owner manages the external data. For older records with extra references and no evidence of inheritance, verify their origin before rebaselining. A paused Deployment cannot qualify as a ready backend. Before restoring an adopted slot's HPA or Service, rollback checks the Pods matched by the original selector, their readiness and the UID and content of the versioned ConfigMap.
 
-Before retargeting HPA or KEDA, AgentCD checks the production Services, candidate Pods and versioned configuration again. Rollback checks the destination slot and Service identities before making changes. If a new candidate ConfigMap is retained, AgentCD restores production traffic before checking that ConfigMap. A same-name replacement is preserved and reported as drift.
+At release gates and before retargeting HPA or KEDA, AgentCD rechecks each production Service's type, public ports, target ports and `publishNotReadyAddresses`, along with the candidate Pods and versioned configuration. If a live Pod's `envFrom` differs from the template, AgentCD cannot confirm the version for that group of Pods. Rollback checks the destination slot and Service identities before making changes. If a new candidate ConfigMap is retained, AgentCD restores production traffic before checking that ConfigMap. A same-name replacement is preserved and reported as drift.
 
 The main container of a Deployment, StatefulSet or DaemonSet must be running and ready, with a reported image and image ID. Observed generations on the Pod and its Ready condition must be current when present. A conflicting runtime image blocks promotion. A local image ID alone cannot prove the manifest identity because a platform image and its multi-platform index can have different digests. Patrol reports differences and omits an unverified version when runtime evidence is missing or versioned configuration has changed.
 
@@ -253,9 +253,11 @@ AgentCD rechecks prior progress before advancing a partition or wave. If a Daemo
 
 For a StatefulSet with `spec.ordinals.start: 7` and three replicas, `partitions: [2, 0]` updates Pod 9 first, then Pods 8 and 7. The partition counts the replicas held back. Pod and PVC names use the actual ordinals.
 
-Install the CRD and wait for Kubernetes to serve the required version before planning a custom resource. AgentCD looks up the exact group, version and kind (GVK), including the resource plural and scope. An Operator delivery must use a namespaced resource in the application namespace.
+Install the CRD and wait for Kubernetes to serve the required version before planning an Operator application. AgentCD looks up the exact group, version and kind (GVK), including the resource plural and scope. An Operator delivery must use a namespaced resource in the application namespace.
 
 A ManifestBundle can include cluster-scoped resources if the GVK is explicitly allowed and the controller has the required permissions. Omit `metadata.namespace` for these resources. Namespaced objects default to the target namespace and must fall within the namespace allowlist. Each combination of namespace, kind and name has one binding. You can upgrade the API version within the same group across releases. A second object with the same binding key is rejected, even across API groups.
+
+On first delivery, a ManifestBundle may include a Namespace or CRD and its dependent objects. If a server-side dry-run cannot proceed because that namespace or custom API does not yet exist, the preview marks the dependent object with `deferredDryRun: true` and a warning. Its digest covers only the submitted manifest. The executor waits for the Namespace to become active or the CRD to be established, then runs the server-side dry-run before writing the dependent object. An admission failure leaves the new Namespace or CRD in place. Permission denials still block delivery.
 
 Use `bundle_inspect(view=live)` to compare `gvk`, `namespace`, UID and manifest digest for each managed object. An empty namespace denotes cluster scope.
 
@@ -274,7 +276,9 @@ If a declaration or binding changes after retirement commits, `agent_inbox(view=
 
 ## ManifestBundle readiness and rollback cleanup
 
-With `waitReady` enabled, adoption checks current health at preview and again at execution. If it returns `BUNDLE_UNHEALTHY`, wait for recovery and preview again. Delivery rechecks identity, ownership and managed content during readiness checks and after pruning. Custom conditions cannot override a failed Job. Create previews normalize Kubernetes-generated Job selector IDs and randomized Pod service account volume names. User-defined selectors and volumes still participate in the comparison.
+With `waitReady` enabled, adoption checks current health at preview and again at execution. If it returns `BUNDLE_UNHEALTHY`, wait for recovery and preview again. Delivery rechecks identity, ownership and managed content during readiness checks and after pruning. Custom conditions cannot override a failed Job. A Pod's `Ready` condition must also report a current `observedGeneration` when present. Clusters serving `v1beta1` Gateway or HTTPRoute resources use the same readiness checks as `v1`.
+
+AgentCD checks the first write and any recovered write against the preview. If admission changes the approved content, the run pauses with `RESOURCE_DRIFT` before pruning or promoting the candidate. Inspect the live object and preview again. Create previews normalize automatically allocated Service IPs and ports, Job selector IDs and randomized Pod service account volume names. User-specified values still participate in the comparison. Patrol reports missing declared `metadata.finalizers` and ignores changes in their order.
 
 Approval summaries identify each object by GVK, namespace and name. Cleanup rechecks live ownership and stops if a controller owner has appeared. A Deployment's automatic revision annotation alone does not constitute drift. Review older digests that no longer match exactly before retrying. After a partial write, a retry inherits creation evidence only for the same binding and object UID.
 

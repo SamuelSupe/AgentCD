@@ -26,6 +26,7 @@ import (
 
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/contract"
+	"agentcd/internal/egress"
 	"agentcd/internal/telemetry"
 	"agentcd/internal/workflow"
 )
@@ -38,10 +39,8 @@ const (
 )
 
 type (
-	IPResolver interface {
-		LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
-	}
-	Source struct {
+	IPResolver = egress.IPResolver
+	Source     struct {
 		VerifyOnly     bool     `json:"verifyOnly,omitempty"`
 		Target         v.Target `json:"target"`
 		Repository     string   `json:"repository"`
@@ -112,15 +111,6 @@ type (
 		Layers    []descriptor `json:"layers"`
 		Manifests []descriptor `json:"manifests"`
 	}
-)
-
-var (
-	awsIPv6IMDS       = netip.MustParseAddr("fd00:ec2::254")
-	alibabaIPv4IMDS   = netip.MustParseAddr("100.100.100.200")
-	ipv4Broadcast     = netip.MustParseAddr("255.255.255.255")
-	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
-	alwaysBlockedIPs  = []netip.Prefix{netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001::/32"), netip.MustParsePrefix("2002::/16")}
-	privateSpecialIPs = []netip.Prefix{netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 )
 
 // parseNextLink parses RFC 8288 Link header(s) and returns the URI of the first
@@ -242,117 +232,26 @@ func isIdx(m string) bool { return m == ociIndex || m == dockerList }
 func headerOK(h http.Header, k, w string) bool {
 	return len(h.Values(k)) == 0 || len(h.Values(k)) == 1 && h.Get(k) == w
 }
-func validHostPattern(h string) bool {
-	if len(h) == 0 || len(h) > 253 || strings.ContainsAny(h, " \t\r\n/:*@?#\\") {
-		return false
-	}
-	if strings.HasPrefix(h, ".") {
-		sub := h[1:]
-		return workflow.Subdomain(sub) && strings.Contains(sub, ".")
-	}
-	return workflow.Subdomain(h)
-}
+func validHostPattern(h string) bool { return egress.ValidHostPattern(h) }
 func hostMatchesList(host string, list []string) bool {
-	h := strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, pat := range list {
-		p := strings.ToLower(strings.TrimSuffix(pat, "."))
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(p, ".") {
-			if strings.HasSuffix(h, p) && len(h) > len(p) {
-				return true
-			}
-		} else if h == p {
-			return true
-		}
-	}
-	return false
+	return egress.HostMatchesList(host, list)
 }
-func ipInPrefixes(ip netip.Addr, list []netip.Prefix) bool {
-	return slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(ip) })
-}
-func defaultBlockedIPs(podIP string) []netip.Addr {
-	var blocked []netip.Addr
-	for _, raw := range []string{os.Getenv("KUBERNETES_SERVICE_HOST"), podIP} {
-		if ip, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
-			ip = ip.Unmap()
-			if !slices.Contains(blocked, ip) {
-				blocked = append(blocked, ip)
-			}
-		}
+func defaultBlockedIPs(podIP string) []netip.Addr { return egress.DefaultBlockedIPs(podIP) }
+func (c *client) egressPolicy() egress.Policy {
+	return egress.Policy{
+		BlockedIPs:    c.blockedIPs,
+		AllowLoopback: c.allowLoopback || c.source.PlainHTTP,
+		Resolver:      c.resolver,
 	}
-	return blocked
+}
+func (c *client) allowPrivateEgress() bool {
+	return c.source.CAFile != "" || c.source.PlainHTTP
 }
 func (c *client) checkEgressIP(ip netip.Addr) error {
-	if !ip.IsValid() || ip.Zone() != "" {
-		return errors.New("egress_blocked_ip")
-	}
-	ip = ip.Unmap()
-	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip == awsIPv6IMDS || ip == alibabaIPv4IMDS || ip == ipv4Broadcast || ipInPrefixes(ip, alwaysBlockedIPs) {
-		return errors.New("egress_blocked_ip")
-	}
-	if ip.Is4() && ip.As4()[0] == 0 {
-		return errors.New("egress_blocked_ip")
-	}
-	if slices.Contains(c.blockedIPs, ip) {
-		return errors.New("egress_blocked_control_plane")
-	}
-	allowLoopback := c.allowLoopback || c.source.PlainHTTP
-	if ip.IsLoopback() && !allowLoopback {
-		return errors.New("egress_blocked_loopback")
-	}
-	allowPrivate := c.source.CAFile != "" || c.source.PlainHTTP
-	if !allowPrivate && (ip.IsPrivate() || cgnatPrefix.Contains(ip) || ipInPrefixes(ip, privateSpecialIPs)) {
-		return errors.New("egress_blocked_private")
-	}
-	return nil
+	return c.egressPolicy().CheckIP(ip, c.allowPrivateEgress())
 }
 func (c *client) egressDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, errors.New("egress_invalid_addr")
-	}
-	var ips []netip.Addr
-	if parsed, perr := netip.ParseAddr(host); perr == nil {
-		ips = []netip.Addr{parsed.Unmap()}
-	} else {
-		resolver := c.resolver
-		if resolver == nil {
-			resolver = net.DefaultResolver
-		}
-		resolved, lerr := resolver.LookupIPAddr(ctx, host)
-		if lerr != nil || len(resolved) == 0 {
-			return nil, errors.New("egress_dns_failed")
-		}
-		ips = make([]netip.Addr, 0, len(resolved))
-		for _, r := range resolved {
-			if addrIP, ok := netip.AddrFromSlice(r.IP); ok {
-				if r.Zone != "" {
-					addrIP = addrIP.WithZone(r.Zone)
-				}
-				ips = append(ips, addrIP.Unmap())
-			}
-		}
-		if len(ips) == 0 {
-			return nil, errors.New("egress_dns_failed")
-		}
-	}
-	for _, ip := range ips {
-		if err := c.checkEgressIP(ip); err != nil {
-			return nil, err
-		}
-	}
-	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
-	var lastErr error
-	for _, ip := range ips {
-		conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-		if derr == nil {
-			return conn, nil
-		}
-		lastErr = derr
-	}
-	return nil, cmp.Or(lastErr, errors.New("egress_dial_failed"))
+	return c.egressPolicy().DialContext(c.allowPrivateEgress())(ctx, network, addr)
 }
 func (c *client) nowUTC() time.Time {
 	if c.now != nil {

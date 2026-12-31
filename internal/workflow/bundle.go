@@ -117,16 +117,7 @@ func validateBundleConditions(conditions []v.CRCondition) error {
 	}
 	seen := map[string]bool{}
 	for _, cond := range conditions {
-		path := cond.Path
-		// Allow a named Kubernetes condition in addition to scalar status paths.
-		if rest, ok := strings.CutPrefix(path, ".status.conditions[type="); ok {
-			name, suffix, found := strings.Cut(rest, "].")
-			if !found || strings.Contains(name, ".") || !ValidCRFieldPath(".status."+name, ".status.") || len(path) > 256 {
-				return Invalid("invalid Bundle condition selector %q", path)
-			}
-			path = ".status." + suffix
-		}
-		if seen[cond.Path] || !ValidCRFieldPath(path, ".status.") || outRange(len(cond.Equals), 1, 256) || strings.ContainsAny(cond.Equals, "\x00\r\n") {
+		if seen[cond.Path] || !validConditionPath(cond.Path) || outRange(len(cond.Equals), 1, 256) || strings.ContainsAny(cond.Equals, "\x00\r\n") {
 			return Invalid("invalid or duplicate Bundle condition %q", cond.Path)
 		}
 		seen[cond.Path] = true

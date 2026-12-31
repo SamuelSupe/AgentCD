@@ -80,8 +80,10 @@ agentctl notification control shop/shipping -f notif-change.json
 ```
 
 - `notification_preview` (`read` only) dry-runs policy matching for any managed or standalone target, reporting match tiers (`exact`, `label`, `wildcard`), secret availability (`ready`, `secret_unavailable`, `unconfigured`), excluded policies and warnings without exposing credentials.
-- `notification_status` (`read` + `delivery`) inspects per-destination cursors, pending counts and dead letters, or explains exact outcomes for a specific `--run-id` or `--event-id` across `no_matching_policy`, `filtered`, `pending`, `delivered`, `failed` and `dead_lettered`.
-- `notification_control` (`read` + `delivery`) isolates, replays or migrates one `(target, policy, destination, lane)` idempotently using exact `fromRoute` and `toRoute` fingerprints and a `reason`, without affecting or replaying any sibling destination.
+- `notification_status` (`read` + `delivery`) inspects per-destination cursors, pending counts and dead letters, or explains exact outcomes for a specific `--run-id` or `--event-id` across `no_matching_policy`, `filtered`, `pending`, `delivered`, `failed`, `dead_lettered` and `unknown`. When dead-letter history expires or the delivery record is retired, `unknown` with `reason=delivery_history_unavailable` indicates that the cursor alone cannot prove success. An unreadable archive returns an error.
+- `notification_control` (`read` + `delivery`) isolates, replays or migrates one `(target, policy, destination, lane)` idempotently using exact `fromRoute` and `toRoute` fingerprints and a `reason`, without affecting or replaying any sibling destination. If the receiver changes again, pending events covered by the migration are quarantined against the confirmed destination fingerprint. Confirm the receiver before replaying them.
+
+A target can match up to eight active destinations. During policy rotation, retired destinations retain their cursors until their backlog drains. A transient error reading an application or bundle declaration leaves event routing available for retry.
 
 If a Secret was unavailable before the first delivery, automatic isolation (`RouteUnavailable`) or manual isolation (`OperatorIsolated`) can leave a dead letter without `event.hook`. Restore the Secret and verify the destination's current `route` in `notification_status`. Use `mode=replay` with that fingerprint in both `fromRoute` and `toRoute` and the exact `eventId`. Bulk replay and migration skip unbound events. A failed replay retains the confirmed fingerprint for subsequent recovery.
 
@@ -235,4 +237,4 @@ Leases must remain valid through reauthorization. After `ASSIGNMENT_CHANGED` or 
 
 Rollback checks `rollback`, `rollbackCreated` when necessary, resource permissions, control, ownership and recovery prerequisites. A closed forward window, missing forward approval or failed registry check alone cannot veto a recovery attempt. Take over if necessary. Preserve service when backend readiness is uncertain. Fix the cause, resume and verify execution, stable generation, actual Pod images and external business evidence.
 
-See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.2.1/test/e2e/autonomy.py) and [verification](verification.md).
+See the [isolated tests](https://github.com/SamuelSupe/AgentCD/blob/v1.2.2/test/e2e/autonomy.py) and [verification](verification.md).

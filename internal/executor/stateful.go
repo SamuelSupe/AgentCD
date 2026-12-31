@@ -178,7 +178,7 @@ func podMatchesVersion(pod *obj, name, image, config string) bool {
 
 // Workload status can lag a Pod deletion or restart. Count each expected
 // ordinal or scheduled node once, using the Pods owned by this workload UID.
-func workloadPodIssue(workload *obj, pods []obj) string {
+func (k *Kubernetes) workloadPodIssue(workload *obj, pods []obj) string {
 	daemon := workload.GetKind() == "DaemonSet"
 	want, revision := stsReplicas(workload), textAt(workload, "status", "currentRevision")
 	if daemon {
@@ -188,12 +188,16 @@ func workloadPodIssue(workload *obj, pods []obj) string {
 		return fmt.Sprintf("expected %d Pods, found %d", want, len(pods))
 	}
 	start := integer(workload, "spec", "ordinals", "start")
+	now := k.now()
 	seen := make(map[string]bool, len(pods))
 	for i := range pods {
 		pod := &pods[i]
 		key := pod.GetName()
 		if daemon {
 			key = textAt(pod, "spec", "nodeName")
+			if !daemonPodAvailable(pod, integer(workload, "spec", "minReadySeconds"), now) {
+				return "unavailable DaemonSet Pod " + pod.GetName()
+			}
 		} else if ordinal, ok := statefulPodOrdinal(workload.GetName(), key); !ok || ordinal < start || ordinal >= start+want {
 			return "unexpected StatefulSet ordinal for Pod " + key
 		}
@@ -208,8 +212,8 @@ func workloadPodIssue(workload *obj, pods []obj) string {
 	return ""
 }
 
-func stablePodIssue(workload *obj, pods []obj, app v.Application, ref v.VersionRef) string {
-	if issue := workloadPodIssue(workload, pods); issue != "" {
+func (k *Kubernetes) stablePodIssue(workload *obj, pods []obj, app v.Application, ref v.VersionRef) string {
+	if issue := k.workloadPodIssue(workload, pods); issue != "" {
 		return issue
 	}
 	for i := range pods {
@@ -307,6 +311,9 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 		statusUpdatedOK = false
 	}
 	ready := genOK && updateRev != "" && statusReplicasOK && statusUpdatedOK && int64(len(pods)) == replicas && updatedReady == expectedUpdated && untouchedReady == expectedUntouched
+	if ready {
+		k.verifyStatefulPVCs(ctx, t, o, pods)
+	}
 
 	facts := M{
 		"name":               o.GetName(),
@@ -340,7 +347,9 @@ func (k *Kubernetes) verifyStatefulAdvance(ctx context.Context, t *Task, o *obj)
 		// need not have reached status yet, but the original Pods must be ready.
 		if ref := t.Release.Stable; ref != nil {
 			app := v.Application{Container: t.ApplicationContainer}
-			issue := stablePodIssue(o, k.statefulPods(ctx, t.Target, o), app, *ref)
+			pods := k.statefulPods(ctx, t.Target, o)
+			k.verifyStatefulPVCs(ctx, t, o, pods)
+			issue := k.stablePodIssue(o, pods, app, *ref)
 			c.Ensure(issue == "", drift(r, issue))
 		}
 		return
@@ -366,9 +375,10 @@ func (k *Kubernetes) execStatefulReady(ctx context.Context, t *Task) {
 	Succeed(&t.Op, result)
 }
 
-// listStatefulPVCs performs a strictly read-only inventory of PVCs bound to a StatefulSet.
-func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj, pods []obj) []string {
-	expected := map[string]bool{}
+// Only claims referenced by this StatefulSet's active ordinals and volumes
+// participate. Retained claims from scaled-down ordinals are unrelated.
+func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj, pods []obj) ([]string, string) {
+	claims := map[string]string{}
 	replicas := stsReplicas(sts)
 	start := integer(sts, "spec", "ordinals", "start")
 	stsName := sts.GetName()
@@ -376,37 +386,72 @@ func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj,
 		if tpl := c.As[M](raw); tpl != nil {
 			if tplName := at[string](at[M](tpl, "metadata"), "name"); tplName != "" {
 				for index := range replicas {
-					expected[fmt.Sprintf("%s-%s-%d", tplName, stsName, start+index)] = true
+					claims[fmt.Sprintf("%s-%s-%d", tplName, stsName, start+index)] = ""
 				}
 			}
 		}
 	}
-	for i := range pods {
-		for _, raw := range sliceAt(&pods[i], "spec", "volumes") {
+	collect := func(volumes []any) {
+		for _, raw := range volumes {
 			if pvc := at[M](c.As[M](raw), "persistentVolumeClaim"); pvc != nil {
 				if claim := at[string](pvc, "claimName"); claim != "" {
-					expected[claim] = true
+					claims[claim] = ""
 				}
 			}
 		}
 	}
-	if len(expected) == 0 {
-		return nil
+	collect(sliceAt(sts, "spec", "template", "spec", "volumes"))
+	for i := range pods {
+		collect(sliceAt(&pods[i], "spec", "volumes"))
 	}
-	list, err := k.client(t, "PersistentVolumeClaim").List(ctx, metav1.ListOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
+	if len(claims) == 0 {
+		return nil, v.Digest(claims)
 	}
-	c.Check(err)
-	var bound []string
+	list := c.Must(k.client(t, "PersistentVolumeClaim").List(ctx, metav1.ListOptions{}))
 	for i := range list.Items {
 		pvc := &list.Items[i]
-		if expected[pvc.GetName()] && !del(pvc) {
-			bound = append(bound, pvc.GetName())
+		if _, expected := claims[pvc.GetName()]; expected && !del(pvc) {
+			claims[pvc.GetName()] = uid(pvc)
 		}
 	}
-	slices.Sort(bound)
-	return slices.Compact(bound)
+	for _, id := range claims {
+		if id == "" {
+			return nil, ""
+		}
+	}
+	return slices.Sorted(maps.Keys(claims)), v.Digest(claims)
+}
+
+func (k *Kubernetes) pinStatefulPVCs(ctx context.Context, p *v.Preview, sts *obj) {
+	_, digest := k.listStatefulPVCs(ctx, p.Target, sts, k.statefulPods(ctx, p.Target, sts))
+	stable := p.Release.Stable
+	c.Ensure(digest != "" && (stable == nil || stable.PVCIdentityDigest == "" || stable.PVCIdentityDigest == digest), drift(res("StatefulSet", sts.GetName()), "PVC missing, deleting or replaced"))
+	p.Release.Candidate.PVCIdentityDigest = digest
+	if stable != nil && stable.PVCIdentityDigest == "" {
+		// An older record has no historical proof. Bind the reviewed live
+		// identities for this release and its undo, leaving the source intact.
+		previous := *stable
+		previous.PVCIdentityDigest = digest
+		p.Release.Stable = &previous
+	}
+}
+
+func (k *Kubernetes) verifyStatefulPVCs(ctx context.Context, t *Task, sts *obj, pods []obj) {
+	if t.Release == nil {
+		return
+	}
+	want := t.Release.Candidate.PVCIdentityDigest
+	if t.Release.Stable != nil && t.Release.Stable.PVCIdentityDigest != "" {
+		want = t.Release.Stable.PVCIdentityDigest
+	}
+	if want == "" {
+		return // In-flight release persisted before PVC identity tracking.
+	}
+	if pods == nil {
+		pods = k.statefulPods(ctx, t.Target, sts)
+	}
+	_, got := k.listStatefulPVCs(ctx, t.Target, sts, pods)
+	c.Ensure(got == want, drift(res("StatefulSet", sts.GetName()), "PVC missing, deleting or replaced"))
 }
 
 func (k *Kubernetes) statefulAdoptionCandidate(ctx context.Context, app v.Application) (*v.AdoptionCandidate, error) {
@@ -478,11 +523,12 @@ func (k *Kubernetes) inspectStatefulAdoption(ctx context.Context, app v.Applicat
 	}
 
 	pods := k.statefulPods(ctx, t, sts)
-	issue := stablePodIssue(sts, pods, app, ref)
+	issue := k.stablePodIssue(sts, pods, app, ref)
 	c.Ensure(issue == "", adoptErr(r, issue))
 
 	// Strictly read-only PVC inventory (never mutated or deleted).
-	state.ReadOnlyPVCs = k.listStatefulPVCs(ctx, t, sts, pods)
+	state.ReadOnlyPVCs, ref.PVCIdentityDigest = k.listStatefulPVCs(ctx, t, sts, pods)
+	c.Ensure(ref.PVCIdentityDigest != "", adoptErr(r, "expected PVC missing or deleting"))
 	ref.Adopted = state
 	return ref
 }
@@ -514,7 +560,12 @@ func (k *workloadView) checkStatefulStable(ctx context.Context, app v.Applicatio
 		c.Ensure(textAt(o, "spec", "serviceName") == app.Workload.ServiceName, drift(r, "StatefulSet serviceName drifted"))
 	}
 	c.Ensure(stsStableReady(o), drift(r, "stable StatefulSet is not ready"))
-	issue := stablePodIssue(o, k.statefulPods(ctx, t, o), app, ref)
+	pods := k.statefulPods(ctx, t, o)
+	if ref.PVCIdentityDigest != "" {
+		_, digest := k.listStatefulPVCs(ctx, t, o, pods)
+		c.Ensure(digest == ref.PVCIdentityDigest, drift(r, "PVC missing, deleting or replaced"))
+	}
+	issue := k.stablePodIssue(o, pods, app, ref)
 	c.Ensure(issue == "", drift(r, issue))
 }
 
@@ -547,13 +598,20 @@ func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Applicatio
 	x.diff(!stsStableReady(o), r, o, "readiness", "ready", "not ready", false, true)
 	x.observeConfig(ctx)
 
-	x.runningStatefulPods(r, o, k.statefulPods(ctx, app.Target, o))
+	pods := k.statefulPods(ctx, app.Target, o)
+	x.runningStatefulPods(r, o, pods)
+	if ref.PVCIdentityDigest != "" {
+		if _, digest := k.listStatefulPVCs(ctx, app.Target, o, pods); digest != ref.PVCIdentityDigest {
+			x.diff(true, r, o, "pvcIdentity", ref.PVCIdentityDigest, digest, false, false)
+			x.ObservedVersion, x.Health, x.ready = "", "Unhealthy", false
+		}
+	}
 	x.Status = c.Pick(x.Status == "Healthy", x.Health, x.Status)
 	return x
 }
 
 func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, pods []obj) {
-	if issue := workloadPodIssue(workload, pods); issue != "" {
+	if issue := x.k.workloadPodIssue(workload, pods); issue != "" {
 		x.diff(true, r, workload, "runningPodReadiness", "all expected Pods ready", issue, false, true)
 		x.ready = false
 	}

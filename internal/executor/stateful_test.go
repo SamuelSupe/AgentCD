@@ -491,7 +491,7 @@ func TestStatefulNonzeroStartUsesRelativePartitionAndAbsoluteClaims(t *testing.T
 		name := fmt.Sprintf("data-redis-%d", ord)
 		ms.pvcs[name] = M{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": M{"name": name, "namespace": "data", "uid": name}}
 	}
-	if claims := k.listStatefulPVCs(t.Context(), task.Target, sts, nil); !slices.Equal(claims, []string{"data-redis-7", "data-redis-8", "data-redis-9"}) {
+	if claims, digest := k.listStatefulPVCs(t.Context(), task.Target, sts, nil); digest == "" || !slices.Equal(claims, []string{"data-redis-7", "data-redis-8", "data-redis-9"}) {
 		t.Fatalf("claimed stale PVCs or missed current claims: %v", claims)
 	}
 	if facts, ok := k.checkStatefulPartitionReady(t.Context(), task, sts); !ok {
@@ -579,6 +579,51 @@ func TestStatefulAdoptionRecordsReadOnlyPVCsAndChecksStable(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, ref)
 	if err != nil || obs.Status != "Healthy" || obs.ObservedVersion != "v1.0.0" {
 		t.Fatalf("ObserveStable unexpected: obs=%+v err=%v", obs, err)
+	}
+	// The first reviewed release after upgrade supplies evidence for both
+	// directions without rewriting the older adoption.
+	legacy := ref
+	legacy.PVCIdentityDigest = ""
+	preview := &v.Preview{Target: target, Release: &v.ReleaseRecord{Stable: &legacy}}
+	sts := mustUnstructured(ms.sts)
+	k.pinStatefulPVCs(t.Context(), preview, sts)
+	if ref.PVCIdentityDigest == "" || legacy.PVCIdentityDigest != "" || preview.Release.Candidate.PVCIdentityDigest != ref.PVCIdentityDigest || preview.Release.Stable.PVCIdentityDigest != ref.PVCIdentityDigest {
+		t.Fatalf("failed to pin the legacy release and rollback to the reviewed PVCs: %+v", preview.Release)
+	}
+	ms.mu.Lock()
+	claim := ms.pvcs["data-redis-1"]
+	delete(ms.pvcs, "data-redis-1")
+	ms.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, ref); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("stable check accepted missing PVC: %v", err)
+	}
+	ms.mu.Lock()
+	ms.pvcs["data-redis-1"] = claim
+	meta := claim["metadata"].(M)
+	previous := meta["uid"]
+	meta["uid"] = "new-uid"
+	ms.mu.Unlock()
+	undo := &Task{Target: target, Release: preview.Release, InRestore: true}
+	assertCode(t, c.Try(func() { k.verifyStatefulPVCs(t.Context(), undo, sts, nil) }), "RESOURCE_DRIFT")
+	// A task already in flight at upgrade has no historical PVC UIDs.
+	// It still has to satisfy the approved image and all readiness gates.
+	preUpgrade := &Task{
+		Target:  target,
+		Action:  v.Action{Type: "statefulReady", Name: "redis", Container: "redis", Partition: new(0), Replicas: new(3), Image: imgV1},
+		Release: &v.ReleaseRecord{Candidate: legacy, Stable: &legacy},
+	}
+	if _, ok := k.checkStatefulPartitionReady(t.Context(), preUpgrade, sts); !ok {
+		t.Fatal("healthy pre-upgrade task failed to resume")
+	}
+	preUpgrade.Action.Image = "redis:wrong"
+	if _, ok := k.checkStatefulPartitionReady(t.Context(), preUpgrade, sts); ok {
+		t.Fatal("pre-upgrade task bypassed its approved image check")
+	}
+	ms.mu.Lock()
+	meta["uid"] = previous
+	ms.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, ref); err != nil {
+		t.Fatalf("unchanged PVC identity should be stable: %v", err)
 	}
 	ms.mu.Lock()
 	delete(ms.pods, "redis-1")

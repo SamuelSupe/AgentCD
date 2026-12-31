@@ -85,7 +85,13 @@ trap 'systemctl start kubelet' EXIT
 for component in kube-controller-manager kube-scheduler kube-apiserver etcd; do
   id=$(crictl ps --name "^$component$" -q)
   [[ $id =~ ^[a-f0-9]{64}$ ]]
-  crictl stop --timeout 8 "$id"
+  # The CRI reply can time out after a successful stop. Never switch
+  # etcd data directories until the original container is confirmed down.
+  if ! crictl --timeout 20s stop --timeout 8 "$id"; then
+    echo "Checking container state after an uncertain stop for $component" >&2
+  fi
+  state=$(crictl --timeout 20s inspect --output go-template --template '{{.status.state}}' "$id")
+  [[ $state == CONTAINER_EXITED ]]
 done
 mv /var/lib/etcd /var/lib/agentcd-dr-old
 mv /var/lib/agentcd-dr-new /var/lib/etcd || { mv /var/lib/agentcd-dr-old /var/lib/etcd; exit 1; }

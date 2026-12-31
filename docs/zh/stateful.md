@@ -134,6 +134,10 @@ spec:
 
 ### 接管、起始序号与日常运维
 
+接管时，AgentCD 只读查询当前序号对应的卷声明和工作负载引用的其他 PVC，将名称与 UID 的摘要随版本保存。Pod 正常重建可以继续，PVC 缺失、正在删除或同名重建时会阻止推进与回退写入，巡检将报告不可自动修复的 `pvcIdentity` 差异。先核实卷绑定和实际数据，再决定如何恢复。已缩容序号遗留的无关 PVC 不参与比较。
+
+旧记录没有历史 UID。升级后首次为这类记录创建发布计划时，AgentCD 将现场身份纳入预览。经审批提交后，即使本次发布被撤回，稳定版本也会保留这一基准，后续巡检与历史回退继续核验。此前的替换无法追溯。升级前已经派发且没有摘要的发布仍沿用原有检查。
+
 - **零停机接管**：通过 `agentctl app adopt data/redis --mode preview|apply` 绑定现有 StatefulSet UID，不重启 Pod、不修改 PVC。
 - **自定义起始序号**：支持 `spec.ordinals.start`（例如起始序号为 7、3 副本、`partitions: [2, 0]` 时先升级 `redis-9`，再升级 `redis-8` 与 `redis-7`），详见[StatefulSet 起始序号与自定义资源](applications.md#statefulset-起始序号与自定义资源)。
 - **Day-2 日常运维闭环**：管理员在 `ReleasePolicy` 中预登记运维 Job 模板（切主 `stepdown`、按需备份快照、PVC 在线扩容、安全重启等）。AI 副驾通过 `approval_request(mode="operation", operationTemplate="...")` 起草提案，人类核对目标与实时 `JobTemplate` 摘要（审批后篡改模板自动拒绝），执行期与发版共享 `ReleaseTarget` 互斥锁，避免运维与发版相撞。
@@ -164,6 +168,8 @@ spec:
         - path: .status.phase
           equals: "Cluster in healthy state"
   strategy: operator
+  versions:
+    - {version: v16.2, image: registry.example.org/data/postgres:16.2}
   dataCompatibility: forwardOnly
   approval:
     mode: dual
@@ -182,6 +188,7 @@ spec:
 - **严格 `.spec.*` 白名单**：`crPatch` 仅对声明的 `imagePath`、`configPath` 受管键与操作标记注解发起 Server-Side Apply（`application/apply-patch+yaml`、`force=true`，独立字段管理者 `agentcd.io/operator:<ns>.<app>`），保留 Operator 默认填充的同级键；遇到仅 `/status` 并发刷新引发的 `409 Conflict` 时，在确认 UID、代次、操作标记与完整 `spec` 未变的前提下自动有界重试。
 - **禁建禁删**：`crPatch` 仅更新已存在的命名空间级 CR，创建或删除 CR 一律返回 `403 PROTECTED_RESOURCE`。
 - **标量与代际新鲜度校验**：`crReady` 校验顶层 `status.observedGeneration`（存在时）、条件级 `observedGeneration`、标量 `readiness.imagePath` 及全部 `readiness.conditions`，拒绝 `nil` 或非标量节点。
+- 条件可使用 `.status.health.status` 这样的嵌套字段，也可按类型选取 `.status.conditions[type=Ready].status` 或 `.status.conditions[type=example.org/Ready].status`。选中路径上每层已报告的 `observedGeneration` 都必须是整数，且不能落后于当前资源代次。选择器仅适用于只读条件。
 - **同名 Kind 隔离**：与内置 Kind 同名的 CR（例如 `serving.knative.dev/v1` 的 `Service`）在接管、巡检与回退核验中均按 `CustomResource`（`crPatch`）处理，不会与核心 `v1/Service` 混淆。
 
 ## DaemonSet 分波交付
@@ -208,7 +215,8 @@ spec:
     - name: fleet
       percent: 100
       maxUnavailable: 2
-  dataCompatibility: backwardCompatible
+  versions:
+    - {version: v2.0.0, image: registry.example.org/ops/log-agent:2.0.0}
   approval:
     mode: independent
     requireHuman: true
@@ -222,6 +230,8 @@ spec:
 ```
 
 ### OnDelete 分波与全量回退
+
+每一波都会结合 DaemonSet 的可用数、现场 Pod 和仍在进行的替换计算 `maxUnavailable`。若 `minReadySeconds` 大于零，Pod 必须持续 Ready 满指定时间才计入可用容量。错调度的 Pod 无法替代缺失节点。调度信息不一致时，AgentCD 暂停删除并等待收敛，等待仍受该步骤的截止时间限制。
 
 - **强制 `OnDelete` 策略**：`daemonPatch` 要求 DaemonSet 为 `updateStrategy.type: OnDelete`，更新模板时绝不触发全集群并发重建。
 - **可控节点 Pod 替换**：每步 `daemonWave-N` 按 `nodeSelector` 或 `percent` 选取目标节点，严格在 `maxUnavailable` 上限内删除旧版 Pod；遇到瞬时或 `409 Conflict` 删除冲突时将节点重新入队而非跳过，等待新 Pod 就绪且匹配 `deprecated.daemonset.template.generation`（同时校验 `numberMisscheduled == 0`）。
@@ -265,7 +275,7 @@ spec:
 ### 不可变 OCI 清单包与分层顺序
 
 1. **CI 渲染与登记**：在 CI 中完成 Helm/Kustomize/YAML 渲染并推送为 OCI 制品（支持 YAML、JSON、`.tar`、`.tar.gz`、`.tgz`），通过 `agentctl bundle register` 登记不可变 `@sha256:` 摘要。
-2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.1` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群（支持同包内新增 CRD 与对应 CR 的延迟校验预览）。
+2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.2` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群（支持同包内新增 Namespace/CRD 与依赖对象的延迟 dry-run 预览）。
 3. **确定性分层应用与逆序清理**：`bundle_submit` 按固定依赖层级顺序应用——`Namespace`/`CRD`（启用 `waitReady` 且存在后续对象时先等待就绪并刷新 `RESTMapper`）→ RBAC（`ServiceAccount`/`Role`/`ClusterRole` → 绑定）→ `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → 工作负载；手动清理严格按逆序执行。
 
 ### 就绪检查、手动清理与硬性禁区
@@ -282,6 +292,6 @@ spec:
 agentctl discover --namespace shop --output text --out-dir ./agentcd-drafts
 ```
 
-`agentctl discover` 自动扫描 `Deployment`、`StatefulSet`、`DaemonSet`、`CronJob`、`Service`、`HPA`、`PVC`、`PDB` 与 `NetworkPolicy`，自动归一化 Docker Hub 短镜像名（`nginx:1.25` → `docker.io/library/nginx`），同时匹配 Deployment 与 DaemonSet 的关联 Service（含多端口与 `targetPort`），标注 Argo CD 追踪标记、可变镜像标签、`RollingUpdate` DaemonSet 或不支持的 Service 类型（输出绿/黄/红就绪评估），并生成可直接编辑的 `DeliveryApplication`、`ReleasePolicy` 与 `ManifestBundle` YAML 草案。
+`agentctl discover` 自动扫描 `Deployment`、`StatefulSet`、`DaemonSet`、`CronJob`、`Service`、`HPA`、`PVC`、`PDB` 与 `NetworkPolicy`，自动归一化 Docker Hub 短镜像名（`nginx:1.25` → `docker.io/library/nginx`），同时匹配 Deployment 与 DaemonSet 的关联 Service（含多端口与 `targetPort`），标注 Argo CD、Flux 与 Helm 归属追踪标记、可变镜像标签、`RollingUpdate` DaemonSet 或不支持的 Service 类型（输出绿/黄/红就绪评估），并生成可直接编辑的 `DeliveryApplication`、`ReleasePolicy` 与 `ManifestBundle` YAML 草案。
 
 关于非级联 Argo CD 交接、发布门禁换主、回退与安全交还，详见[真实 Argo CD 双向交接](verification.md#真实-argo-cd-双向交接)与 [Agent 接入契约](api.md)。

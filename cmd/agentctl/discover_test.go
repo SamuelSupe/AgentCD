@@ -579,3 +579,73 @@ func TestDiscoverSingleReplicaStatefulSetAndPolicyActions(t *testing.T) {
 		t.Fatalf("missing drafts: stsApp=%v stsPolicy=%v dsPolicy=%v", sawSTSApp, sawSTSPolicy, sawDSPolicy)
 	}
 }
+
+func TestDiscoverDetectsFluxAndHelmManagers(t *testing.T) {
+	const ns = "platform"
+	pinnedImg := "registry.example.org/platform/api@sha256:" + strings.Repeat("c", 64)
+	cs := fake.NewSimpleClientset(
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "flux-api",
+				Namespace: ns,
+				Labels: map[string]string{
+					"kustomize.toolkit.fluxcd.io/name":      "apps",
+					"kustomize.toolkit.fluxcd.io/namespace": "flux-system",
+				},
+			},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: i32(2),
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "flux-api"}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "flux-api"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: pinnedImg}}},
+				},
+			},
+			Status: appsv1.DeploymentStatus{ReadyReplicas: 2},
+		},
+		&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "flux-api",
+				Namespace:   ns,
+				Annotations: map[string]string{"meta.helm.sh/release-name": "platform-rel"},
+				Labels:      map[string]string{"app.kubernetes.io/managed-by": "Helm"},
+			},
+			Spec: corev1.ServiceSpec{
+				Type:     corev1.ServiceTypeClusterIP,
+				Selector: map[string]string{"app": "flux-api"},
+				Ports:    []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8080), Protocol: corev1.ProtocolTCP}},
+			},
+		},
+	)
+
+	report, err := ScanNamespace(t.Context(), cs, ns, "agentcd")
+	if err != nil {
+		t.Fatalf("ScanNamespace failed: %v", err)
+	}
+	var dep, svc *DiscoverResource
+	for i := range report.Resources {
+		r := &report.Resources[i]
+		if r.Kind == "Deployment" && r.Name == "flux-api" {
+			dep = r
+		}
+		if r.Kind == "Service" && r.Name == "flux-api" {
+			svc = r
+		}
+	}
+	if dep == nil || !slices.Equal(dep.GitOpsManagers, []string{"flux"}) || dep.ArgoManaged {
+		t.Fatalf("expected flux manager on Deployment, got %+v", dep)
+	}
+	if !slices.ContainsFunc(dep.Findings, func(f DiscoverFinding) bool { return f.Code == "FLUX_TRACKING_DETECTED" }) {
+		t.Fatalf("expected FLUX_TRACKING_DETECTED finding, got %+v", dep.Findings)
+	}
+	if svc == nil || !slices.Equal(svc.GitOpsManagers, []string{"helm"}) {
+		t.Fatalf("expected helm manager on Service, got %+v", svc)
+	}
+	if !slices.ContainsFunc(svc.Findings, func(f DiscoverFinding) bool { return f.Code == "HELM_MANAGED_DETECTED" }) {
+		t.Fatalf("expected HELM_MANAGED_DETECTED finding, got %+v", svc.Findings)
+	}
+	rendered := renderDiscoverText(report, false)
+	if !strings.Contains(rendered, "[Flux]") || !strings.Contains(rendered, "[Helm]") {
+		t.Fatalf("expected [Flux] and [Helm] badges in text output:\n%s", rendered)
+	}
+}

@@ -130,6 +130,22 @@ func TestScaleIdleSlotSafetyAndColdRollbackVerification(t *testing.T) {
 	if err := k.Prepare(t.Context(), task); err != nil {
 		t.Fatalf("Prepare cold rollback scale failed: %v", err)
 	}
+	// The idle slot may have acquired an external controller between
+	// preparation and dispatch. The Deployment itself is unchanged.
+	f.put("horizontalpodautoscalers", "manual", M{
+		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+		"metadata": M{"name": "manual", "namespace": "shop", "uid": "external"},
+		"spec":     M{"scaleTargetRef": M{"apiVersion": "apps/v1", "kind": "Deployment", "name": "blue"}},
+	})
+	dispatched := *task
+	k.Execute(t.Context(), &dispatched, false)
+	if dispatched.Op.State != v.Failed || dispatched.Op.Code != "AUTOSCALER_ACTIVE" ||
+		integer(&obj{Object: f.get("deployments", "blue")}, "spec", "replicas") != 0 {
+		t.Fatalf("cold rollback raced an external HPA: %+v", dispatched.Op)
+	}
+	f.mu.Lock()
+	delete(f.objects["horizontalpodautoscalers"], "manual")
+	f.mu.Unlock()
 
 	// Tamper with idle Deployment image -> Prepare MUST fail closed with RESOURCE_DRIFT before scaling up.
 	tampered := (&obj{Object: f.get("deployments", "blue")}).DeepCopy()

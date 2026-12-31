@@ -33,6 +33,7 @@ import (
 
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/contract"
+	"agentcd/internal/egress"
 	"agentcd/internal/store"
 	"agentcd/internal/telemetry"
 	"agentcd/internal/workflow"
@@ -58,30 +59,10 @@ const (
 var (
 	ErrSecretUnavailable = errors.New("secret_unavailable")
 	DefaultFeishuHosts   = []string{"open.feishu.cn", "open.larksuite.com"}
-	awsIPv6IMDS          = netip.MustParseAddr("fd00:ec2::254")
-	alibabaIPv4IMDS      = netip.MustParseAddr("100.100.100.200")
-	ipv4Broadcast        = netip.MustParseAddr("255.255.255.255")
-	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
-	alwaysBlockedIPs     = []netip.Prefix{
-		netip.MustParsePrefix("240.0.0.0/4"),
-		netip.MustParsePrefix("64:ff9b::/96"),
-		netip.MustParsePrefix("64:ff9b:1::/48"),
-		netip.MustParsePrefix("100::/64"),
-		netip.MustParsePrefix("2001::/32"),
-		netip.MustParsePrefix("2002::/16"),
-	}
-	privateSpecialIPs = []netip.Prefix{
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("198.51.100.0/24"),
-		netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("2001:db8::/32"),
-	}
-	policyDocCache sync.Map
-	policyDocLast  atomic.Pointer[compiledPolicyDoc]
-	policyDocCount atomic.Int32
-	larkMDEscaper  = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, `~`, `\~`, "`", "\\`", `[`, `\[`, `]`, `\]`, `<`, `\<`, `>`, `\>`)
+	policyDocCache       sync.Map
+	policyDocLast        atomic.Pointer[compiledPolicyDoc]
+	policyDocCount       atomic.Int32
+	larkMDEscaper        = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `_`, `\_`, `~`, `\~`, "`", "\\`", `[`, `\[`, `]`, `\]`, `<`, `\<`, `>`, `\>`)
 )
 
 type (
@@ -352,11 +333,14 @@ type (
 func (d ResolvedDestination) MatchesEvent(eventType string) bool {
 	return len(d.EventTypes) == 0 || slices.Contains(d.EventTypes, eventType)
 }
+func isIMProvider(providerType string) bool {
+	return contract.OneOf(providerType, "feishu", "slack", "dingtalk", "wecom")
+}
 func effectiveTemplate(dest v.NotificationDestination) string {
 	if dest.Template != "" {
 		return dest.Template
 	}
-	return contract.Pick(dest.Type == "feishu", "release-card", "envelope")
+	return contract.Pick(isIMProvider(dest.Type), "release-card", "envelope")
 }
 func effectiveMaxAttempts(dest v.NotificationDestination) int {
 	return cmp.Or(dest.MaxAttempts, 6)
@@ -420,14 +404,14 @@ func ValidatePolicy(p v.NotificationPolicy) error {
 			return fmt.Errorf("invalid or duplicate destination name %q", d.Name)
 		}
 		seenDest[d.Name] = true
-		if !contract.OneOf(d.Type, "feishu", "webhook") {
+		if !contract.OneOf(d.Type, "feishu", "slack", "dingtalk", "wecom", "webhook") {
 			return fmt.Errorf("unsupported destination provider %q", d.Type)
 		}
 		if !workflow.Subdomain(d.SecretRef) {
 			return fmt.Errorf("invalid secretRef %q", d.SecretRef)
 		}
 		tmpl := effectiveTemplate(d)
-		if d.Type == "feishu" && !contract.OneOf(tmpl, "release-card", "summary") || d.Type == "webhook" && !contract.OneOf(tmpl, "envelope", "summary") {
+		if isIMProvider(d.Type) && !contract.OneOf(tmpl, "release-card", "summary") || d.Type == "webhook" && !contract.OneOf(tmpl, "envelope", "summary") {
 			return fmt.Errorf("template %q is incompatible with provider %q", tmpl, d.Type)
 		}
 		if len(d.TitlePrefix) > 48 || strings.ContainsFunc(d.TitlePrefix, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
@@ -639,13 +623,16 @@ func (r *Router) Resolve(t v.Target, appLabels map[string]string, isManaged bool
 
 type (
 	ResolvedCreds struct {
-		URL            string
-		SigningSecret  string
-		Token          string
-		CAPEM          string
-		UseSystemRoots bool
-		AllowUnsigned  bool
-		SecretVersion  string
+		URL             string
+		SigningSecret   string
+		Token           string
+		CAPEM           string
+		UseSystemRoots  bool
+		AllowUnsigned   bool
+		SignatureHeader string
+		TimestampHeader string
+		CustomHeaders   map[string]string
+		SecretVersion   string
 	}
 	SecretResolver interface {
 		Resolve(ctx context.Context, secretRef string, forceRefresh bool) (ResolvedCreds, error)
@@ -685,12 +672,88 @@ func (s StaticSecrets) Resolve(_ context.Context, secretRef string, _ bool) (Res
 	}
 	return c, nil
 }
+func validWebhookHeaderName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		ok := ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_'
+		if !ok {
+			return false
+		}
+	}
+	switch strings.ToLower(name) {
+	case "host", "content-length", "content-type", "authorization", "idempotency-key", "transfer-encoding", "connection":
+		return false
+	}
+	return true
+}
+
+func validateCustomHeaders(raw map[string]string, sigHdr, tsHdr string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 8 {
+		return nil, ErrSecretUnavailable
+	}
+	out := make(map[string]string, len(raw))
+	seen := make(map[string]bool, len(raw))
+	if sigHdr != "" {
+		seen[strings.ToLower(sigHdr)] = true
+	}
+	if tsHdr != "" {
+		seen[strings.ToLower(tsHdr)] = true
+	}
+	for k, val := range raw {
+		name := strings.TrimSpace(k)
+		vStr := strings.TrimSpace(val)
+		if !validWebhookHeaderName(name) || len(vStr) == 0 || len(vStr) > 512 ||
+			strings.ContainsFunc(vStr, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, ErrSecretUnavailable
+		}
+		lo := strings.ToLower(name)
+		if seen[lo] {
+			return nil, ErrSecretUnavailable
+		}
+		seen[lo] = true
+		out[name] = vStr
+	}
+	return out, nil
+}
+
+func parseCustomHeadersJSON(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var m map[string]string
+	if contract.Strict([]byte(trimmed), &m) != nil {
+		return nil, ErrSecretUnavailable
+	}
+	return m, nil
+}
+
 func parseCredFields(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, ver string) (ResolvedCreds, error) {
+	return parseCredFieldsExt(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, "", "", nil, ver)
+}
+
+func parseCredFieldsExt(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, sigHdr, tsHdr string, customHdrs map[string]string, ver string) (ResolvedCreds, error) {
 	uStr := strings.TrimSpace(urlStr)
 	sign := strings.TrimSpace(signingSecret)
 	tok := strings.TrimSpace(token)
 	ca := strings.TrimSpace(caPEM)
+	sigH := strings.TrimSpace(sigHdr)
+	tsH := strings.TrimSpace(tsHdr)
 	if uStr == "" || strings.ContainsAny(uStr, "\r\n\t ") || strings.ContainsAny(sign, "\r\n") || strings.ContainsAny(tok, "\r\n") {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	if sigH != "" && !validWebhookHeaderName(sigH) || tsH != "" && !validWebhookHeaderName(tsH) ||
+		sigH != "" && tsH != "" && strings.EqualFold(sigH, tsH) {
+		return ResolvedCreds{}, ErrSecretUnavailable
+	}
+	hdrs, herr := validateCustomHeaders(customHdrs, cmp.Or(sigH, "X-Agentcd-Signature-256"), cmp.Or(tsH, "X-Agentcd-Timestamp"))
+	if herr != nil {
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
 	u, err := url.Parse(uStr)
@@ -705,9 +768,12 @@ func parseCredFields(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsi
 	}
 	return ResolvedCreds{
 		URL: uStr, SigningSecret: sign, Token: tok, CAPEM: ca,
-		UseSystemRoots: strings.EqualFold(strings.TrimSpace(useSysRoots), "true"),
-		AllowUnsigned:  strings.EqualFold(strings.TrimSpace(allowUnsigned), "true"),
-		SecretVersion:  ver,
+		UseSystemRoots:  strings.EqualFold(strings.TrimSpace(useSysRoots), "true"),
+		AllowUnsigned:   strings.EqualFold(strings.TrimSpace(allowUnsigned), "true"),
+		SignatureHeader: sigH,
+		TimestampHeader: tsH,
+		CustomHeaders:   hdrs,
+		SecretVersion:   ver,
 	}, nil
 }
 func cacheStoreCreds(cache map[string]cachedCreds, key string, creds ResolvedCreds, now time.Time) {
@@ -746,11 +812,17 @@ func (r *kubeSecretResolver) Resolve(ctx context.Context, secretRef string, forc
 		r.mu.Unlock()
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
-	creds, perr := parseCredFields(
-		string(sec.Data["url"]), string(sec.Data["signingSecret"]), string(sec.Data["token"]),
-		string(sec.Data["caPEM"]), string(sec.Data["useSystemRoots"]), string(sec.Data["allowUnsigned"]),
-		sec.ResourceVersion,
-	)
+	customHdrs, herr := parseCustomHeadersJSON(string(sec.Data["customHeaders"]))
+	var creds ResolvedCreds
+	perr := herr
+	if perr == nil {
+		creds, perr = parseCredFieldsExt(
+			string(sec.Data["url"]), string(sec.Data["signingSecret"]), string(sec.Data["token"]),
+			string(sec.Data["caPEM"]), string(sec.Data["useSystemRoots"]), string(sec.Data["allowUnsigned"]),
+			string(sec.Data["signatureHeader"]), string(sec.Data["timestampHeader"]), customHdrs,
+			sec.ResourceVersion,
+		)
+	}
 	if perr != nil {
 		r.mu.Lock()
 		delete(r.cache, secretRef)
@@ -808,17 +880,20 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 	var perr error
 	if data, err := readRootFile(r.root, secretRef+".json", 64<<10); err == nil {
 		var body struct {
-			URL            string `json:"url"`
-			SigningSecret  string `json:"signingSecret"`
-			Token          string `json:"token"`
-			CAPEM          string `json:"caPEM"`
-			UseSystemRoots bool   `json:"useSystemRoots"`
-			AllowUnsigned  bool   `json:"allowUnsigned"`
+			URL             string            `json:"url"`
+			SigningSecret   string            `json:"signingSecret"`
+			Token           string            `json:"token"`
+			CAPEM           string            `json:"caPEM"`
+			UseSystemRoots  bool              `json:"useSystemRoots"`
+			AllowUnsigned   bool              `json:"allowUnsigned"`
+			SignatureHeader string            `json:"signatureHeader"`
+			TimestampHeader string            `json:"timestampHeader"`
+			CustomHeaders   map[string]string `json:"customHeaders"`
 		}
 		if contract.Strict(data, &body) != nil {
 			perr = ErrSecretUnavailable
 		} else {
-			creds, perr = parseCredFields(body.URL, body.SigningSecret, body.Token, body.CAPEM, strconv.FormatBool(body.UseSystemRoots), strconv.FormatBool(body.AllowUnsigned), v.Hash(string(data))[:16])
+			creds, perr = parseCredFieldsExt(body.URL, body.SigningSecret, body.Token, body.CAPEM, strconv.FormatBool(body.UseSystemRoots), strconv.FormatBool(body.AllowUnsigned), body.SignatureHeader, body.TimestampHeader, body.CustomHeaders, v.Hash(string(data))[:16])
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		perr = ErrSecretUnavailable
@@ -834,7 +909,7 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 			}
 			return string(b), nil
 		}
-		var u, sign, tok, ca, sys, uns string
+		var u, sign, tok, ca, sys, uns, sigH, tsH, chRaw string
 		var rerr error
 		for _, field := range []struct {
 			name string
@@ -842,6 +917,7 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 		}{
 			{"url", &u}, {"signingSecret", &sign}, {"token", &tok},
 			{"caPEM", &ca}, {"useSystemRoots", &sys}, {"allowUnsigned", &uns},
+			{"signatureHeader", &sigH}, {"timestampHeader", &tsH}, {"customHeaders", &chRaw},
 		} {
 			if *field.dst, rerr = readOpt(field.name); rerr != nil {
 				perr = rerr
@@ -849,7 +925,11 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 			}
 		}
 		if perr == nil {
-			creds, perr = parseCredFields(u, sign, tok, ca, sys, uns, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca + "\x00" + sys + "\x00" + uns)[:16])
+			var customHdrs map[string]string
+			customHdrs, perr = parseCustomHeadersJSON(chRaw)
+			if perr == nil {
+				creds, perr = parseCredFieldsExt(u, sign, tok, ca, sys, uns, sigH, tsH, customHdrs, v.Hash(u + "\x00" + sign + "\x00" + tok + "\x00" + ca + "\x00" + sys + "\x00" + uns + "\x00" + sigH + "\x00" + tsH + "\x00" + chRaw)[:16])
+			}
 		}
 	} else {
 		perr = ErrSecretUnavailable
@@ -869,14 +949,13 @@ func (r *dirSecretResolver) Resolve(_ context.Context, secretRef string, forceRe
 // ---------- SSRF & DNS-Rebinding-Safe Egress ----------
 
 type (
-	IPResolver interface {
-		LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
-	}
+	IPResolver   = egress.IPResolver
 	EgressPolicy struct {
-		AllowedHosts  []string
-		BlockedIPs    []netip.Addr
-		AllowLoopback bool
-		Resolver      IPResolver
+		AllowedHosts    []string
+		BlockedIPs      []netip.Addr
+		BlockedPrefixes []netip.Prefix
+		AllowLoopback   bool
+		Resolver        IPResolver
 	}
 	DeliveryResult struct {
 		FailureCode string
@@ -940,110 +1019,26 @@ type (
 )
 
 func NewEgressPolicy(podIP string, allowedHosts []string) EgressPolicy {
-	var blocked []netip.Addr
-	for _, raw := range []string{os.Getenv("KUBERNETES_SERVICE_HOST"), podIP} {
-		if ip, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
-			blocked = append(blocked, ip.Unmap())
-		}
-	}
-	var hosts []string
-	for _, h := range allowedHosts {
-		if s := strings.ToLower(strings.TrimSpace(h)); s != "" {
-			hosts = append(hosts, s)
-		}
-	}
-	return EgressPolicy{AllowedHosts: hosts, BlockedIPs: blocked}
+	p := egress.NewPolicy(podIP, allowedHosts)
+	return EgressPolicy{AllowedHosts: p.AllowedHosts, BlockedIPs: p.BlockedIPs, BlockedPrefixes: p.BlockedPrefixes}
 }
 func hostMatchesList(host string, list []string) bool {
-	h := strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, pat := range list {
-		p := strings.ToLower(strings.TrimSuffix(pat, "."))
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(p, ".") {
-			if strings.HasSuffix(h, p) && len(h) > len(p) {
-				return true
-			}
-		} else if h == p {
-			return true
-		}
-	}
-	return false
+	return egress.HostMatchesList(host, list)
 }
-func ipInPrefixes(ip netip.Addr, list []netip.Prefix) bool {
-	return slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(ip) })
+func (p EgressPolicy) egress() egress.Policy {
+	return egress.Policy{
+		AllowedHosts:    p.AllowedHosts,
+		BlockedIPs:      p.BlockedIPs,
+		BlockedPrefixes: p.BlockedPrefixes,
+		AllowLoopback:   p.AllowLoopback,
+		Resolver:        p.Resolver,
+	}
 }
 func (p EgressPolicy) checkIP(ip netip.Addr, allowPrivate bool) error {
-	if !ip.IsValid() || ip.Zone() != "" {
-		return errors.New("egress_blocked_ip")
-	}
-	ip = ip.Unmap()
-	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip == awsIPv6IMDS || ip == alibabaIPv4IMDS || ip == ipv4Broadcast || ipInPrefixes(ip, alwaysBlockedIPs) {
-		return errors.New("egress_blocked_ip")
-	}
-	if ip.Is4() && ip.As4()[0] == 0 {
-		return errors.New("egress_blocked_ip")
-	}
-	if ip.IsLoopback() && !p.AllowLoopback {
-		return errors.New("egress_blocked_loopback")
-	}
-	if slices.Contains(p.BlockedIPs, ip) {
-		return errors.New("egress_blocked_control_plane")
-	}
-	if !allowPrivate && (ip.IsPrivate() || cgnatPrefix.Contains(ip) || ipInPrefixes(ip, privateSpecialIPs) || (ip.IsLoopback() && !p.AllowLoopback)) {
-		return errors.New("egress_blocked_private")
-	}
-	return nil
+	return p.egress().CheckIP(ip, allowPrivate)
 }
 func (p EgressPolicy) dialContext(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
-	resolver := p.Resolver
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, errors.New("egress_invalid_addr")
-		}
-		var ips []netip.Addr
-		if parsed, perr := netip.ParseAddr(host); perr == nil {
-			ips = []netip.Addr{parsed.Unmap()}
-		} else {
-			resolved, lerr := resolver.LookupIPAddr(ctx, host)
-			if lerr != nil || len(resolved) == 0 {
-				return nil, errors.New("egress_dns_failed")
-			}
-			ips = make([]netip.Addr, 0, len(resolved))
-			for _, r := range resolved {
-				if addrIP, ok := netip.AddrFromSlice(r.IP); ok {
-					if r.Zone != "" {
-						addrIP = addrIP.WithZone(r.Zone)
-					}
-					ips = append(ips, addrIP.Unmap())
-				}
-			}
-			if len(ips) == 0 {
-				return nil, errors.New("egress_dns_failed")
-			}
-		}
-		// Validate EVERY resolved IP before connecting to defeat DNS rebinding/mixed A records.
-		for _, ip := range ips {
-			if err := p.checkIP(ip, allowPrivate); err != nil {
-				return nil, err
-			}
-		}
-		var lastErr error
-		for _, ip := range ips {
-			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if derr == nil {
-				return conn, nil
-			}
-			lastErr = derr
-		}
-		return nil, cmp.Or(lastErr, errors.New("egress_dial_failed"))
-	}
+	return p.egress().DialContext(allowPrivate)
 }
 func buildNotificationClient(egress EgressPolicy, creds ResolvedCreds, allowPrivate bool, serverName string, timeoutSec int) (*http.Client, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
@@ -1083,8 +1078,11 @@ func clampInt(val, lo, hi, def int) int {
 }
 func DefaultSinks(egress EgressPolicy) map[string]Sink {
 	return map[string]Sink{
-		"feishu":  &FeishuSink{Egress: egress, Now: time.Now},
-		"webhook": &WebhookSink{Egress: egress, Now: time.Now},
+		"feishu":   &FeishuSink{Egress: egress, Now: time.Now},
+		"slack":    &SlackSink{Egress: egress, Now: time.Now},
+		"dingtalk": &DingTalkSink{Egress: egress, Now: time.Now},
+		"wecom":    &WeComSink{Egress: egress, Now: time.Now},
+		"webhook":  &WebhookSink{Egress: egress, Now: time.Now},
 	}
 }
 
@@ -1827,6 +1825,7 @@ func renderWebhookPayload(rc RenderContext) map[string]any {
 	if rc.Template == "summary" {
 		badge, banner := eventVerificationBanner(rc.Event)
 		payload = map[string]any{
+			"schemaVersion":     "v1",
 			"cluster":           rc.Cluster,
 			"target":            rc.Target,
 			"eventId":           rc.Event.ID,
@@ -1843,13 +1842,14 @@ func renderWebhookPayload(rc RenderContext) map[string]any {
 		}
 	} else {
 		payload = map[string]any{
-			"cluster": rc.Cluster,
-			"target":  rc.Target,
-			"event":   rc.Event,
-			"policy":  map[string]string{"name": rc.Policy, "destination": rc.Destination},
+			"schemaVersion": "v1",
+			"cluster":       rc.Cluster,
+			"target":        rc.Target,
+			"event":         rc.Event,
+			"policy":        map[string]string{"name": rc.Policy, "destination": rc.Destination},
 		}
 	}
-	if isDualPanelEvent(rc) {
+	if isDualPanelEvent(rc) || rc.GroundTruth != nil || rc.AIAssessment != nil {
 		dp := buildDualPanelData(rc)
 		payload["panels"] = map[string]any{
 			"controlPlaneGroundTruth": dp.GroundTruth,
@@ -1861,6 +1861,15 @@ func renderWebhookPayload(rc RenderContext) map[string]any {
 func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc RenderContext) DeliveryResult {
 	u, err := url.Parse(creds.URL)
 	if err != nil || s.ValidateURL(u, creds) != nil {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	sigHdr := cmp.Or(strings.TrimSpace(creds.SignatureHeader), "X-Agentcd-Signature-256")
+	tsHdr := cmp.Or(strings.TrimSpace(creds.TimestampHeader), "X-Agentcd-Timestamp")
+	if !validWebhookHeaderName(sigHdr) || !validWebhookHeaderName(tsHdr) || strings.EqualFold(sigHdr, tsHdr) {
+		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
+	}
+	customHdrs, herr := validateCustomHeaders(creds.CustomHeaders, sigHdr, tsHdr)
+	if herr != nil {
 		return DeliveryResult{FailureCode: "RouteUnavailable", Retryable: false}
 	}
 	allowPrivate := creds.CAPEM != ""
@@ -1883,6 +1892,9 @@ func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc Rende
 	}
 	req.Header = http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {rc.Event.ID}}
 	req.GetBody = nil
+	for _, key := range slices.Sorted(maps.Keys(customHdrs)) {
+		req.Header.Set(key, customHdrs[key])
+	}
 	if creds.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+creds.Token)
 	}
@@ -1896,8 +1908,8 @@ func (s *WebhookSink) Deliver(ctx context.Context, creds ResolvedCreds, rc Rende
 		mac.Write([]byte(ts))
 		mac.Write([]byte("."))
 		mac.Write(data)
-		req.Header.Set("X-Agentcd-Timestamp", ts)
-		req.Header.Set("X-Agentcd-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set(tsHdr, ts)
+		req.Header.Set(sigHdr, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, derr := client.Do(req)
 	if derr != nil {

@@ -74,7 +74,7 @@ func TestNotificationPolicyValidationAndPrecedence(t *testing.T) {
 			}
 			return out
 		}()}},
-		{"bad-provider", v.NotificationPolicy{Targets: v.NotificationTargets{Namespaces: []string{"production"}, Apps: []string{"*"}}, Destinations: []v.NotificationDestination{{Name: "d", Type: "slack", SecretRef: "s"}}}},
+		{"bad-provider", v.NotificationPolicy{Targets: v.NotificationTargets{Namespaces: []string{"production"}, Apps: []string{"*"}}, Destinations: []v.NotificationDestination{{Name: "d", Type: "unsupported-im", SecretRef: "s"}}}},
 		{"bad-secret-traversal", v.NotificationPolicy{Targets: v.NotificationTargets{Namespaces: []string{"production"}, Apps: []string{"*"}}, Destinations: []v.NotificationDestination{{Name: "d", Type: "webhook", SecretRef: "../etc"}}}},
 		{"feishu-envelope-incompatible", v.NotificationPolicy{Targets: v.NotificationTargets{Namespaces: []string{"production"}, Apps: []string{"*"}}, Destinations: []v.NotificationDestination{{Name: "d", Type: "feishu", SecretRef: "s", Template: "envelope"}}}},
 		{"webhook-card-incompatible", v.NotificationPolicy{Targets: v.NotificationTargets{Namespaces: []string{"production"}, Apps: []string{"*"}}, Destinations: []v.NotificationDestination{{Name: "d", Type: "webhook", SecretRef: "s", Template: "release-card"}}}},

@@ -49,16 +49,22 @@ def template_tests():
     final = run(fixed["runId"])
     assert final["runState"] == "Completed" and final["run"]["steps"][0]["job"]["exitCode"] == 0
     emit("A09", runId=fixed["runId"], jobRemoved=True, exitCode=0)
-    register_template("timeout-check", "sleep 30")
-    timeout = submit_job(job("timeout-check"), timeoutSeconds=2)
-    failed = wait(timeout["runId"], "Failed")
+    # The deadline includes authorization and dispatch. Leave time to create
+    # the Job, then wait for its Pods to terminate before checking the result.
+    register_template("timeout-check", "sleep 60")
+    timeout = submit_job(job("timeout-check"), timeoutSeconds=15)
+    failed = wait(timeout["runId"], "Failed", seconds=75)
     timed = failed["run"]["steps"][0]
     recorded = timed.get("job") or {}
-    conditions = get("job", recorded["name"], "shop")["status"].get("conditions", []) if recorded.get("uid") else []
+    observed = get("job", recorded["name"], "shop") if recorded.get("uid") else {}
+    conditions = observed.get("status", {}).get("conditions", [])
     reasons = [c.get("reason") for c in conditions if c["status"] == "True"]
     emit("job-timeout", runId=timeout["runId"], code=timed.get("code"), job=recorded.get("uid"),
-         terminal=recorded.get("terminal"), exitCode=recorded.get("exitCode"), reasons=reasons)
-    assert timed["code"] == "TIMEOUT" and recorded.get("stopped"), (timed["state"], timed["code"], reasons)
+         dispatched=timed.get("dispatched", False), startedAt=timed.get("startedAt"), deadline=timed.get("deadline"),
+         terminal=recorded.get("terminal"), stopped=recorded.get("stopped"), exitCode=recorded.get("exitCode"), reasons=reasons)
+    assert recorded.get("uid") and recorded["uid"] == observed["metadata"]["uid"], "missing or replaced Job"
+    assert timed["code"] == "TIMEOUT" and recorded.get("terminal") == "Timeout" and recorded.get("stopped"), (
+        timed["state"], timed["code"], reasons)
     assert cli("run", "context", timeout["runId"])["runState"] == "Failed"
 
 

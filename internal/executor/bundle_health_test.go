@@ -6,7 +6,76 @@ import (
 	"time"
 
 	v "agentcd/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
 )
+
+func TestBundleNativeReadinessBeforePrune(t *testing.T) {
+	for _, tc := range []struct {
+		gvk       v.GVK
+		condition string
+	}{
+		{v.GVK{Version: "v1", Kind: "Pod"}, "Ready"},
+		{v.GVK{Group: gatewayGroup, Version: "v1beta1", Kind: "Gateway"}, "Programmed"},
+		{v.GVK{Group: gatewayGroup, Version: "v1beta1", Kind: "HTTPRoute"}, "Accepted"},
+		{v.GVK{Group: gatewayGroup, Version: "v1alpha2", Kind: "GRPCRoute"}, "Accepted"},
+	} {
+		t.Run(tc.gvk.Kind, func(t *testing.T) {
+			bm, db := newBundleMockServer(t), newSecPropStore()
+			cm := v.GVK{Version: "v1", Kind: "ConfigMap"}
+			mapper := meta.NewDefaultRESTMapper(nil)
+			mapper.Add(schemaFromGVK(tc.gvk), meta.RESTScopeNamespace)
+			mapper.Add(schemaFromGVK(cm), meta.RESTScopeNamespace)
+			k := &Kubernetes{Client: bm.client, DB: db, Mapper: mapper, PollInterval: time.Millisecond}
+			b := sampleBundleSpec()
+			b.WaitReady = true
+			b.Scope.AllowedGVKs = append(b.Scope.AllowedGVKs, tc.gvk)
+			desired := mustUnstructured(M{"apiVersion": schemaFromGVK(tc.gvk).GroupVersion().String(), "kind": tc.gvk.Kind,
+				"metadata": M{"namespace": "shop", "name": "next"}})
+			if tc.condition == "Accepted" {
+				desired.Object["spec"] = M{"parentRefs": []any{M{"name": "edge"}}}
+			}
+			old := mustUnstructured(M{"apiVersion": "v1", "kind": "ConfigMap",
+				"metadata": M{"namespace": "shop", "name": "old", "uid": "old-id", "resourceVersion": "1"}})
+			bm.put("configmaps", "shop", "old", old.Object)
+			db.seedBinding(b.Target, res("ConfigMap", "old"), v.BindingState{UID: uid(old)})
+			prune := []v.BundleResourceDiff{{GVK: cm, Namespace: "shop", Name: "old", UID: uid(old),
+				Op: v.BundleOpPrune, BeforeDigest: bundleObjectDigest(old)}}
+			pollsBeforePrune := 0
+			bm.beforeRead = func(key string) {
+				o := bm.objects[key]
+				if at[string](at[M](o, "metadata"), "name") != "next" {
+					return
+				}
+				if len(bm.deleteCalls) == 0 {
+					pollsBeforePrune++
+				}
+				at[M](o, "metadata")["generation"] = int64(2)
+				cond := M{"type": tc.condition, "status": "True", "observedGeneration": int64(2)}
+				if pollsBeforePrune == 1 && len(bm.deleteCalls) == 0 {
+					if tc.gvk.Kind == "Pod" {
+						cond["observedGeneration"] = int64(1)
+					} else {
+						cond["status"] = "False"
+					}
+				}
+				if tc.condition == "Accepted" {
+					o["status"] = M{"parents": []any{M{"parentRef": M{"name": "edge"}, "conditions": []any{
+						cond, M{"type": "ResolvedRefs", "status": "True", "observedGeneration": int64(2)}}}}}
+				} else {
+					o["status"] = M{"observedGeneration": int64(2), "conditions": []any{cond}}
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			sum, err := k.BundleApply(ctx, b, "v2", "digest", []*obj{desired}, prune, "apply")
+			bm.mu.Lock()
+			defer bm.mu.Unlock()
+			if err != nil || pollsBeforePrune < 2 || sum.Pruned != 1 || sum.Ready != 1 {
+				t.Fatalf("polls before prune=%d summary=%+v err=%v", pollsBeforePrune, sum, err)
+			}
+		})
+	}
+}
 
 func TestBundleConditionFreshness(t *testing.T) {
 	ready := M{"type": "Ready", "status": "True", "observedGeneration": int64(1)}

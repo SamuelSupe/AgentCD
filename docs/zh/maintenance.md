@@ -31,6 +31,8 @@ spec:
 
 可选的 `spec.idleSlot` 控制转正或回退后闲置槽位的延迟缩容（默认未启用，保留旧槽全量副本用于热回退）。`scaleDownDelaySeconds` 范围为 5 至 604800 秒，`replicas` 默认为 0（范围 0 至 `risk.maxReplicas`）。控制器在当前稳定槽通过健康与路由核验且目标空闲后，持久化 `ScalingDown` 意图并将闲置 Deployment 缩容至目标副本数；该操作不改变 `appDigest`，且在 `suspended`/`archived` 或存在恢复锁时不会执行。缩容后，`app_inspect` 与 `rollback_readiness` 的 `rollbackMode` 变为 `cold`；触发历史回退时，控制器会先核验闲置槽位归属、镜像与模板，再按授权将其扩容至原副本数并等待就绪，随后切回正式流量。
 
+启用 `idleSlot` 前，在业务命名空间绑定只读的 `agentcd-environment-inspection` ClusterRole，或授予同等的 HorizontalPodAutoscaler 和 ScaledObject 列表权限。无法核查扩缩容器时，控制器会停止调整副本。旧 Deployment 已缺失时，槽位显示为 `Blocked`，错误码为 `IDLE_SLOT_MISSING`。请先核实阻断原因再重试。冷回退扩容前会重新核对实际副本数、正式 Service 选择器和外部扩缩容器，只给未承接正式流量的旧槽补足副本。当前生产 Pod 不健康时也可执行这项恢复操作。
+
 | 字段 | 行为 |
 |---|---|
 | `keepVersions` | 动态登记按登记顺序保留最近 1 至 1024 个。保护项优先，必要时可暂时超出策略数以留出一个新候选。静态声明单独最多 1024 个 |

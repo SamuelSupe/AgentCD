@@ -471,10 +471,22 @@ spec:
                   resourceKind: {type: string, minLength: 1, maxLength: 63}
                   managedFields:
                     type: object
-                    required: [imagePath]
+                    x-kubernetes-validations:
+                    - rule: "has(self.imagePath) != has(self.versionPath)"
+                      message: managedFields must declare exactly one of imagePath or versionPath
                     properties:
                       imagePath: {type: string, minLength: 2, maxLength: 256}
+                      versionPath: {type: string, minLength: 2, maxLength: 256}
                       configPath: {type: string, minLength: 2, maxLength: 256}
+                      fields:
+                        type: array
+                        maxItems: 8
+                        items:
+                          type: object
+                          required: [path]
+                          properties:
+                            path: {type: string, minLength: 2, maxLength: 256}
+                            type: {type: string, enum: [scalar, map]}
                   readiness:
                     type: object
                     required: [conditions]
@@ -555,6 +567,8 @@ spec:
                   message: Declare only one startup probe handler
                 - rule: "!has(self.reviewedDigest) || (!has(self.startupProbe) && !has(self.execStartupProbe))"
                   message: reviewedDigest cannot be combined with startupProbe or execStartupProbe
+                - rule: "!has(self.telemetry) || !has(self.readonlySecretMounts)"
+                  message: Declare either readonlySecretMounts or legacy telemetry, not both
                 properties:
                   reviewedDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
                   execStartupProbe:
@@ -581,6 +595,21 @@ spec:
                       mountPath: {type: string, maxLength: 256, pattern: '^/[A-Za-z0-9_./-]+$'}
                       defaultMode: {type: integer, minimum: 256, maximum: 420, enum: [256, 260, 288, 292, 384, 388, 416, 420]}
                       itemsDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  readonlySecretMounts:
+                    type: array
+                    minItems: 1
+                    maxItems: 4
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [volumeName]
+                    items:
+                      type: object
+                      required: [volumeName, secretName, mountPath]
+                      properties:
+                        volumeName: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                        secretName: {type: string, maxLength: 253, pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'}
+                        mountPath: {type: string, maxLength: 256, pattern: '^/[A-Za-z0-9_./-]+$'}
+                        defaultMode: {type: integer, minimum: 256, maximum: 420, enum: [256, 260, 288, 292, 384, 388, 416, 420]}
+                        itemsDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
               rebaseline:
                 type: object
                 required: [versionEnv]
@@ -781,6 +810,9 @@ spec:
                     config:
                       type: object
                       additionalProperties: {type: string}
+                    fields:
+                      type: object
+                      x-kubernetes-preserve-unknown-fields: true
                     podTemplate:
                       type: object
                       minProperties: 1
@@ -1074,7 +1106,7 @@ spec:
                   type: object
                   required: [name, type, secretRef]
                   x-kubernetes-validations:
-                  - rule: "!has(self.template) || (self.type == 'webhook' && (self.template == 'envelope' || self.template == 'summary')) || (self.type == 'feishu' && (self.template == 'release-card' || self.template == 'summary'))"
+                  - rule: "!has(self.template) || (self.type == 'webhook' && (self.template == 'envelope' || self.template == 'summary')) || (self.type in ['feishu', 'slack', 'dingtalk', 'wecom'] && (self.template == 'release-card' || self.template == 'summary'))"
                     message: template is incompatible with destination provider type
                   properties:
                     name:
@@ -1084,7 +1116,7 @@ spec:
                       pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
                     type:
                       type: string
-                      enum: [feishu, webhook]
+                      enum: [feishu, slack, dingtalk, wecom, webhook]
                     secretRef:
                       type: string
                       minLength: 1

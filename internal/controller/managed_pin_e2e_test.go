@@ -31,6 +31,7 @@ type managedPinCluster struct {
 
 	objects      map[string]map[string]M
 	mutatePod    func(depName string, idx int, pod M)
+	denyList     string
 	initExitCode map[string]int64 // deployment name -> init container exit code override
 
 	srv    *httptest.Server
@@ -128,6 +129,11 @@ func newManagedPinCluster(t *testing.T) *managedPinCluster {
 			c.objects[plural][name] = runtime.DeepCopyJSON(body)
 			c.reconcileLocked()
 			_ = json.NewEncoder(w).Encode(c.objects[plural][name])
+			return
+		}
+		if plural == c.denyList {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(M{"apiVersion": "v1", "kind": "Status", "status": "Failure", "reason": "Forbidden", "code": http.StatusForbidden})
 			return
 		}
 		var sel labels.Selector

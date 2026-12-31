@@ -114,24 +114,26 @@ func (b ManifestBundle) EffectivePrunePolicy() string {
 // BundleResourceDiff records one object's Server-Side Apply preview or applied diff.
 // Raw manifest bodies are never persisted in ReleaseTarget.status.
 type BundleResourceDiff struct {
-	GVK          GVK    `json:"gvk"`
-	Namespace    string `json:"namespace,omitempty"`
-	Name         string `json:"name"`
-	UID          string `json:"uid,omitempty"`
-	BeforeDigest string `json:"beforeDigest,omitempty"`
-	AfterDigest  string `json:"afterDigest,omitempty"`
-	Op           string `json:"op"`
+	GVK            GVK    `json:"gvk"`
+	Namespace      string `json:"namespace,omitempty"`
+	Name           string `json:"name"`
+	UID            string `json:"uid,omitempty"`
+	BeforeDigest   string `json:"beforeDigest,omitempty"`
+	AfterDigest    string `json:"afterDigest,omitempty"`
+	DeferredDryRun bool   `json:"deferredDryRun,omitempty"` // The reviewed digest covers the manifest until its Namespace or CRD exists.
+	Op             string `json:"op"`
 }
 
 // BundleManifestDigest is the compact persisted inventory entry for a managed bundle object.
 type BundleManifestDigest struct {
-	GVK          GVK    `json:"gvk"`
-	Namespace    string `json:"namespace,omitempty"`
-	Name         string `json:"name"`
-	UID          string `json:"uid,omitempty"`
-	Digest       string `json:"digest"`
-	Created      bool   `json:"created,omitempty"`
-	BeforeDigest string `json:"beforeDigest,omitempty"` // Reviewed preimage until the candidate is applied.
+	GVK            GVK    `json:"gvk"`
+	Namespace      string `json:"namespace,omitempty"`
+	Name           string `json:"name"`
+	UID            string `json:"uid,omitempty"`
+	Digest         string `json:"digest"`
+	Created        bool   `json:"created,omitempty"`
+	BeforeDigest   string `json:"beforeDigest,omitempty"` // Reviewed preimage until the candidate is applied.
+	DeferredDryRun bool   `json:"deferredDryRun,omitempty"`
 }
 
 // BundleVersionRef identifies a promoted or adopted immutable OCI manifest bundle version.

@@ -25,10 +25,10 @@
 
 ## 运维平台
 
-- [保留、事件与漂移](maintenance.md)介绍按应用确认、声明式 `NotificationPolicy`（飞书与多路 Webhook）、巡检与修复。
+- [保留、事件与漂移](maintenance.md)介绍按应用确认、声明式 `NotificationPolicy`（飞书、Slack、钉钉、企业微信与多路 Webhook）、巡检与修复。
 - [平台可观测性](observability.md)介绍如何单向导出控制器自身的 OTLP 遥测。
 - [高可用与恢复](resilience.md)涵盖主备切换、证书轮换、`management-v3` 冷备份和恢复。
 - [架构说明](architecture.md)阐述 Go 控制面、12 类 CRD、持久化状态、派发、权限复核和执行器边界。
 - [版本验收](verification.md)列出可复现的测试、安全与不变量属性测试及其适用范围。
 
-[1.2.1 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.2.0、1.1.6、1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。
+[1.2.2 发行包](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2)提供 Linux AMD64 和 ARM64 两种架构。全新安装或从 1.2.1、1.2.0、1.1.6、1.1.5、1.1.4、1.1.3、1.1.2、1.1.1、1.1.0 或 1.0.0 升级请参阅[安装与运维](operations.md)。

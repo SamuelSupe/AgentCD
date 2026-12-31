@@ -928,12 +928,24 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			}); err != nil {
 				t.Fatalf("decide partition %d failed: %v", part, err)
 			}
-			if part == 3 && (fault == "template" || fault == "not-ready") {
-				if fault == "template" {
+			if part == 3 && (fault == "template" || fault == "not-ready" || fault == "replaced-pvc") {
+				switch fault {
+				case "template":
 					sts := kc.getObj("data", "statefulsets", "pg-main")
 					sts["spec"].(M)["template"].(M)["spec"].(M)["containers"].([]any)[0].(M)["image"] = imgV1
 					kc.putObj("data", "statefulsets", "pg-main", sts)
-				} else {
+				case "replaced-pvc":
+					pod := kc.getObj("data", "pods", "pg-main-3")
+					pod["metadata"].(M)["uid"] = "new-pod"
+					kc.putObj("data", "pods", "pg-main-3", pod)
+					if err := e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run); err != nil {
+						t.Fatalf("healthy replacement Pod blocked with unchanged PVC: %v", err)
+					}
+					pvc := kc.getObj("data", "persistentvolumeclaims", "data-pg-main-3")
+					pvc["metadata"].(M)["uid"] = "new-pvc"
+					kc.putObj("data", "persistentvolumeclaims", "data-pg-main-3", pvc)
+					checkError(t, e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run), "RESOURCE_DRIFT")
+				case "not-ready":
 					pod := kc.getObj("data", "pods", "pg-main-3")
 					pod["status"].(M)["conditions"].([]any)[0].(M)["status"] = "False"
 					kc.putObj("data", "pods", "pg-main-3", pod)
@@ -981,9 +993,20 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 			Input: v.Input{Target: &tgt, Action: &v.Action{Type: "rollback", SourceRunID: started.RunID}},
 		})
 		checkError(t, err, v.CodeForwardOnlyRollback)
+
+		// The promoted version no longer carries the adoption record. Its
+		// own identity proof must protect patrol and the next release.
+		pvc := kc.getObj("data", "persistentvolumeclaims", "data-pg-main-2")
+		pvc["metadata"].(M)["uid"] = "another-pvc"
+		kc.putObj("data", "persistentvolumeclaims", "data-pg-main-2", pvc)
+		if obs, err := e.Inspect(hctx, alice, tgt); err != nil || obs.Status != "Drifted" || obs.ObservedVersion != "" || !slices.ContainsFunc(obs.Differences, func(d v.Difference) bool { return d.Field == "pvcIdentity" && !d.Repairable }) {
+			t.Fatalf("PVC drift after promotion was not reported: %+v, %v", obs, err)
+		}
+		_, err = e.ReleasePlan(ctx, ai, tgt, "v16.1")
+		checkError(t, err, "RESOURCE_DRIFT")
 	}
 	t.Run("full-partition-rollout-postPartition-hooks-and-forwardOnly-historical-rollback-block", func(t *testing.T) { rollout(t, "") })
-	for _, fault := range []string{"spec", "runtime", "template", "not-ready"} {
+	for _, fault := range []string{"spec", "runtime", "template", "not-ready", "replaced-pvc"} {
 		t.Run("drift-after-vote-"+fault, func(t *testing.T) { rollout(t, fault) })
 	}
 
@@ -1052,11 +1075,13 @@ func TestStatefulSetPartitionRolloutPostPartitionHookAndForwardOnlyFreeze(t *tes
 }
 
 func TestStatefulSetBackwardCompatibleTimeoutPauseAndExplicitRollback(t *testing.T) {
-	t.Run("resume-rollback", func(t *testing.T) { statefulRollback(t, false) })
-	t.Run("expired-rollback", func(t *testing.T) { statefulRollback(t, true) })
+	for _, scenario := range []string{"resume-rollback", "expired-rollback", "legacy-adoption"} {
+		t.Run(scenario, func(t *testing.T) { statefulRollback(t, scenario) })
+	}
 }
 
-func statefulRollback(t *testing.T, expired bool) {
+func statefulRollback(t *testing.T, scenario string) {
+	expired := scenario == "expired-rollback"
 	ctx, now, db := t.Context(), origin, memory()
 	kc := newStatefulKubeCluster(t)
 	imgV1 := "registry.example.org/cache/redis@sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -1104,6 +1129,28 @@ func statefulRollback(t *testing.T, expired bool) {
 		Kind: "adopt", Input: v.Input{Target: &tgt, ReleaseVersion: "v7.1", PreviewDigest: ap.PreviewDigest, ApprovalDigest: propA.Run.Approval.Digest, Reason: "ok"},
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	var proof string
+	if scenario == "legacy-adoption" {
+		// Simulate a completed adoption persisted before PVC identity tracking.
+		rec, state, err := e.target(ctx, tgt, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof = state.Application.Stable.PVCIdentityDigest
+		state.Application.Stable.PVCIdentityDigest = ""
+		state.Run.Release.Candidate.PVCIdentityDigest = ""
+		if _, err := db.Update(ctx, store.Targets, rec, state); err != nil {
+			t.Fatal(err)
+		}
+		row, err := db.Get(ctx, store.Runs, state.Run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Update(ctx, store.Runs, row, state.Run); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	plan, err := e.ReleasePlan(ctx, ai, tgt, "v7.2")
@@ -1160,6 +1207,12 @@ func statefulRollback(t *testing.T, expired bool) {
 	if out := final["outcome"].(v.DeliveryOutcome); out.DeliveryOutcome != "Restored" || out.StableVersion != "v7.1" {
 		t.Fatalf("expected Restored v7.1, got %+v (run=%+v)", out, final["run"])
 	}
+	if scenario == "legacy-adoption" {
+		_, state, err := e.target(ctx, tgt, false)
+		if err != nil || proof == "" || state.Application.Stable.PVCIdentityDigest != proof {
+			t.Fatalf("restored legacy baseline lost the approved PVC identities: %+v, %v", state.Application, err)
+		}
+	}
 	// Live StatefulSet must be back on imgV1 with partition=0 and ZERO PVC deletions!
 	liveSts := kc.getObj("cache", "statefulsets", "redis-ring")
 	liveImg := liveSts["spec"].(M)["template"].(M)["spec"].(M)["containers"].([]any)[0].(M)["image"].(string)
@@ -1170,6 +1223,33 @@ func statefulRollback(t *testing.T, expired bool) {
 	if slices.Contains(kc.deletedKinds, "PersistentVolumeClaim") {
 		t.Fatalf("PVC MUST NEVER BE DELETED during rollback: %v", kc.deletedKinds)
 	}
+}
+
+func TestStatefulHistoricalRestorePreservesReviewedPVCs(t *testing.T) {
+	legacy := v.VersionRef{Version: "v1", Image: "redis:v1", RunID: "first", Slot: v.Slot{Deployment: "redis", Track: "statefulset"}}
+	current := legacy
+	current.PVCIdentityDigest = v.Digest(map[string]string{"data-redis-0": "pvc-1"})
+	replaced, changed := current, current
+	replaced.PVCIdentityDigest = v.Digest(map[string]string{"data-redis-0": "pvc-2"})
+	changed.Image = "redis:other"
+	if !sameVersionRef(legacy, current) || sameVersionRef(current, legacy) || sameVersionRef(current, replaced) || sameVersionRef(legacy, changed) {
+		t.Fatal("only one-way PVC identity backfill may differ from a legacy stable version")
+	}
+	now := origin
+	source := &v.Run{ID: legacy.RunID, Release: &v.ReleaseRecord{
+		WorkloadKind: v.WorkloadStatefulSet, Candidate: legacy, PromotedAt: &now,
+		Stable: &v.VersionRef{Version: "v0", RunID: "older", Slot: legacy.Slot},
+	}}
+	state := &v.TargetState{Application: &v.ApplicationState{Stable: &current}}
+	restore := &v.Run{ID: "restore"}
+	if err := prepareHistoricalRestore(state, restore, source); err != nil {
+		t.Fatal(err)
+	}
+	if restore.Release.Stable.PVCIdentityDigest != current.PVCIdentityDigest || restore.Release.Candidate.PVCIdentityDigest != current.PVCIdentityDigest || source.Release.Stable.PVCIdentityDigest != "" {
+		t.Fatal("historical restore must carry reviewed PVCs without modifying the archive")
+	}
+	source.Release.Stable.PVCIdentityDigest = replaced.PVCIdentityDigest
+	checkError(t, prepareHistoricalRestore(state, &v.Run{ID: "bad"}, source), "HISTORY_INCOMPLETE")
 }
 
 func TestVersionedConfigPatrolMatchesStableCheck(t *testing.T) {
@@ -1268,6 +1348,7 @@ func operatorLifecycle(t *testing.T, scenario string) {
 			"observedGeneration": int64(1),
 			"image":              imgV1,
 			"phase":              "Cluster in healthy state",
+			"health":             M{"status": "True"},
 			"conditions":         []any{M{"type": "Ready", "status": "True"}},
 		},
 	})
@@ -1281,8 +1362,12 @@ func operatorLifecycle(t *testing.T, scenario string) {
 			ResourceKind:  "Cluster",
 			ManagedFields: &v.ManagedFieldsSpec{ImagePath: ".spec.imageName", ConfigPath: ".spec.postgresql.parameters"},
 			Readiness: &v.CRReadinessSpec{
-				ImagePath:  ".status.image",
-				Conditions: []v.CRCondition{{Path: ".status.phase", Equals: "Cluster in healthy state"}},
+				ImagePath: ".status.image",
+				Conditions: []v.CRCondition{
+					{Path: ".status.phase", Equals: "Cluster in healthy state"},
+					{Path: ".status.conditions[type=Ready].status", Equals: "True"},
+					{Path: ".status.health.status", Equals: "True"},
+				},
 			},
 		},
 		Strategy:          v.StrategyOperator,
@@ -1375,6 +1460,20 @@ func operatorLifecycle(t *testing.T, scenario string) {
 	cur, _ := e.Run(hctx, alice, started.RunID)
 	if cur.RunState != v.WaitingDecision {
 		t.Fatalf("expected CR WaitingDecision, got %s", cur.RunState)
+	}
+	live := kc.getObj("data", "clusters", "orders-cnpg")
+	status := live["status"].(M)
+	for _, condition := range []M{status["conditions"].([]any)[0].(M), status["health"].(M)} {
+		condition["observedGeneration"] = 1
+		kc.putObj("data", "clusters", "orders-cnpg", live)
+		checkError(t, e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run), "NOT_READY")
+		condition["observedGeneration"] = live["metadata"].(M)["generation"]
+		kc.putObj("data", "clusters", "orders-cnpg", live)
+		if err := e.Driver.(applicationDriver).VerifyGate(ctx, cur.Run); err != nil {
+			t.Fatalf("current condition rejected: %v", err)
+		}
+		delete(condition, "observedGeneration")
+		kc.putObj("data", "clusters", "orders-cnpg", live)
 	}
 	if scenario == "rollback" {
 		now = now.Add(605 * time.Second)

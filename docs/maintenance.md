@@ -31,6 +31,8 @@ spec:
 
 The optional `spec.idleSlot` policy scales down the superseded Deployment slot after promotion or restoration (disabled by default, keeping full replicas for instant warm rollback). `scaleDownDelaySeconds` accepts 5–604,800 seconds and `replicas` defaults to 0 (0..`risk.maxReplicas`). Once the active stable slot passes health and routing verification and the target is idle, the leader persists `ScalingDown` intent and scales down the idle Deployment without changing `appDigest`; suspended, archived or recovering applications are skipped. Afterwards `app_inspect` and `rollback_readiness` report `rollbackMode: cold`, and a historical rollback first verifies ownership, image and template integrity, scales the previous slot back up to its recorded replica count and waits for readiness before switching production traffic.
 
+Before enabling `idleSlot`, bind the read-only `agentcd-environment-inspection` ClusterRole in the workload namespace or grant equivalent list access to HorizontalPodAutoscalers and ScaledObjects. AgentCD stops when it cannot inspect those controllers. A missing Deployment is reported as `Blocked` with `IDLE_SLOT_MISSING`. Check the recorded reason before retrying. Cold rollback rechecks the live replica count, Service selectors and external autoscalers before scaling. It only increases capacity on an offline slot and can proceed when the current production Pods are unhealthy.
+
 | Field | Behavior |
 | --- | --- |
 | `keepVersions` | Keep the latest 1–1,024 dynamic registrations by registration order. Protected references take precedence and a new candidate may temporarily exceed the count. Static declarations have a separate 1,024 limit. |

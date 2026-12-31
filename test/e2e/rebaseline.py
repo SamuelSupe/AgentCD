@@ -440,6 +440,8 @@ def shared_pin(client, folder, node, loader, next_image):
 
 def managed_pin_rollback(client, folder, name, node, url, binding):
     """Opt in after an external pin update, then restore the scaled-down adopted slot."""
+    kube("-n", "shop", "create", "rolebinding", "idle-slot-inspection",
+         "--clusterrole=agentcd-environment-inspection", "--serviceaccount=agentcd:agentcd")
     t = target(name)
     pins = {**binding["pins"], "v3": "third-build", "hotfix-4": "v4"}
     patch("deliveryapplication", "shop." + name, {

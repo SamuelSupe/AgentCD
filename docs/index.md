@@ -25,10 +25,10 @@ AgentCD gives external AI agents a controlled way to deploy stateless Kubernetes
 
 ## Operate the platform
 
-- [Retention, events and drift](maintenance.md) covers per-target cursors, declarative `NotificationPolicy` (Feishu & multi-destination webhooks), patrol and repair.
+- [Retention, events and drift](maintenance.md) covers per-target cursors, declarative `NotificationPolicy` (Feishu, Slack, DingTalk, WeCom and multi-destination webhooks), patrol and repair.
 - [Platform observability](observability.md) configures one-way OTLP export for the controller itself.
 - [High availability and recovery](resilience.md) covers failover, certificate changes, `management-v3` cold backups and restoration.
 - [Architecture](architecture.md) explains the Go control plane, 12 CRDs, durable state, dispatch, permission checks and executor boundaries.
 - [Release verification](verification.md) lists reproducible checks, property-based security/invariant tests and their limits.
 
-Download the [1.2.1 release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1) for Linux AMD64 or ARM64. See [installation and upgrades](operations.md) for fresh installs and upgrades from 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0.
+Download the [1.2.2 release assets](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2) for Linux AMD64 or ARM64. See [installation and upgrades](operations.md) for fresh installs and upgrades from 1.2.1, 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0.

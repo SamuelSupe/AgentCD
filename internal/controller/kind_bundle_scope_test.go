@@ -9,12 +9,74 @@ import (
 	"time"
 
 	v "agentcd/api/v1alpha1"
+	"agentcd/internal/executor"
 	"agentcd/internal/store"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
+
+func TestKindBundleNamespaceBootstrap(t *testing.T) {
+	_, driver, target := kindEnvironment(t)
+	ctx, ns := t.Context(), target.Namespace+"-new"
+	b := v.ManifestBundle{Target: target, WaitReady: true, TimeoutSeconds: 20,
+		Scope: v.BundleScope{Namespaces: []string{ns}, AllowedGVKs: []v.GVK{
+			{Version: "v1", Kind: "Namespace"}, {Version: "v1", Kind: "ConfigMap"},
+		}}}
+	cm := bundleObj("v1", "ConfigMap", ns, "settings", M{"data": M{"mode": "active"}}).Object
+	cm.SetFinalizers([]string{"example.org/cleanup"})
+	objects := []*unstructured.Unstructured{cm, bundleObj("v1", "Namespace", "", ns, nil).Object}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	p, err := driver.BundlePreview(ctx, b, "v1", digest, objects, nil, false)
+	if err != nil || !p.Allowed || len(p.Diffs) != 2 {
+		t.Fatalf("bootstrap preview: %+v %v", p, err)
+	}
+	namespaces := driver.Core.Namespaces()
+	if _, err := namespaces.Get(ctx, ns, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("preview wrote Namespace or GET failed: %v", err)
+	}
+	task := &executor.Task{Target: target, Bundle: &b, BundleObjects: objects,
+		BundleExpected: reviewedBundleResources(p.Diffs),
+		Action:         v.Action{Type: "bundleApply", BundleVersion: "v1", BundleDigest: digest},
+		Op:             v.Operation{ID: "bootstrap", State: v.Started, Sent: true}}
+	driver.Execute(ctx, task, false)
+	created, err := namespaces.Get(ctx, ns, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := namespaces.Delete(ctx, ns, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &created.UID}}); err != nil {
+			t.Error(err)
+		}
+	})
+	if task.Op.State != v.Succeeded || len(task.AppliedBundle) != 2 {
+		t.Fatalf("apply: %+v", task.Op)
+	}
+	configs := driver.Core.ConfigMaps(ns)
+	live, err := configs.Get(ctx, cm.GetName(), metav1.GetOptions{})
+	if err != nil || len(live.Finalizers) != 1 || live.Finalizers[0] != "example.org/cleanup" {
+		t.Fatalf("config: %+v %v", live, err)
+	}
+	live.Finalizers = nil
+	if _, err := configs.Update(ctx, live, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stable := v.BundleVersionRef{Version: "v1", Digest: digest, Resources: task.AppliedBundle}
+	plan, err := driver.BundleObserve(ctx, b, stable, objects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range plan.Diffs {
+		if d.GVK.Kind == "ConfigMap" && d.Op == v.BundleOpUpdate && d.BeforeDigest != d.AfterDigest {
+			return
+		}
+	}
+	t.Fatalf("missing finalizer drift: %+v", plan)
+}
 
 func TestKindBundleDiscoveryAndLive(t *testing.T) {
 	db, driver, target := kindEnvironment(t)

@@ -231,7 +231,7 @@ func makeDaemonPodObj(ns, podName, dsUID, nodeName, rev, image string, ready boo
 		},
 		"status": M{
 			"phase":             "Running",
-			"conditions":        []any{M{"type": "Ready", "status": status}},
+			"conditions":        []any{M{"type": "Ready", "status": status, "lastTransitionTime": "2025-01-01T00:00:00Z"}},
 			"containerStatuses": []any{M{"name": "agent", "ready": ready, "image": image, "imageID": image, "state": M{"running": M{}}}},
 		},
 	}
@@ -466,6 +466,60 @@ func TestDaemonWaveHonorsAlreadyUnavailablePod(t *testing.T) {
 	})
 }
 
+func TestDaemonWaveWaitsForAvailableCapacity(t *testing.T) {
+	for _, scenario := range []string{"minReady", "reported-unavailable", "misscheduled"} {
+		t.Run(scenario, func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			dm := newDaemonMockServer(t, true)
+			dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-1", "agent:v2", "OnDelete", 2)
+			dm.ds["spec"].(M)["minReadySeconds"] = int64(300)
+			st := dm.ds["status"].(M)
+			st["numberAvailable"], st["updatedNumberScheduled"] = int64(2), int64(0)
+			dm.nodes["a"] = M{"metadata": M{"name": "a", "labels": M{"role": "canary"}}}
+			dm.pods["old"] = makeDaemonPodObj("ops", "old", "ds-1", "a", "rev-1", "agent:v1", true)
+			dm.pods["other"] = makeDaemonPodObj("ops", "other", "ds-1", "b", "rev-1", "agent:v1", true)
+			switch scenario {
+			case "minReady":
+				// Pod evidence has changed ahead of controller status.
+				dm.pods["other"]["status"].(M)["conditions"].([]any)[0].(M)["lastTransitionTime"] = now.Format(time.RFC3339)
+			case "reported-unavailable":
+				st["numberAvailable"], st["numberUnavailable"] = int64(1), int64(1)
+			case "misscheduled":
+				// A stale Pod on z hides the missing Pod on b in a raw count.
+				dm.pods["other"]["spec"].(M)["nodeName"] = "z"
+				st["numberMisscheduled"], st["currentNumberScheduled"] = int64(1), int64(1)
+			}
+			k := &Kubernetes{Client: dm.client, PollInterval: 5 * time.Millisecond, Clock: func() time.Time { return now }}
+			task := &Task{Target: v.Target{Namespace: "ops", App: "log-agent"}, ApplicationContainer: "agent",
+				Action: v.Action{Type: "daemonWave", Name: "log-agent", Image: "agent:v2", Wave: &v.DaemonWaveSpec{
+					Name: "canary", NodeSelector: map[string]string{"role": "canary"}, MaxUnavailable: 1}},
+				Op: v.Operation{ID: "first-wave"}}
+			if err := k.Prepare(t.Context(), task); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			k.Execute(ctx, task, false)
+			cancel()
+			dm.mu.Lock()
+			deleted := slices.Clone(dm.deletedPods)
+			st["numberAvailable"], st["numberUnavailable"] = int64(2), int64(0)
+			st["numberMisscheduled"], st["currentNumberScheduled"] = int64(0), int64(2)
+			dm.pods["other"]["spec"].(M)["nodeName"] = "b"
+			dm.mu.Unlock()
+			if task.Op.Code != "TIMEOUT" || len(deleted) > 0 {
+				t.Fatalf("expected to preserve the only available Pod, got %+v, deleted %v", task.Op, deleted)
+			}
+			now = now.Add(301 * time.Second)
+			ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			k.Execute(ctx, task, true)
+			if task.Op.State != v.Succeeded || !slices.Equal(dm.deletedPods, []string{"old"}) {
+				t.Fatalf("canary did not resume after capacity recovered: %+v, deleted %v", task.Op, dm.deletedPods)
+			}
+		})
+	}
+}
+
 func checkDaemonWaveResume(t *testing.T, percent, maxUnavailable int, wantDeleted []string) {
 	t.Helper()
 	dm := newDaemonMockServer(t, true)
@@ -559,6 +613,8 @@ func TestDaemonAdoptionAndStable(t *testing.T) {
 	imgV1 := "registry.example.org/ops/agent@sha256:1111"
 
 	dm.ds = makeDaemonSetObj("ops", "log-agent", "ds-uid-1", imgV1, "OnDelete", 2)
+	dm.ds["spec"].(M)["minReadySeconds"] = int64(60)
+	dm.ds["status"].(M)["numberAvailable"] = int64(2)
 	dm.pods["p0"] = makeDaemonPodObj("ops", "p0", "ds-uid-1", "node-0", "rev-1", imgV1, true)
 	dm.pods["p1"] = makeDaemonPodObj("ops", "p1", "ds-uid-1", "node-1", "rev-1", imgV1, true)
 
@@ -581,6 +637,19 @@ func TestDaemonAdoptionAndStable(t *testing.T) {
 	obs, err := k.ObserveStable(t.Context(), app, ref)
 	if err != nil || obs.Status != "Healthy" {
 		t.Fatalf("ObserveStable DaemonSet unexpected: obs=%+v err=%v", obs, err)
+	}
+	dm.mu.Lock()
+	dm.ds["status"].(M)["numberAvailable"] = int64(1)
+	dm.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, ref); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("stable check ignored numberAvailable: %v", err)
+	}
+	dm.mu.Lock()
+	dm.ds["status"].(M)["numberAvailable"] = int64(2)
+	dm.pods["p1"]["status"].(M)["conditions"].([]any)[0].(M)["lastTransitionTime"] = k.now().Format(time.RFC3339)
+	dm.mu.Unlock()
+	if err := k.CheckStable(t.Context(), app, ref); !isFault(err, "RESOURCE_DRIFT") {
+		t.Fatalf("stable check ignored a recently restarted Pod: %v", err)
 	}
 	for _, tc := range []struct {
 		name string

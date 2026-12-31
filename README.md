@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1">Download v1.2.1</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2">Download v1.2.2</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.2.1 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -69,7 +69,7 @@ agentctl openapi
 - **After an emergency update.** Independently verify the running version on each backend. Use [`app_rebaseline`](docs/onboarding.md#rebaseline-an-adopted-application) to accept that version without restarting Pods or switching traffic. The previous baseline stays in the audit trail and cannot be used for direct rollback.
 - **After an external template change.** Use [`app_reconcile_template`](docs/onboarding.md#reconcile-an-adopted-template) to record a new HTTP startup probe, [an exec probe reviewed by digest](docs/onboarding.md#review-an-exec-startup-probe) or a read-only telemetry Secret mount. You can keep the current version or confirm matching artifact pins in the same operation.
 - **Every traffic change and lifecycle hook.** Blue-green switches and canary stages require explicit decisions, including the 100% gate. Policy-approved Kubernetes Job [lifecycle hooks](docs/applications.md#release-lifecycle-hooks) (`preDeploy`, `postDeploy`, `prePromote`, `postPromote`, `postRollback`) run fail-closed checks with anchored cutover deadlines and zero-loop post-rollback verification. Inspect [a complete version chain](docs/applications.md) from v1 through v3, restore v2 and ship v4.
-- **The work between sessions and notifications.** [Transfer a run](docs/autonomy.md) with its original deadline. Recover by request ID, consume durable events, route alerts through declarative [`NotificationPolicy`](docs/maintenance.md#notification-policies-and-feishu) to signed Feishu custom bots and HTTPS webhooks with SSRF protection, and inspect [drift repair previews](docs/maintenance.md).
+- **The work between sessions and notifications.** [Transfer a run](docs/autonomy.md) with its original deadline. Recover by request ID, consume durable events, route alerts through declarative [`NotificationPolicy`](docs/maintenance.md#notification-policies-and-feishu) to signed Feishu, Slack, DingTalk, WeCom and generic HTTPS webhooks with shared SSRF protection, and inspect [drift repair previews](docs/maintenance.md).
 - **Human-gated stateful delivery and infrastructure bundles.** Run a [zero-write AI copilot alongside verified human operators](docs/stateful.md) for `StatefulSet` partition rollouts (`strategy: partition`), Operator-managed `CustomResource` Server-Side Apply (`strategy: operator`), `DaemonSet` `OnDelete` waves (`strategy: wave`), Day-2 operational Job proposals and immutable OCI `ManifestBundle` delivery—with hard bans on plaintext `v1/Secret` access, `"*"` wildcards and deleting PVCs/PVs/Namespaces/CRDs, plus dual-panel `agentctl review` and read-only `agentctl discover`.
 - **The recovery boundary.** [Rollback](docs/workflows.md#rollback) restores managed Kubernetes resources across single or multiple Services. External effects such as a database migration require independent verification and, where necessary, compensation.
 
@@ -93,7 +93,7 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.2.1** hardens 1.2.0's [human-gated stateful delivery and `ManifestBundle`](docs/stateful.md) across all 17 Go packages with 54 correctness and security fixes—blocking standalone `operation_submit` access to internal plan-only `ExtendedActions`, preventing concurrent policy notification drops and cross-lane duplicate deliveries, unlocking `RecoveryRequired` handoff via `"replace"`, fixing cold rollback when production is degraded, marking uncertain `bundleApply` writes `Unknown`, supporting same-bundle CRD + CR rollout, enforcing YAML alias-bomb and duplicate-key rejection in OCI bundles, hardening `EndpointSlice`/terminal-Pod/foreground-uninstall verification, and improving `agentctl review`/`discover` (15 default / 51 total MCP tools, 50 HTTP operations, 12 CRDs).
+**1.2.2** builds on 1.2.1 with control-plane generalizations and Round-3 correctness hardening—extracting a shared SSRF/DNS-rebinding package (`internal/egress`), adding built-in `slack`, `dingtalk` and `wecom` sinks alongside enhanced `webhook` and `feishu` delivery, generalizing `TemplatePolicy` with bounded `readonlySecretMounts` (and `secret-items-digest`), extending Operator CR `managedFields` (`versionPath` + `fields[]`), adding Flux and Helm detection to `agentctl discover`, introducing a vendor-neutral `FlagProvider` contract skeleton, and hardening `ManifestBundle` Namespace/CRD `DeferredDryRun` and admission drift checks, StatefulSet `PVCIdentityDigest`, Operator CR condition selectors, `idleSlot`/DaemonSet availability guards, and notification/request recovery (15 default / 51 total MCP tools, 50 HTTP operations, 12 CRDs).
 
 [Upgrade the 12 CRDs, RBAC, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before enabling stateful workloads, `ManifestBundle`, `spec.autoscaling`, `spec.idleSlot` or `spec.templateReconciliation`. See the [verification results](docs/verification.md).
 

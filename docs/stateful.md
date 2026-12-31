@@ -134,6 +134,10 @@ spec:
 
 ### Adoption, ordinals and Day-2 operations
 
+At adoption, AgentCD reads the PVCs for active ordinals and any other referenced claims. Each version records a digest of their names and UIDs. A healthy replacement Pod can proceed with the original claim. A missing, deleting or recreated claim blocks advancement and rollback writes. Patrol reports a `pvcIdentity` difference that requires manual investigation. Verify the volume binding and data before recovery. Unreferenced claims retained after scaling down are excluded.
+
+Older records lack historical UIDs. The first new release preview after upgrade shows the current identity digest. Once approved and submitted, the stable version retains this baseline for patrol and historical rollback even if that release is reversed. Earlier replacements cannot be detected retroactively. Already dispatched releases without a digest keep their original checks.
+
 - **Zero-downtime adoption:** `agentctl app adopt data/redis --mode preview|apply` binds the existing StatefulSet UID without restarting Pods or modifying PVCs.
 - **Custom start ordinals:** When `spec.ordinals.start` is non-zero (for example `start: 7` with 3 replicas and `partitions: [2, 0]`), partition counts the replicas held back; AgentCD checks actual Pod and PVC ordinals (`redis-9`, `redis-8`, `redis-7`). See [StatefulSet ordinals and custom resources](applications.md#statefulset-ordinals-and-custom-resources).
 - **Day-2 operational jobs:** Administrators register operational Job templates (primary stepdown, backup snapshot, PVC expansion, controlled restart) in `ReleasePolicy`. AI copilots propose them via `approval_request(mode="operation", operationTemplate="...")`, humans verify the exact target and `JobTemplate` digest (mutations after approval fail closed), and execution shares the `ReleaseTarget` lock so maintenance never collides with a release.
@@ -164,6 +168,8 @@ spec:
         - path: .status.phase
           equals: "Cluster in healthy state"
   strategy: operator
+  versions:
+    - {version: v16.2, image: registry.example.org/data/postgres:16.2}
   dataCompatibility: forwardOnly
   approval:
     mode: dual
@@ -182,6 +188,7 @@ spec:
 - **Strict `.spec.*` whitelist:** `crPatch` sends Server-Side Apply (`application/apply-patch+yaml`, `force=true`, dedicated field manager `agentcd.io/operator:<ns>.<app>`) containing **only** the declared `imagePath`, `configPath` keys and operation marker annotation. Operator-defaulted sibling keys are preserved, and status-only `409 Conflict` races retry safely only when UID, generation, marker and spec are unchanged.
 - **No CR creation or deletion:** `crPatch` only updates an existing namespaced CR; creating or deleting CRs is rejected with `403 PROTECTED_RESOURCE`.
 - **Scalar freshness checks:** `crReady` validates `status.observedGeneration` (when present), per-condition `observedGeneration`, scalar `readiness.imagePath` and every `readiness.conditions` assertion, rejecting `nil` or non-scalar values.
+- Conditions can target nested fields such as `.status.health.status` or select a condition by type with `.status.conditions[type=Ready].status` or `.status.conditions[type=example.org/Ready].status`. Every reported `observedGeneration` along the selected path must be an integer at least as recent as the resource generation. Selectors apply only to read-only conditions.
 - **Built-in kind collisions:** Operator CRs whose `resourceKind` matches a core kind (for example `serving.knative.dev/v1` `Service`) are tracked and adopted strictly as `CustomResource` (`crPatch`), never confused with `v1/Service`.
 
 ## DaemonSet wave delivery
@@ -208,7 +215,8 @@ spec:
     - name: fleet
       percent: 100
       maxUnavailable: 2
-  dataCompatibility: backwardCompatible
+  versions:
+    - {version: v2.0.0, image: registry.example.org/ops/log-agent:2.0.0}
   approval:
     mode: independent
     requireHuman: true
@@ -222,6 +230,8 @@ spec:
 ```
 
 ### OnDelete waves and full-cluster restore
+
+Every wave checks `maxUnavailable` against DaemonSet availability, actual Pods and outstanding replacements. With a positive `minReadySeconds`, a Pod must remain Ready for that interval before it counts as available. A misscheduled Pod cannot fill a missing node's slot. AgentCD waits for scheduling to settle before deleting more Pods, subject to the original step deadline.
 
 - **Mandatory `OnDelete` strategy:** `daemonPatch` requires `updateStrategy.type: OnDelete` so patching the Pod template never triggers an uncontrolled cluster-wide rollout.
 - **Controlled Pod replacement:** Each `daemonWave-N` step selects eligible nodes by `nodeSelector` or `percent`, deletes outdated DaemonSet Pods while strictly respecting `maxUnavailable`, re-queues nodes on transient or `409 Conflict` delete errors, and waits until replacement Pods are running, ready and match `deprecated.daemonset.template.generation` (with `numberMisscheduled == 0`).
@@ -265,7 +275,7 @@ spec:
 ### Immutable OCI bundles and tier ordering
 
 1. **Package in CI:** Render Helm charts, Kustomize overlays or plain YAML in CI, push as an OCI artifact (YAML, JSON, `.tar`, `.tar.gz` or `.tgz`), and register the immutable `@sha256:` digest via `agentctl bundle register`.
-2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.1` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster (including same-bundle CRD + CR previews via deferred custom-resource validation).
+2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.2` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster (including same-bundle Namespace/CRD + dependent object previews via deferred dry-run validation).
 3. **Deterministic tier ordering:** `bundle_submit` applies resources in fixed dependency tiers—`Namespace`/`CRD` (waiting for readiness and resetting the RESTMapper before higher tiers when `waitReady: true`) → RBAC (`ServiceAccount`/`Role`/`ClusterRole` → bindings) → `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → workloads—and prunes in strict reverse order.
 
 ### Readiness checks, pruning and hard bans
@@ -282,6 +292,6 @@ Before onboarding an existing namespace or migrating off Argo CD, run the read-o
 agentctl discover --namespace shop --output text --out-dir ./agentcd-drafts
 ```
 
-`agentctl discover` inspects `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Service`, `HPA`, `PVC`, `PDB` and `NetworkPolicy`, normalizes Docker Hub short image references (`nginx:1.25` → `docker.io/library/nginx`), matches Services (including multi-port and `targetPort` mappings) across Deployments and DaemonSets, flags Argo CD tracking annotations, mutable tags, `RollingUpdate` DaemonSets or unsupported Service types (`green`/`yellow`/`red` readiness), and generates ready-to-edit `DeliveryApplication`, `ReleasePolicy` and `ManifestBundle` drafts.
+`agentctl discover` inspects `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Service`, `HPA`, `PVC`, `PDB` and `NetworkPolicy`, normalizes Docker Hub short image references (`nginx:1.25` → `docker.io/library/nginx`), matches Services (including multi-port and `targetPort` mappings) across Deployments and DaemonSets, flags Argo CD, Flux and Helm ownership annotations/labels, mutable tags, `RollingUpdate` DaemonSets or unsupported Service types (`green`/`yellow`/`red` readiness), and generates ready-to-edit `DeliveryApplication`, `ReleasePolicy` and `ManifestBundle` drafts.
 
 For non-cascading Argo CD transfer, adoption, leader failover during a gate, rollback and safe handback, see [Round trip with Argo CD](verification.md#round-trip-with-argo-cd) and the [API reference](api.md).

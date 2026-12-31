@@ -783,7 +783,8 @@ func TestIssue3_Property_MultiDestinationEventInvariantsAndLagSafetyValve(t *tes
 		if log.Floor+int64(len(log.Pages)*pageEntries+len(log.Tail)) != log.Sequence {
 			t.Fatalf("%s: INV-EVT-CONTIGUOUS violated floor=%d pages=%d tail=%d seq=%d", step, log.Floor, len(log.Pages), len(log.Tail), log.Sequence)
 		}
-		// 2. PolicyPins hard-capped <= 8 and no premature trim past any pin!
+		// 2. This fixture has no outstanding retired routes. Check the active
+		// destination cap and ensure no cursor loses retained events.
 		if len(log.PolicyPins) > vMaxDestinationsPerTarget {
 			t.Fatalf("%s: PolicyPins exceeded cap: %d", step, len(log.PolicyPins))
 		}

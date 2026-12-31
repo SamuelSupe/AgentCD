@@ -675,3 +675,66 @@ func TestTelemetryModeAndItemsCarryForwardAndDetectDrift(t *testing.T) {
 		t.Fatalf("missing-key drift error leaked key/path: %v", err)
 	}
 }
+
+func TestReconcileTemplateReadonlySecretMountsMultiAndUpgrade(t *testing.T) {
+	f := newLoaderFixture(t, "shop:v1", "v1", "v2", "")
+	k := &Kubernetes{Client: f.client, DB: f.db}
+	f.rollout("2", "shop:v1", "v1")
+
+	// Step 1: Reconcile legacy single Telemetry mount first.
+	f.app.TemplateReconciliation = &v.TemplatePolicy{}
+	f.addTelemetry()
+	out1 := f.reconcile(t, "v1", "")
+	if out1.Proposed.Template == nil || out1.Proposed.Template.SecretUID != "secret-1" {
+		t.Fatalf("expected legacy telemetry SecretUID, got %+v", out1.Proposed.Template)
+	}
+	f.old = out1.Proposed
+
+	// Step 2: Upgrade to generalized readonlySecretMounts keeping the legacy mount
+	// and adding a second immutable Secret mount (e.g. mTLS cert bundle).
+	mode0400 := 0400
+	f.app.TemplateReconciliation = &v.TemplatePolicy{
+		ReadonlySecretMounts: []v.ReadonlySecretMount{
+			{VolumeName: "telemetry", SecretName: "fixture-telemetry", MountPath: "/etc/telemetry"},
+			{VolumeName: "mtls", SecretName: "fixture-mtls", MountPath: "/etc/certs", DefaultMode: &mode0400},
+		},
+	}
+	f.put("secrets", "fixture-mtls", M{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata":  M{"name": "fixture-mtls", "namespace": "shop", "uid": "secret-2", "resourceVersion": "1"},
+		"immutable": true,
+		"data":      M{"tls.crt": "cert-bytes"},
+	})
+	f.editLoader(func(spec M) {
+		main := spec["containers"].([]any)[0].(M)
+		main["volumeMounts"] = append(main["volumeMounts"].([]any), M{"name": "mtls", "mountPath": "/etc/certs", "readOnly": true})
+		spec["volumes"] = append(spec["volumes"].([]any), M{"name": "mtls", "secret": M{"secretName": "fixture-mtls", "defaultMode": int64(0400)}})
+	})
+
+	out2 := f.reconcile(t, "v1", "")
+	ref := out2.Proposed
+	if ref.Template == nil || len(ref.Template.SecretMounts) != 2 ||
+		ref.Template.SecretMounts[0].SecretUID != "secret-1" ||
+		ref.Template.SecretMounts[1].SecretUID != "secret-2" {
+		t.Fatalf("expected two verified secret mount bindings, got %+v", ref.Template)
+	}
+	if ref.Template.Policy.Telemetry != nil {
+		t.Fatalf("expected clean migration off legacy telemetry field")
+	}
+	// Verify CheckStable and ObserveStable accept multi-mount template even after clearing declaration.
+	f.app.TemplateReconciliation = nil
+	if err := k.CheckStable(t.Context(), f.app, ref); err != nil {
+		t.Fatalf("CheckStable multi-mount failed: %v", err)
+	}
+	view, err := k.ObserveStable(t.Context(), f.app, ref)
+	if err != nil || view.Status != "Healthy" {
+		t.Fatalf("ObserveStable multi-mount failed: %+v %v", view, err)
+	}
+	// Rotating the second Secret UID must trigger drift.
+	sec2 := f.get("secrets", "fixture-mtls")
+	sec2["metadata"].(M)["uid"] = "secret-2-rotated"
+	f.put("secrets", "fixture-mtls", sec2)
+	if err := k.CheckStable(t.Context(), f.app, ref); err == nil {
+		t.Fatalf("expected drift when second mounted Secret UID changed")
+	}
+}

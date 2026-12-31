@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	v "agentcd/api/v1alpha1"
@@ -14,14 +13,8 @@ import (
 
 // Some controllers only publish observedGeneration on individual conditions.
 func currentBundleCondition(o *obj, path string) bool {
-	idx := strings.LastIndex(path, "].")
-	if idx < 0 || o.GetGeneration() == 0 {
-		return true
-	}
-	selector := path[:idx]
-	raw, found, err := evalReadPath(o.Object, selector+"].observedGeneration", true)
-	generation, valid := raw.(int64)
-	return err == nil && (!found || valid && generation >= o.GetGeneration())
+	_, found, err := evalReadPathAtGeneration(o.Object, path, true, o.GetGeneration())
+	return err == nil && found
 }
 
 // A status assertion can add to, but never bypass, native readiness.
@@ -56,7 +49,7 @@ func bundleObjectReady(o *obj, checks []v.CRCondition) (bool, error) {
 	case "apps/v1/DaemonSet":
 		return daemonStableReady(o), nil
 	case "v1/Pod":
-		return podReady(o), nil
+		return podReady(o) && currentBundleCondition(o, ".status.conditions[type=Ready].status"), nil
 	case "v1/PersistentVolumeClaim":
 		return textAt(o, "status", "phase") == "Bound", nil
 	case "v1/Namespace":
@@ -64,16 +57,18 @@ func bundleObjectReady(o *obj, checks []v.CRCondition) (bool, error) {
 	case "v1/Service":
 		return textAt(o, "spec", "type") != "LoadBalancer" || len(sliceAt(o, "status", "loadBalancer", "ingress")) > 0, nil
 	case "batch/v1/Job":
-		return readCRPath(o, ".status.conditions[type=Complete].status") == "True", nil
+		const path = ".status.conditions[type=Complete].status"
+		return readCRPath(o, path) == "True" && currentBundleCondition(o, path), nil
 	case "apiextensions.k8s.io/v1/CustomResourceDefinition":
 		const est, names, term = ".status.conditions[type=Established].status", ".status.conditions[type=NamesAccepted].status", ".status.conditions[type=Terminating].status"
 		return readCRPath(o, est) == "True" && currentBundleCondition(o, est) &&
 			readCRPath(o, names) == "True" && currentBundleCondition(o, names) &&
 			readCRPath(o, term) != "True", nil
-	case "gateway.networking.k8s.io/v1/Gateway":
+	case "gateway.networking.k8s.io/v1/Gateway", "gateway.networking.k8s.io/v1beta1/Gateway":
 		const path = ".status.conditions[type=Programmed].status"
 		return readCRPath(o, path) == "True" && currentBundleCondition(o, path), nil
-	case "gateway.networking.k8s.io/v1/HTTPRoute", "gateway.networking.k8s.io/v1/GRPCRoute":
+	case "gateway.networking.k8s.io/v1/HTTPRoute", "gateway.networking.k8s.io/v1beta1/HTTPRoute",
+		"gateway.networking.k8s.io/v1/GRPCRoute", "gateway.networking.k8s.io/v1alpha2/GRPCRoute":
 		return bundleRouteReady(o), nil
 	case "external-secrets.io/v1/ExternalSecret", "external-secrets.io/v1beta1/ExternalSecret",
 		"external-secrets.io/v1/SecretStore", "external-secrets.io/v1beta1/SecretStore",
@@ -151,6 +146,33 @@ func bundleHealthChecks(bundle v.ManifestBundle) map[bundleKey][]v.CRCondition {
 		checks[bundleKey{h.GVK, h.Namespace, h.Name}] = h.Conditions
 	}
 	return checks
+}
+
+// Compare both a fresh write and a recovered one with the approved result
+// before it can become the inventory baseline or authorize cleanup.
+func verifyReviewedBundleWrite(manifest, live *obj, want v.BundleManifestDigest, actual string) error {
+	if actual == want.Digest {
+		return nil
+	}
+	normalized := live.DeepCopy()
+	if want.UID == "" || want.GVK.Group == "" && want.GVK.Kind == "Service" && want.BeforeDigest != want.Digest {
+		normalizeBundleAllocations(manifest, normalized)
+	}
+	if bundleReviewedDigest(normalized, want.Digest) == want.Digest {
+		return nil
+	}
+	// A controller can append a finalizer after POST. Keep every declared
+	// one in the comparison, even when an additional controller is present.
+	required, found := manifest.GetFinalizers(), normalized.GetFinalizers()
+	if len(required) != 0 && len(found) > len(required) && !slices.ContainsFunc(required, func(f string) bool { return !slices.Contains(found, f) }) {
+		normalized.SetFinalizers(required)
+		if bundleReviewedDigest(normalized, want.Digest) == want.Digest {
+			return nil
+		}
+	}
+	// A second dry-run alone could reproduce a new admission policy which
+	// modified the write, even though the approved result was different.
+	return drift(res(live.GetKind(), live.GetName()), "admitted object differs from the reviewed bundle")
 }
 
 // Allocated fields and controller defaults may change after the write. A

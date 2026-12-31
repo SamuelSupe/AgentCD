@@ -61,6 +61,7 @@ type (
 		RecommendedTrack string            `json:"recommendedTrack"`
 		Strategy         string            `json:"strategy,omitempty"`
 		ArgoManaged      bool              `json:"argoManaged,omitempty"`
+		GitOpsManagers   []string          `json:"gitopsManagers,omitempty"`
 		Images           []string          `json:"images,omitempty"`
 		MatchedServices  []string          `json:"matchedServices,omitempty"`
 		HPAs             []string          `json:"hpas,omitempty"`
@@ -418,6 +419,75 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 	return report, nil
 }
 
+type externalManagers struct {
+	argo        bool
+	argoMarkers []string
+	flux        bool
+	fluxMarkers []string
+	helm        bool
+	helmMarkers []string
+	names       []string
+}
+
+func detectExternalManagers(meta metav1.ObjectMeta) externalManagers {
+	var out externalManagers
+	out.argo, out.argoMarkers = hasArgoTracking(meta)
+	if out.argo {
+		out.names = append(out.names, "argocd")
+	}
+	for _, k := range []string{
+		"kustomize.toolkit.fluxcd.io/name",
+		"kustomize.toolkit.fluxcd.io/namespace",
+		"helm.toolkit.fluxcd.io/name",
+		"helm.toolkit.fluxcd.io/namespace",
+	} {
+		if val, ok := meta.Labels[k]; ok && val != "" {
+			out.fluxMarkers = append(out.fluxMarkers, "label:"+k+"="+val)
+		}
+		if val, ok := meta.Annotations[k]; ok && val != "" {
+			out.fluxMarkers = append(out.fluxMarkers, "annotation:"+k+"="+val)
+		}
+	}
+	if len(out.fluxMarkers) > 0 {
+		out.flux = true
+		out.names = append(out.names, "flux")
+	}
+	for _, k := range []string{"meta.helm.sh/release-name", "meta.helm.sh/release-namespace"} {
+		if val, ok := meta.Annotations[k]; ok && val != "" {
+			out.helmMarkers = append(out.helmMarkers, "annotation:"+k+"="+val)
+		}
+	}
+	if val, ok := meta.Labels["app.kubernetes.io/managed-by"]; ok && strings.EqualFold(val, "Helm") {
+		out.helmMarkers = append(out.helmMarkers, "label:app.kubernetes.io/managed-by="+val)
+	}
+	if len(out.helmMarkers) > 0 {
+		out.helm = true
+		out.names = append(out.names, "helm")
+	}
+	return out
+}
+
+func appendExternalManagerFindings(dst *[]DiscoverFinding, mgr externalManagers, argoMsg, fluxMsg, helmMsg string) {
+	if mgr.argo {
+		*dst = append(*dst, DiscoverFinding{
+			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
+			Message: fmt.Sprintf(argoMsg, strings.Join(mgr.argoMarkers, ", ")),
+		})
+	}
+	if mgr.flux {
+		*dst = append(*dst, DiscoverFinding{
+			Severity: "warning", Code: "FLUX_TRACKING_DETECTED",
+			Message: fmt.Sprintf(fluxMsg, strings.Join(mgr.fluxMarkers, ", ")),
+		})
+	}
+	if mgr.helm {
+		*dst = append(*dst, DiscoverFinding{
+			Severity: "warning", Code: "HELM_MANAGED_DETECTED",
+			Message: fmt.Sprintf(helmMsg, strings.Join(mgr.helmMarkers, ", ")),
+		})
+	}
+}
+
 func hasArgoTracking(meta metav1.ObjectMeta) (bool, []string) {
 	var markers []string
 	for _, k := range []string{"argocd.argoproj.io/tracking-id", "argocd.argoproj.io/sync-options", "argocd.argoproj.io/hook"} {
@@ -482,13 +552,14 @@ func computeReadiness(findings []DiscoverFinding, defaultLevel string) string {
 func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets map[string][]string, hpas []string) DiscoverResource {
 	images, mutable := podImages(d.Spec.Template.Spec)
 	pvcs, hostPaths := podVolumesSummary(d.Spec.Template.Spec)
-	argo, argoMarkers := hasArgoTracking(d.ObjectMeta)
+	mgr := detectExternalManagers(d.ObjectMeta)
 	res := DiscoverResource{
 		Kind:             "Deployment",
 		Name:             d.Name,
 		RecommendedTrack: "DeliveryApplication",
 		Strategy:         "blueGreen",
-		ArgoManaged:      argo,
+		ArgoManaged:      mgr.argo,
+		GitOpsManagers:   mgr.names,
 		Images:           images,
 		HPAs:             hpas,
 		PVCs:             pvcs,
@@ -532,12 +603,11 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 			Message: "spec.selector uses matchExpressions; AgentCD adoption requires matchLabels-only selectors",
 		})
 	}
-	if argo {
-		res.Findings = append(res.Findings, DiscoverFinding{
-			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-			Message: fmt.Sprintf("Argo CD tracking markers detected (%s); disable syncPolicy.automated and strip top-level tracking metadata before app_adopt", strings.Join(argoMarkers, ", ")),
-		})
-	}
+	appendExternalManagerFindings(&res.Findings, mgr,
+		"Argo CD tracking markers detected (%s); disable syncPolicy.automated and strip top-level tracking metadata before app_adopt",
+		"Flux tracking markers detected (%s); suspend the managing Kustomization/HelmRelease and remove workload reconciliation before app_adopt",
+		"Helm release markers detected (%s); stop running helm upgrade against this workload to prevent concurrent writes",
+	)
 	if len(hpas) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "HPA_MANAGED_REPLICAS",
@@ -660,13 +730,14 @@ func statefulSetPVCs(s appsv1.StatefulSet, pvcs []corev1.PersistentVolumeClaim) 
 
 func classifyStatefulSet(s appsv1.StatefulSet, svcByName map[string]corev1.Service, hpas []string, matchedPVCs []string) DiscoverResource {
 	images, mutable := podImages(s.Spec.Template.Spec)
-	argo, argoMarkers := hasArgoTracking(s.ObjectMeta)
+	mgr := detectExternalManagers(s.ObjectMeta)
 	res := DiscoverResource{
 		Kind:             "StatefulSet",
 		Name:             s.Name,
 		RecommendedTrack: "DeliveryApplication",
 		Strategy:         "partition",
-		ArgoManaged:      argo,
+		ArgoManaged:      mgr.argo,
+		GitOpsManagers:   mgr.names,
 		Images:           images,
 		HPAs:             hpas,
 		PVCs:             matchedPVCs,
@@ -728,12 +799,11 @@ func classifyStatefulSet(s appsv1.StatefulSet, svcByName map[string]corev1.Servi
 			Message: "spec.selector uses matchExpressions; review selector compatibility before adoption",
 		})
 	}
-	if argo {
-		res.Findings = append(res.Findings, DiscoverFinding{
-			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-			Message: fmt.Sprintf("Argo CD tracking markers detected (%s); disable automated sync and detach without cascade delete before app_adopt", strings.Join(argoMarkers, ", ")),
-		})
-	}
+	appendExternalManagerFindings(&res.Findings, mgr,
+		"Argo CD tracking markers detected (%s); disable automated sync and detach without cascade delete before app_adopt",
+		"Flux tracking markers detected (%s); suspend Kustomization/HelmRelease with prune disabled before app_adopt",
+		"Helm release markers detected (%s); avoid concurrent helm upgrade while AgentCD manages partitions",
+	)
 	if len(hpas) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "HPA_MANAGED_REPLICAS",
@@ -769,13 +839,14 @@ func classifyStatefulSet(s appsv1.StatefulSet, svcByName map[string]corev1.Servi
 func classifyDaemonSet(ds appsv1.DaemonSet) DiscoverResource {
 	images, mutable := podImages(ds.Spec.Template.Spec)
 	pvcs, hostPaths := podVolumesSummary(ds.Spec.Template.Spec)
-	argo, argoMarkers := hasArgoTracking(ds.ObjectMeta)
+	mgr := detectExternalManagers(ds.ObjectMeta)
 	res := DiscoverResource{
 		Kind:             "DaemonSet",
 		Name:             ds.Name,
 		RecommendedTrack: "DeliveryApplication",
 		Strategy:         "wave",
-		ArgoManaged:      argo,
+		ArgoManaged:      mgr.argo,
+		GitOpsManagers:   mgr.names,
 		Images:           images,
 		PVCs:             pvcs,
 	}
@@ -809,12 +880,11 @@ func classifyDaemonSet(ds appsv1.DaemonSet) DiscoverResource {
 			Message: "spec.selector uses matchExpressions; review selector before adoption",
 		})
 	}
-	if argo {
-		res.Findings = append(res.Findings, DiscoverFinding{
-			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-			Message: fmt.Sprintf("Argo CD tracking markers detected (%s); disable automated sync and strip top-level markers", strings.Join(argoMarkers, ", ")),
-		})
-	}
+	appendExternalManagerFindings(&res.Findings, mgr,
+		"Argo CD tracking markers detected (%s); disable automated sync and strip top-level markers",
+		"Flux tracking markers detected (%s); suspend Kustomization/HelmRelease before wave adoption",
+		"Helm release markers detected (%s); avoid concurrent helm upgrade while AgentCD manages waves",
+	)
 	if len(mutable) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "MUTABLE_IMAGE_TAG",
@@ -828,12 +898,13 @@ func classifyDaemonSet(ds appsv1.DaemonSet) DiscoverResource {
 func classifyCronJob(cj batchv1.CronJob) DiscoverResource {
 	images, mutable := podImages(cj.Spec.JobTemplate.Spec.Template.Spec)
 	pvcs, hostPaths := podVolumesSummary(cj.Spec.JobTemplate.Spec.Template.Spec)
-	argo, argoMarkers := hasArgoTracking(cj.ObjectMeta)
+	mgr := detectExternalManagers(cj.ObjectMeta)
 	res := DiscoverResource{
 		Kind:             "CronJob",
 		Name:             cj.Name,
 		RecommendedTrack: "ManifestBundle",
-		ArgoManaged:      argo,
+		ArgoManaged:      mgr.argo,
+		GitOpsManagers:   mgr.names,
 		Images:           images,
 		PVCs:             pvcs,
 	}
@@ -847,12 +918,11 @@ func classifyCronJob(cj batchv1.CronJob) DiscoverResource {
 		Severity: "warning", Code: "CRONJOB_USE_MANIFEST_BUNDLE",
 		Message: "manage CronJob manifests via Track B ManifestBundle (batch/v1 CronJob); use pre-registered JobTemplate for dry-run verification",
 	})
-	if argo {
-		res.Findings = append(res.Findings, DiscoverFinding{
-			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-			Message: fmt.Sprintf("Argo CD tracking markers detected (%s); detach from Argo before bundle_adopt", strings.Join(argoMarkers, ", ")),
-		})
-	}
+	appendExternalManagerFindings(&res.Findings, mgr,
+		"Argo CD tracking markers detected (%s); detach from Argo before bundle_adopt",
+		"Flux tracking markers detected (%s); suspend Flux reconciliation before bundle_adopt",
+		"Helm release markers detected (%s); avoid concurrent helm upgrade after bundle_adopt",
+	)
 	if len(pvcs) > 0 || len(hostPaths) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "CRONJOB_STORAGE_ATTACHED",
@@ -870,24 +940,24 @@ func classifyCronJob(cj batchv1.CronJob) DiscoverResource {
 }
 
 func classifyService(svc corev1.Service, targets []string, headlessOwnerSTS string) DiscoverResource {
-	argo, argoMarkers := hasArgoTracking(svc.ObjectMeta)
+	mgr := detectExternalManagers(svc.ObjectMeta)
 	res := DiscoverResource{
 		Kind:             "Service",
 		Name:             svc.Name,
 		RecommendedTrack: "DeliveryApplication",
-		ArgoManaged:      argo,
+		ArgoManaged:      mgr.argo,
+		GitOpsManagers:   mgr.names,
 	}
 	if headlessOwnerSTS != "" {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "info", Code: "HEADLESS_STATEFUL_SERVICE",
 			Message: fmt.Sprintf("headless Service bound to StatefulSet/%s", headlessOwnerSTS),
 		})
-		if argo {
-			res.Findings = append(res.Findings, DiscoverFinding{
-				Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-				Message: fmt.Sprintf("Argo CD tracking markers detected (%s); detach cleanly without touching selector", strings.Join(argoMarkers, ", ")),
-			})
-		}
+		appendExternalManagerFindings(&res.Findings, mgr,
+			"Argo CD tracking markers detected (%s); detach cleanly without touching selector",
+			"Flux tracking markers detected (%s); suspend Flux reconciliation without touching selector",
+			"Helm release markers detected (%s); avoid concurrent helm upgrade on this Service",
+		)
 		res.Readiness = computeReadiness(res.Findings, "green")
 		return res
 	}
@@ -950,12 +1020,11 @@ func classifyService(svc corev1.Service, targets []string, headlessOwnerSTS stri
 			Message: "externalTrafficPolicy=Local; configure localTrafficMode (requireOverlap|preserveNodes|anyNode)",
 		})
 	}
-	if argo {
-		res.Findings = append(res.Findings, DiscoverFinding{
-			Severity: "warning", Code: "ARGO_TRACKING_DETECTED",
-			Message: fmt.Sprintf("Argo CD tracking markers detected (%s); detach cleanly without touching selector", strings.Join(argoMarkers, ", ")),
-		})
-	}
+	appendExternalManagerFindings(&res.Findings, mgr,
+		"Argo CD tracking markers detected (%s); detach cleanly without touching selector",
+		"Flux tracking markers detected (%s); suspend Flux reconciliation without touching selector",
+		"Helm release markers detected (%s); avoid concurrent helm upgrade on this Service",
+	)
 	res.Readiness = computeReadiness(res.Findings, "green")
 	return res
 }
@@ -1612,7 +1681,17 @@ func renderDiscoverText(r DiscoverReport, includeDrafts bool) string {
 		if res.Strategy != "" {
 			extra += " (" + res.Strategy + ")"
 		}
-		if res.ArgoManaged {
+		for _, m := range res.GitOpsManagers {
+			switch m {
+			case "argocd":
+				extra += " [ArgoCD]"
+			case "flux":
+				extra += " [Flux]"
+			case "helm":
+				extra += " [Helm]"
+			}
+		}
+		if len(res.GitOpsManagers) == 0 && res.ArgoManaged {
 			extra += " [ArgoCD]"
 		}
 		fmt.Fprintf(&b, "  %s %-12s %-28s -> %s\n", readinessBadge(res.Readiness), res.Kind, res.Name, extra)

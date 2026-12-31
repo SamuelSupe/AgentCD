@@ -14,6 +14,7 @@ import (
 	v "agentcd/api/v1alpha1"
 	c "agentcd/internal/contract"
 	"agentcd/internal/store"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -71,11 +72,30 @@ func bundleObjectDigest(o *obj) string {
 	return bundleDigestWithRevision(o, false)
 }
 
-// Each create dry-run gets a fresh Job UID and Pod service-account volume
-// name. Normalize only these references on the disposable dry-run response.
-// Never change a submitted manifest or the inventory of an applied object.
-func normalizeBundleCreatePreview(manifest, result *obj) {
+// Normalize allocations on disposable copies only. Keep the actual values in
+// the applied inventory and compare any allocation requested by the manifest.
+func normalizeBundleAllocations(manifest, result *obj) {
 	switch result.GetAPIVersion() + "/" + result.GetKind() {
+	case "v1/Service":
+		spec := mapAt(result, "spec")
+		if textAt(manifest, "spec", "clusterIP") == "" && len(sliceAt(manifest, "spec", "clusterIPs")) == 0 && spec["clusterIP"] != "None" {
+			delete(spec, "clusterIP")
+			delete(spec, "clusterIPs")
+		}
+		if integer(manifest, "spec", "healthCheckNodePort") == 0 {
+			delete(spec, "healthCheckNodePort")
+		}
+		for _, raw := range sliceAt(result, "spec", "ports") {
+			p := c.As[M](raw)
+			for _, input := range sliceAt(manifest, "spec", "ports") {
+				desired := c.As[M](input)
+				if valueInt(p["port"]) == valueInt(desired["port"]) &&
+					cmp.Or(at[string](p, "protocol"), "TCP") == cmp.Or(at[string](desired, "protocol"), "TCP") && valueInt(desired["nodePort"]) == 0 {
+					delete(p, "nodePort")
+					break
+				}
+			}
+		}
 	case "batch/v1/Job":
 		if uid(result) == "" || field(result, "spec", "manualSelector") == true {
 			return
@@ -114,6 +134,15 @@ func bundleReviewedDigest(o *obj, reviewed string) string {
 	actual := bundleObjectDigest(o)
 	if reviewed == "" || actual == reviewed || o == nil {
 		return actual
+	}
+	// Earlier inventories omitted finalizers. A controller can also add its
+	// own after admission. Never ignore a change to a recorded finalizer.
+	if len(o.GetFinalizers()) > 0 {
+		legacy := o.DeepCopy()
+		legacy.SetFinalizers(nil)
+		if bundleReviewedDigest(legacy, reviewed) == reviewed {
+			return reviewed
+		}
 	}
 	switch o.GetAPIVersion() + "/" + o.GetKind() {
 	case "apps/v1/Deployment":
@@ -154,6 +183,14 @@ func bundleDigestWithRevision(o *obj, keepRevision bool) string {
 			}
 			if refs := o.GetOwnerReferences(); len(refs) != 0 {
 				metaMap["ownerReferences"] = refs
+			}
+			finalizers := o.GetFinalizers()
+			if del(o) {
+				finalizers = slices.DeleteFunc(finalizers, func(f string) bool { return f == metav1.FinalizerDeleteDependents })
+			}
+			if len(finalizers) > 0 {
+				slices.Sort(finalizers)
+				metaMap["finalizers"] = finalizers
 			}
 			if anns := maps.Clone(o.GetAnnotations()); len(anns) > 0 {
 				delete(anns, opAnnotation)
@@ -777,6 +814,15 @@ func (k *Kubernetes) BundlePreview(ctx context.Context, bundle v.ManifestBundle,
 	return k.bundlePreview(ctx, bundle, version, digest, manifests, previous, prune, "plan")
 }
 
+func missingBundleNamespace(err error, namespace string) bool {
+	var status apierrors.APIStatus
+	if !apierrors.IsNotFound(err) || !errors.As(err, &status) {
+		return false
+	}
+	d := status.Status().Details
+	return d != nil && d.Group == "" && d.Kind == "namespaces" && d.Name == namespace
+}
+
 func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle, version, digest string, manifests []*unstructured.Unstructured, previous []v.BundleManifestDigest, prune bool, mode string) (v.BundlePreview, error) {
 	ordered, err := k.validateBundleManifests(bundle, manifests)
 	if err != nil {
@@ -802,6 +848,7 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 	nextUIDs := make(map[string]bool, len(ordered))
 	checks := bundleHealthChecks(bundle)
 	inBundleGVRs := bundleDeclaredGVRs(ordered)
+	newNamespaces := sets.New[string]()
 	for _, m := range ordered {
 		gvk := m.GroupVersionKind()
 		vg := gvkFromSchema(gvk)
@@ -823,13 +870,8 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 					continue
 				}
 				prev.Add("warning", "DEFERRED_CRD_DRYRUN", fmt.Sprintf("CRD %s is declared in this bundle; server-side dry-run for %s/%s is deferred until CRD establishment", vg, vg.Kind, name))
-				prev.Diffs = append(prev.Diffs, v.BundleResourceDiff{
-					GVK:         vg,
-					Namespace:   ns,
-					Name:        name,
-					AfterDigest: bundleObjectDigest(m),
-					Op:          v.BundleOpCreate,
-				})
+				prev.Diffs = append(prev.Diffs, v.BundleResourceDiff{GVK: vg, Namespace: ns, Name: name,
+					AfterDigest: bundleObjectDigest(m), Op: v.BundleOpCreate, DeferredDryRun: true})
 				continue
 			}
 			if apierrors.IsForbidden(gerr) || apierrors.IsUnauthorized(gerr) {
@@ -882,6 +924,14 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 
 		afterObj, perr := k.ssaPatchObject(ctx, m, fm, true, "")
 		if perr != nil {
+			// The Namespace dry-run creates no object for admission to observe.
+			// Only defer its own NotFound, never a missing webhook or a denial.
+			if live == nil && newNamespaces.Has(ns) && missingBundleNamespace(perr, ns) {
+				prev.Add("warning", "DEFERRED_NAMESPACE_DRYRUN", fmt.Sprintf("server-side dry-run for %s %s/%s is deferred until Namespace %s is active", vg, ns, name, ns))
+				prev.Diffs = append(prev.Diffs, v.BundleResourceDiff{GVK: vg, Namespace: ns, Name: name,
+					AfterDigest: bundleObjectDigest(m), Op: v.BundleOpCreate, DeferredDryRun: true})
+				continue
+			}
 			if apierrors.IsForbidden(perr) || apierrors.IsUnauthorized(perr) {
 				prev.Add("block", "FORBIDDEN", fmt.Sprintf("Kubernetes denied SSA dry-run for %s/%s", vg.Kind, name))
 				continue
@@ -894,7 +944,10 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 		}
 
 		if live == nil {
-			normalizeBundleCreatePreview(m, afterObj)
+			normalizeBundleAllocations(m, afterObj)
+			if vg.Group == "" && vg.Kind == "Namespace" {
+				newNamespaces.Insert(name)
+			}
 		}
 		afterDigest := bundleObjectDigest(afterObj)
 		op := v.BundleOpCreate
@@ -903,6 +956,12 @@ func (k *Kubernetes) bundlePreview(ctx context.Context, bundle v.ManifestBundle,
 				op = v.BundleOpUnchanged
 			} else {
 				op = v.BundleOpUpdate
+				// Changing from ClusterIP to NodePort or LoadBalancer can
+				// allocate ports during an update as well as during creation.
+				if vg.Group == "" && vg.Kind == "Service" {
+					normalizeBundleAllocations(m, afterObj)
+					afterDigest = bundleObjectDigest(afterObj)
+				}
 			}
 		}
 		prev.Diffs = append(prev.Diffs, v.BundleResourceDiff{
@@ -1249,9 +1308,9 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 		pendingCreate := replayed && bundlePendingCreation(live, fm)
 		resumedCreate := replayed && (pendingCreate || prior.Created && prior.UID == uid(live))
 		alreadyApplied := false
+		want := reviewed[bundleKey{vg, ns, name}]
 		if expected != nil {
 			// Check the reviewed preimage before claiming an unbound live object.
-			want := reviewed[bundleKey{vg, ns, name}]
 			resumedCreate = resumedCreate && want.UID == ""
 			if want.UID == "" && live != nil && !resumedCreate {
 				return summary, drift(res(vg.Kind, name), "object appeared after the create preview")
@@ -1259,12 +1318,30 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 			if want.UID != "" && want.UID != uid(live) {
 				return summary, drift(res(vg.Kind, name), "object removed or replaced after preview")
 			}
+			if want.DeferredDryRun {
+				if want.UID != "" || want.Digest != bundleObjectDigest(m) {
+					return summary, v.Err(409, "PREVIEW_STALE", "deferred manifest differs from preview for %s/%s", vg.Kind, name)
+				}
+				// The prerequisite is active now. The reviewed manifest allows
+				// API defaults, but not a rewrite of the submitted values.
+				probe := m.DeepCopy()
+				if live != nil {
+					probe.SetUID(live.GetUID())
+				}
+				preview, err := k.ssaPatchObject(ctx, probe, fm, true, marker)
+				if err != nil {
+					return summary, err
+				}
+				if live != nil && uid(preview) != uid(live) || !equality.Semantic.DeepDerivative(m.Object, preview.Object) {
+					return summary, drift(res(vg.Kind, name), "admission changed the deferred manifest")
+				}
+				normalizeBundleAllocations(m, preview)
+				want.Digest = bundleObjectDigest(preview)
+			}
 			alreadyApplied = resumedCreate || replayed && want.UID != "" && prior.UID == want.UID
 			if alreadyApplied {
-				if beforeDigest != want.Digest {
-					if err := k.verifyBundleWrite(ctx, m, live, fm, beforeDigest); err != nil {
-						return summary, err
-					}
+				if err := verifyReviewedBundleWrite(m, live, want, beforeDigest); err != nil {
+					return summary, err
 				}
 				beforeDigest = want.BeforeDigest
 			} else if want.BeforeDigest != beforeDigest && want.BeforeDigest != bundleReviewedDigest(live, want.BeforeDigest) {
@@ -1355,6 +1432,11 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 		}
 
 		afterDigest := bundleObjectDigest(applied)
+		if expected != nil && (!alreadyApplied || applied != live) {
+			if err := verifyReviewedBundleWrite(m, applied, want, afterDigest); err != nil {
+				return summary, err
+			}
+		}
 		op := v.BundleOpCreate
 		if live != nil && !resumedCreate {
 			if beforeDigest == afterDigest {

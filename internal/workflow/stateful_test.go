@@ -325,6 +325,10 @@ func TestOperatorCustomResourceValidationAndPlan(t *testing.T) {
 	if plan.Steps[2].Action.Readiness == nil || len(plan.Steps[2].Action.Readiness.Conditions) != 1 {
 		t.Fatalf("crReady missing readiness conditions: %+v", plan.Steps[2].Action)
 	}
+	app.Workload.Readiness.Conditions[0].Path = ".status.conditions[type=example.org/Ready].status"
+	if _, err := OperatorPlan(app, app.Versions[0], false); err != nil {
+		t.Fatalf("qualified Kubernetes condition rejected: %v", err)
+	}
 
 	// Reject invalid CR specs.
 	for _, tc := range []struct {
@@ -336,6 +340,11 @@ func TestOperatorCustomResourceValidationAndPlan(t *testing.T) {
 		{"overlapping-configPath", func(a *v.Application) { a.Workload.ManagedFields.ConfigPath = ".spec.imageName.sub" }},
 		{"missing-readiness-conditions", func(a *v.Application) { a.Workload.Readiness.Conditions = nil }},
 		{"non-status-condition", func(a *v.Application) { a.Workload.Readiness.Conditions[0].Path = ".spec.phase" }},
+		{"invalid-selector", func(a *v.Application) { a.Workload.Readiness.Conditions[0].Path = ".status.conditions[type=].status" }},
+		{"invalid-qualified-type", func(a *v.Application) {
+			a.Workload.Readiness.Conditions[0].Path = ".status.conditions[type=bad..domain/Ready].status"
+		}},
+		{"selector-in-write-path", func(a *v.Application) { a.Workload.ManagedFields.ImagePath = ".spec.items[type=Ready].image" }},
 		{"core-secret-smuggle", func(a *v.Application) { a.Workload.APIVersion, a.Workload.ResourceKind = "v1", "Secret" }},
 		{"crd-secret-kind", func(a *v.Application) { a.Workload.ResourceKind = "Secret" }},
 		{"autonomous-approval", func(a *v.Application) { a.Approval.Mode = "autonomous" }},
@@ -539,5 +548,73 @@ func TestRestoreOrderAndHasRestorableWriteStatefulDaemonBundle(t *testing.T) {
 	depApp.Partitions = []int{2, 0}
 	if Application(depApp) == nil {
 		t.Fatal("Deployment must reject partitions")
+	}
+}
+
+func TestOperatorMultiPathManagedFieldsValidationAndPlan(t *testing.T) {
+	app := v.Application{
+		Target:            v.Target{Namespace: "data", App: "events-kafka"},
+		Strategy:          v.StrategyOperator,
+		DataCompatibility: v.DataCompatibilityBackwardCompatible,
+		Workload: &v.WorkloadSpec{
+			Kind:         v.WorkloadCustomResource,
+			APIVersion:   "kafka.strimzi.io/v1beta2",
+			ResourceKind: "Kafka",
+			ManagedFields: &v.ManagedFieldsSpec{
+				VersionPath: ".spec.kafka.version",
+				Fields: []v.ManagedFieldRule{
+					{Path: ".spec.entityOperator.topicOperator.image", Type: "scalar"},
+					{Path: ".spec.kafka.config", Type: "map"},
+				},
+			},
+			Readiness: &v.CRReadinessSpec{
+				ImagePath:  ".status.kafkaVersion",
+				Conditions: []v.CRCondition{{Path: ".status.conditions[type=Ready].status", Equals: "True"}},
+			},
+		},
+		Approval: v.ApprovalPolicy{
+			Mode: "independent", RequireHuman: true, StartUTC: "01:00", EndUTC: "05:00",
+		},
+		Versions: []v.Artifact{{
+			Version: "v3.8",
+			Image:   "3.8.0",
+			Fields: map[string]any{
+				".spec.entityOperator.topicOperator.image": "quay.io/strimzi/operator:0.43.0",
+				".spec.kafka.config":                       map[string]any{"log.retention.hours": "336"},
+			},
+		}},
+	}
+	plan, err := OperatorPlan(app, app.Versions[0], false)
+	if err != nil {
+		t.Fatalf("OperatorPlan multi-path failed: %v", err)
+	}
+	if len(plan.Steps) < 2 || len(plan.Steps[0].Action.Fields) != 2 {
+		t.Fatalf("expected crPatch action with 2 managed fields, got %+v", plan.Steps)
+	}
+
+	// Reject overlapping paths.
+	bad := app
+	badWL := *app.Workload
+	badWL.ManagedFields = &v.ManagedFieldsSpec{
+		VersionPath: ".spec.kafka.version",
+		Fields:      []v.ManagedFieldRule{{Path: ".spec.kafka", Type: "map"}},
+	}
+	bad.Workload = &badWL
+	if err := Application(bad); err == nil {
+		t.Fatalf("expected overlapping managedFields paths to fail")
+	}
+
+	// Reject undeclared field path in Artifact.Fields.
+	badArt := app.Versions[0]
+	badArt.Fields = map[string]any{".spec.unauthorized": "x"}
+	if _, err := OperatorPlan(app, badArt, false); err == nil {
+		t.Fatalf("expected undeclared field path to fail")
+	}
+
+	// Reject both imagePath and versionPath set simultaneously.
+	badBoth := *app.Workload.ManagedFields
+	badBoth.ImagePath = ".spec.image"
+	if err := ValidateManagedFields(badBoth); err == nil {
+		t.Fatalf("expected imagePath + versionPath conflict")
 	}
 }

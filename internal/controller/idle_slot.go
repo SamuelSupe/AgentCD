@@ -15,7 +15,9 @@ import (
 )
 
 type idleSlotDriver interface {
+	IdleSlotCapacity(context.Context, v.Target, v.Slot) (int, bool, error)
 	InspectIdleSlot(context.Context, v.Application, v.VersionRef, v.Slot) (int, bool, error)
+	InspectRollbackSlot(context.Context, v.Target, v.Slot, []string) (int, bool, error)
 	ScaleIdleSlot(context.Context, v.Application, v.VersionRef, v.Slot, int, string) (bool, error)
 }
 
@@ -68,6 +70,9 @@ func (e *Engine) idleSlotView(ctx context.Context, a application, source *v.Run)
 		cp := *a.snap.state.IdleSlot
 		persisted = &cp
 	}
+	if persisted != nil && persisted.Status == "Blocked" {
+		return persisted, "", nil
+	}
 	if persisted != nil && ct.OneOf(persisted.Status, "ScaledDown", "ScalingDown") && persisted.TargetReplicas < prev.Replicas {
 		return persisted, "cold", nil
 	}
@@ -83,9 +88,6 @@ func (e *Engine) idleSlotView(ctx context.Context, a application, source *v.Run)
 				if persisted != nil {
 					persisted.WarmUntil = wu
 					persisted.TargetReplicas = targetReplicas
-					if persisted.Status == "Blocked" {
-						return persisted, "warm", &wu
-					}
 					return persisted, "warm", &wu
 				}
 				return &v.IdleSlotState{
@@ -109,7 +111,7 @@ func (e *Engine) appIdleSlotView(ctx context.Context, a application) (*v.IdleSlo
 	return idle, mode
 }
 
-func prependColdRollbackScale(state *v.TargetState, source *v.Run, ops []string) []string {
+func (e *Engine) prependColdRollbackScale(ctx context.Context, state *v.TargetState, source *v.Run, ops []string) []string {
 	if source == nil || source.Release == nil || source.Release.Stable == nil {
 		return ops
 	}
@@ -118,7 +120,16 @@ func prependColdRollbackScale(state *v.TargetState, source *v.Run, ops []string)
 		return ops
 	}
 	idle := state.IdleSlot
-	if idle.Slot != stable.Slot || !ct.OneOf(idle.Status, "ScaledDown", "ScalingDown", "Blocked") || idle.TargetReplicas >= stable.Replicas {
+	if idle.Slot != stable.Slot || idle.Version != stable.Version || idle.TargetReplicas >= stable.Replicas {
+		return ops
+	}
+	// A recorded intent (or a failed scale-down) is not evidence that the
+	// slot is still offline, or that it needs any additional replicas.
+	drv := driverAs[idleSlotDriver](e.Driver, 422, "UNSUPPORTED_EXECUTOR", "executor cannot inspect the rollback slot")
+	live, exists := ct.Must2(drv.InspectRollbackSlot(ctx, source.Target, stable.Slot, source.Plan.Protect.AllServices()))
+	fail(!exists, 409, "IDLE_SLOT_MISSING", "rollback Deployment/%s is missing", stable.Slot.Deployment)
+	fail(live > stable.Replicas, 409, "RESOURCE_DRIFT", "rollback would reduce capacity of Deployment/%s", stable.Slot.Deployment)
+	if live == stable.Replicas {
 		return ops
 	}
 	scaleRef, readyRef := "scaleStable:"+stable.Slot.Deployment, "readyStable:"+stable.Slot.Deployment
@@ -151,38 +162,35 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 		now := e.now()
 
 		cur := a.snap.state.IdleSlot
-		if cur != nil && cur.Slot == prev.Slot && (cur.Generation == a.state.Generation || cur.Version == prev.Version) && cur.Status == "ScaledDown" && cur.TargetReplicas <= targetReplicas {
-			return
-		}
-		if now.Before(warmUntil) {
-			if cur != nil && cur.Generation == a.state.Generation && cur.Slot == prev.Slot && cur.Status == "Scheduled" && cur.TargetReplicas == targetReplicas && cur.WarmUntil.Equal(warmUntil) {
+		cooled := cur != nil && cur.Slot == prev.Slot && (cur.Generation == a.state.Generation || cur.Version == prev.Version) && cur.Status == "ScaledDown" && cur.TargetReplicas <= targetReplicas
+		warm := now.Before(warmUntil)
+		if cooled || warm && cur != nil && cur.Generation == a.state.Generation && cur.Slot == prev.Slot && cur.Status == "Scheduled" && cur.TargetReplicas == targetReplicas && cur.WarmUntil.Equal(warmUntil) {
+			// Check cached slots with one Deployment read. A completed scale-down
+			// must never trigger another write after an out-of-band scale-up.
+			live, exists := ct.Must2(drv.IdleSlotCapacity(ctx, t, prev.Slot))
+			if exists && (cooled || live >= prev.Replicas) {
 				return
 			}
+		}
+		if warm {
 			// If the idle slot is already scaled down (e.g. after an in-place
 			// rollback of a newer release), preserve cold-rollback awareness
 			// instead of recording "Scheduled" for the warm window.
-			nextStatus := "Scheduled"
+			nextStatus, nextError := "Scheduled", ""
 			recordTarget := targetReplicas
 			var scaledAt *time.Time
-			if cur == nil || cur.Generation != a.state.Generation || cur.Slot != prev.Slot || cur.Status != "Scheduled" {
-				liveReplicas, exists, ierr := drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot)
-				ct.Check(ierr)
-				if !exists || liveReplicas <= targetReplicas {
-					nextStatus = "ScaledDown"
-					ts := e.now()
-					scaledAt = &ts
-				} else if liveReplicas < prev.Replicas {
-					// Record partial scale-down with TargetReplicas=liveReplicas so
-					// cold rollback restores full capacity while post-warm scale-down
-					// still proceeds to targetReplicas once warmUntil elapses.
-					nextStatus = "ScaledDown"
-					recordTarget = liveReplicas
-					ts := e.now()
-					scaledAt = &ts
-				}
+			liveReplicas, exists := ct.Must2(drv.InspectIdleSlot(ctx, a.spec, *a.state.Stable, prev.Slot))
+			if !exists {
+				nextStatus, nextError = "Blocked", "IDLE_SLOT_MISSING"
+			} else if liveReplicas < prev.Replicas {
+				// A partial scale-down still needs to reach the policy target
+				// after the warm window expires.
+				nextStatus, recordTarget, scaledAt = "ScaledDown", max(liveReplicas, targetReplicas), &now
 			}
 			e.lockedCAS(ctx, t, a.digest, func(_ store.Record, s *v.TargetState) bool {
-				if !idleSlotEligible(s, a) {
+				if !idleSlotEligible(s, a) || s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation &&
+					s.IdleSlot.Status == nextStatus && s.IdleSlot.Slot == prev.Slot && s.IdleSlot.Error == nextError &&
+					s.IdleSlot.TargetReplicas == recordTarget && s.IdleSlot.WarmUntil.Equal(warmUntil) {
 					return false
 				}
 				s.IdleSlot = &v.IdleSlotState{
@@ -193,6 +201,7 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 					PreviousReplicas: prev.Replicas,
 					TargetReplicas:   recordTarget,
 					Status:           nextStatus,
+					Error:            nextError,
 					WarmUntil:        warmUntil,
 					ScaledAt:         scaledAt,
 				}
@@ -266,7 +275,11 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 			updateOutcome("Blocked", code)
 			return
 		}
-		if !exists || liveReplicas <= targetReplicas {
+		if !exists {
+			updateOutcome("Blocked", "IDLE_SLOT_MISSING")
+			return
+		}
+		if liveReplicas <= targetReplicas {
 			updateOutcome("ScaledDown", "")
 			return
 		}

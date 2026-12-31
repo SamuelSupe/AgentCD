@@ -40,7 +40,7 @@ var (
 	ascii          [256]uint16
 	tagCache       sync.Map
 	tagCount       atomic.Int32
-	fieldNames     = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode partition wave apiVersion resourceKind managedFields readiness bundleVersion bundleDigest prune versionEnv versionPin initContainer scaleTarget")
+	fieldNames     = strings.Fields("traffic minReady drainSeconds sourceRunId name container image replicas port targetPort track configMap secret data host path service class seconds template ports localTrafficMode partition wave apiVersion resourceKind managedFields readiness bundleVersion bundleDigest prune versionEnv versionPin initContainer scaleTarget fields")
 	actionAllowed  = map[string]uint64{}
 	actionRequired = map[string]uint64{}
 	pinFieldsMask  = uint64(1)<<31 | uint64(1)<<32 | uint64(1)<<33
@@ -229,7 +229,7 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 	for i, set := range [...]bool{
 		a.Traffic != nil, a.MinReady != 0, a.DrainSeconds != 0, a.SourceRunID != "", a.Name != "", a.Container != "", a.Image != "", a.Replicas != nil, a.Port != 0, a.TargetPort != 0, a.Track != "", a.ConfigMap != "", a.Secret != "", len(a.Data) > 0, a.Host != "", a.Path != "", a.Service != "", a.Class != "", a.Seconds != 0, a.Template != "", len(a.Ports) > 0, a.LocalTrafficMode != "",
 		a.Partition != nil, a.Wave != nil, a.APIVersion != "", a.ResourceKind != "", a.ManagedFields != nil, a.Readiness != nil, a.BundleVersion != "", a.BundleDigest != "", a.Prune,
-		a.VersionEnv != "", a.VersionPin != "", a.InitContainer != "", a.ScaleTarget != "",
+		a.VersionEnv != "", a.VersionPin != "", a.InitContainer != "", a.ScaleTarget != "", len(a.Fields) > 0,
 	} {
 		present |= c.Pick(set, uint64(1)<<i, 0)
 	}
@@ -252,12 +252,19 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 	for k := range c.Pick(a.Type == "crPatch" && !badCRData, a.Data, nil) {
 		badCRData = badCRData || len(k) == 0 || len(k) > 253 || strings.ContainsAny(k, "\x00\r\n")
 	}
-	var waveErr, mfErr, readyErr error
+	var waveErr, mfErr, fieldsErr, readyErr error
 	if a.Wave != nil {
 		waveErr = ValidateDaemonWave(*a.Wave)
 	}
 	if a.ManagedFields != nil {
 		mfErr = ValidateManagedFields(*a.ManagedFields)
+	}
+	if len(a.Fields) > 0 {
+		if a.ManagedFields == nil {
+			fieldsErr = Invalid("crPatch fields require managedFields")
+		} else {
+			fieldsErr = ValidateCRFieldValues(*a.ManagedFields, a.Fields)
+		}
 	}
 	if a.Readiness != nil {
 		readyErr = ValidateCRReadiness(*a.Readiness)
@@ -279,7 +286,7 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
 		rule{a.Type == "configure" && a.ConfigMap == "" && a.Secret == "" || a.Type == "job" && !Name(a.Template), "missing configure reference or job template"},
 		rule{a.Type == "ingress" && (!Name(a.Service) || !isDNS(a.Host, 253, true) || !validPath(a.Path)), "invalid service, host or path"},
-	), portsErr, waveErr, mfErr, readyErr)
+	), portsErr, waveErr, mfErr, fieldsErr, readyErr)
 }
 func Needs(plan v.Plan, i int) []string {
 	if plan.Steps[i].Needs == nil && i > 0 {
@@ -707,6 +714,7 @@ func Application(app v.Application) error {
 		repo, digest, _ := strings.Cut(art.Image, "@")
 		hasCfg := art.ConfigMap != "" || len(art.Config) > 0
 		if err := cmp.Or(check(
+			rule{len(art.Fields) > 0, "artifact fields are only supported for CustomResource workloads"},
 			rule{!Version(art.Version) || versions[art.Version] || art.Replicas < app.MinReady || p.Mode == "enforce" && (!Repository(repo) || !SHA256Digest(digest)) || (art.ConfigMap == "") != (app.Versions[0].ConfigMap == ""), fmt.Sprintf("invalid or duplicate artifact %q", art.Version)},
 			rule{hasCfg && configs[art.ConfigMap], "use a distinct immutable ConfigMap per version"},
 		), validateAction(deployVersion(app, app.Slots[0], art), true), c.Pick(hasCfg, func() error { return Action(v.Action{Type: "config", Name: art.ConfigMap, Data: art.Config}) }, func() error { return nil })()); err != nil {

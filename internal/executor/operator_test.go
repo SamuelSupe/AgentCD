@@ -362,6 +362,24 @@ func TestOperatorCRReadyAdoptionAndStable(t *testing.T) {
 	}
 }
 
+func TestOperatorQualifiedConditionGeneration(t *testing.T) {
+	o := mustUnstructured(makeCNPGCluster("data", "db", "uid", "pg:v2", "healthy", 2))
+	o.SetGeneration(2)
+	condition := M{"type": "example.org/Ready", "status": "True"}
+	mapAt(o, "status")["conditions"] = []any{condition}
+	path := ".status.conditions[type=example.org/Ready].status"
+	spec := &v.CRReadinessSpec{Conditions: []v.CRCondition{{Path: path, Equals: "True"}}}
+	for _, tc := range []struct {
+		generation any
+		ready      bool
+	}{{int64(1), false}, {"2", false}, {int64(2), true}} {
+		condition["observedGeneration"] = tc.generation
+		if _, ready, err := crReadinessOK(o, "", spec); err != nil || ready != tc.ready || currentBundleCondition(o, path) != tc.ready {
+			t.Fatalf("coordinated generation check for %#v: ready=%t err=%v", tc.generation, ready, err)
+		}
+	}
+}
+
 func TestPropertyOperatorCRSSAWhitelistAndPathSafety(t *testing.T) {
 	// Bad write paths MUST be rejected.
 	for _, bad := range []string{
@@ -444,5 +462,114 @@ func TestPropertyOperatorCRSSAWhitelistAndPathSafety(t *testing.T) {
 				t.Fatalf("case=%d unexpected spec key %q in SSA payload: %#v", i, k, specMap)
 			}
 		}
+	}
+}
+
+func TestOperatorCRMultiPathAndVersionPathSSA(t *testing.T) {
+	os := newOperatorMockServer(t)
+	db := newSecPropStore()
+	target := v.Target{Namespace: "data", App: "events-kafka"}
+
+	// Simulate an Operator CR (e.g. Strimzi Kafka) using .spec.kafka.version
+	// (non-image scalar) plus additional whitelisted scalar & map fields.
+	os.cr = M{
+		"apiVersion": "kafka.strimzi.io/v1beta2",
+		"kind":       "Kafka",
+		"metadata": M{
+			"name":            "events-kafka",
+			"namespace":       "data",
+			"uid":             "kafka-uid-1",
+			"resourceVersion": "1",
+			"generation":      int64(1),
+		},
+		"spec": M{
+			"kafka": M{
+				"version":  "3.7.0",
+				"replicas": int64(3),
+				"config":   M{"offsets.topic.replication.factor": "3", "log.retention.hours": "168"},
+			},
+			"entityOperator": M{
+				"topicOperator": M{"image": "quay.io/strimzi/operator:0.42.0"},
+			},
+		},
+		"status": M{
+			"observedGeneration": int64(1),
+			"kafkaVersion":       "3.7.0",
+			"conditions":         []any{M{"type": "Ready", "status": "True"}},
+		},
+	}
+	db.seedBinding(target, res("Kafka", "events-kafka"), v.BindingState{UID: "kafka-uid-1"})
+
+	gv := schema.GroupVersion{Group: "kafka.strimzi.io", Version: "v1beta2"}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{gv})
+	mapper.Add(gv.WithKind("Kafka"), meta.RESTScopeNamespace)
+
+	k := &Kubernetes{Client: os.client, DB: db, Mapper: mapper}
+	mf := &v.ManagedFieldsSpec{
+		VersionPath: ".spec.kafka.version",
+		Fields: []v.ManagedFieldRule{
+			{Path: ".spec.entityOperator.topicOperator.image", Type: "scalar"},
+			{Path: ".spec.kafka.config", Type: "map"},
+		},
+	}
+	task := &Task{
+		Target: target,
+		Action: v.Action{
+			Type:          "crPatch",
+			Name:          "events-kafka",
+			APIVersion:    "kafka.strimzi.io/v1beta2",
+			ResourceKind:  "Kafka",
+			Image:         "3.8.0",
+			ManagedFields: mf,
+			Fields: map[string]any{
+				".spec.entityOperator.topicOperator.image": "quay.io/strimzi/operator:0.43.0",
+				".spec.kafka.config":                       map[string]any{"log.retention.hours": "336"},
+			},
+		},
+		Op: v.Operation{ID: "op-kafka-1"},
+	}
+	if err := k.Prepare(t.Context(), task); err != nil {
+		t.Fatalf("Prepare multi-path crPatch failed: %v", err)
+	}
+	k.Execute(t.Context(), task, false)
+	if task.Op.State != v.Succeeded {
+		t.Fatalf("Execute multi-path crPatch failed: %+v", task.Op)
+	}
+	// Verify all three whitelisted paths updated while unmanaged spec.kafka.replicas stayed untouched.
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.kafka.version"); got != "3.8.0" {
+		t.Fatalf("expected version 3.8.0, got %v", got)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.entityOperator.topicOperator.image"); got != "quay.io/strimzi/operator:0.43.0" {
+		t.Fatalf("expected updated topicOperator image, got %v", got)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.kafka.config"); !v.JSONEqual(got, M{"offsets.topic.replication.factor": "3", "log.retention.hours": "336"}) {
+		t.Fatalf("expected merged kafka config, got %v", got)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.kafka.replicas"); got != int64(3) {
+		t.Fatalf("unmanaged replicas field was modified: %v", got)
+	}
+
+	// Verify undo restores all three fields cleanly.
+	undoTask := &Task{
+		Target: target,
+		Action: task.Action,
+		Undo:   task.Op.Change,
+		Op:     v.Operation{ID: "op-kafka-undo"},
+	}
+	if err := k.Prepare(t.Context(), undoTask); err != nil {
+		t.Fatalf("Prepare undo failed: %v", err)
+	}
+	k.Execute(t.Context(), undoTask, false)
+	if undoTask.Op.State != v.Succeeded {
+		t.Fatalf("Execute undo failed: %+v", undoTask.Op)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.kafka.version"); got != "3.7.0" {
+		t.Fatalf("expected restored version 3.7.0, got %v", got)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.entityOperator.topicOperator.image"); got != "quay.io/strimzi/operator:0.42.0" {
+		t.Fatalf("expected restored topicOperator image, got %v", got)
+	}
+	if got := readCRPath(&obj{Object: os.cr}, ".spec.kafka.config"); !v.JSONEqual(got, M{"offsets.topic.replication.factor": "3", "log.retention.hours": "168"}) {
+		t.Fatalf("expected restored kafka config, got %v", got)
 	}
 }

@@ -1,5 +1,16 @@
 # AgentCD 验收记录
 
+## 1.2.2 生态泛化与正确性加固
+
+1.2.2 在保持 `v1alpha1` 向后兼容的前提下，将多处特化控制面设计泛化为更通用的生态能力，并同步完成面向有状态交付、`ManifestBundle` 准入与通知/请求恢复的第三轮正确性加固：
+
+- **共享 SSRF 出站护栏与多通道通知**：将 SSRF / DNS 重绑定校验与域名模式匹配抽离至共享包 `internal/egress`（供 `internal/notification` 与 `internal/registry` 共同复用）；增强通用 `webhook`（支持来自 Secret 的自定义请求头、显式签名头/前缀/编码与 JSON 业务码断言）；在 `feishu` 之外新增内置 `slack`、`dingtalk`（HMAC-SHA256 时间戳签名）与 `wecom` 通知通道。
+- **模板泛化、Operator 多字段、生态探测与 FlagProvider 边界**：将 `TemplatePolicy` 收敛为通用 `readonlySecretMounts`（1 至 4 组只读 Secret 挂载与 `reviewedDigest`，CLI 新增 `secret-items-digest`，兼容旧版 `telemetry`/`startupProbe`/`execStartupProbe`）；为 Operator CR `managedFields` 新增 `versionPath` 与受限 `fields[]`（仍严格限制在 `.spec.*` SSA 白名单内）；在 `agentctl discover` 中增加 Flux（`FLUX_TRACKING_DETECTED`）与 Helm（`HELM_MANAGED_DETECTED`）归属探测；沉淀厂商中立的 Feature Flags 契约（`api/v1alpha1/flags.go`）与 3 方法 `FlagProvider` 适配边界（`internal/flags`）。
+- **ManifestBundle 准入与有状态/工作负载加固**：支持同包内 `Namespace`/CRD 与依赖对象的 `DeferredDryRun`（等待就绪后再执行服务端 dry-run）；首次写入及恢复写入若被准入逻辑篡改则以 `RESOURCE_DRIFT` 暂停，避免误清理或误晋级；创建预览归一化 Service 自动分配的 ClusterIP/NodePort 并检测声明的 `metadata.finalizers` 漂移；兼容 `v1beta1` Gateway/HTTPRoute 就绪核验与 Pod `Ready` `observedGeneration`；为 StatefulSet 按版本记录活跃序号的 `PVCIdentityDigest` 以识别 PVC 缺失或重建；支持 Operator CR 嵌套与条件选择器就绪路径（含 `example.org/Ready` 等带前缀类型）；在发布门禁与 HPA/KEDA 切换前复核正式 Service 字段与 Pod `envFrom` 一致性；强化 `idleSlot` 外部自动扩缩容 fail-closed 巡检与 DaemonSet 分波 `minReadySeconds`/误调度 Pod 计量。
+- **通知与请求恢复加固**：`notification_status` 新增 `unknown`（`delivery_history_unavailable`）状态以显式区分死信历史过期场景（`UnverifiedThrough`）；策略轮换期间保留已退场目标的游标直至积压排空；应用或清单包声明的瞬时读失败不再误改事件路由；迁移期间接收端再次变更时隔离受影响事件；补强创建回执丢失与过期 pending 快照的请求恢复。
+
+在 OrbStack（Linux ARM64，Go 1.27.5）中完成了 `bash -n deploy/install.sh`、`make fmt`、`make check`、`go vet -tags=integration ./...`、`make build`、全部 19 个 Go 包的 `go test -count=1 -race ./...`，以及 `make site-check` 和 `make package-all`（校验 15 个默认工具、51 个全量工具、50 个 HTTP 操作、12 类 CRD 及全部 14 个发行产物的 SHA-256 摘要）。
+
 ## 1.2.1 正确性与安全加固
 
 1.2.1 在 1.2.0 基础上完成第二轮全代码库正确性与安全深度审计与修复（覆盖控制器、执行器、策略、工作流、通知、镜像仓库、契约、CLI 与安装脚本共 31 个生产文件、54 项修复，并新增 8 组 `round2_correctness_test.go` 回归测试集）：

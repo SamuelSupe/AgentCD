@@ -519,7 +519,7 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 						c.Ensure(daemonStrategyType(o) == "OnDelete", drift(r, "DaemonSet updateStrategy changed during rollback"))
 						result = daemonFacts(o)
 						delete(result, "containers")
-						return daemonStableReady(o) && stablePodIssue(o, k.daemonPods(ctx, t.Target, o), v.Application{Container: t.Action.Container}, *t.Release.Stable) == ""
+						return daemonStableReady(o) && k.stablePodIssue(o, k.daemonPods(ctx, t.Target, o), v.Application{Container: t.Action.Container}, *t.Release.Stable) == ""
 					}
 					result = deploymentFacts(o)
 					if t.Release != nil && t.Release.Autoscaling != nil {
@@ -552,8 +552,7 @@ func (k *Kubernetes) Execute(ctx context.Context, t *Task, recovering bool) {
 						})
 						rerr := c.Try(func() {
 							if t.Release != nil {
-								pods := k.routingPods(ctx, t, r, uid(cur), mapAt(cur, "spec", "selector"))
-								k.verifyEndpoints(ctx, t.Target, cur, t.Action.MinReady, pods, ports, nil)
+								k.verifyReleaseEndpoints(ctx, t, cur, t.Action.MinReady, ports)
 							} else {
 								k.readyService(ctx, t.Target, cur, t.Action.MinReady, ports, nil)
 							}
@@ -628,6 +627,8 @@ func (k *Kubernetes) execWrite(ctx context.Context, t *Task, recovering bool) M 
 			compare(o, ch.Container, ch.Before)
 			if t.Action.Type == "statefulPartition" && !t.InRestore {
 				k.verifyStatefulAdvance(ctx, t, o)
+			} else if ch.Resource.Kind == "StatefulSet" && t.Release != nil {
+				k.verifyStatefulPVCs(ctx, t, o, nil)
 			}
 		}
 		api, retryStatusOnly := k.client(t.Target, ch.Resource.Kind), !ch.Created && c.OneOf(ch.Resource.Kind, "Deployment", "Service", "StatefulSet", "DaemonSet", v.HorizontalPodAutoscaler, v.ScaledObject)
@@ -753,6 +754,30 @@ func (k *Kubernetes) verifyReadiness(ctx context.Context, expected *v.Run) {
 		c.Ensure(uid(o) == id && same && deploymentFacts(o)["ready"] == true, drift(r, "workload missing, changed or unready after "+gate.StepID))
 	}
 }
+
+// A selector-only switch does not record unchanged ports in Change.After.
+// EndpointSlices report backend ports, not the Service's public port.
+func (k *Kubernetes) verifyReleaseEndpoints(ctx context.Context, t *Task, svc *obj, minimum int, ports []v.PortSpec) {
+	r := res("Service", svc.GetName())
+	c.Ensure(isSupportedService(svc, true), drift(r, "unsupported Service type or readiness policy"))
+	if len(ports) == 0 && t.Expected != nil {
+		ports = planServicePorts(t.Expected.Plan)[r.Name]
+	}
+	if len(ports) > 0 {
+		var legacy string
+		if len(ports) == 1 && ports[0].TargetPortName == "" && at[string](one(mapAt(svc, "spec"), "ports", false), "targetPort") != "" {
+			slot := t.Release.Candidate.Slot
+			if t.InRestore && t.Release.Stable != nil && t.Protect.Contains(r.Name) {
+				slot = t.Release.Stable.Slot
+			}
+			dep := k.mustGet(ctx, t.Target, res("Deployment", slot.Deployment))
+			legacy = containerPortName(dep, taskContainer(t, dep), ports[0].ContainerPort)
+		}
+		c.Ensure(matchServicePorts(svc, ports, legacy), drift(r, "Service ports do not match the release plan"))
+	}
+	pods := k.routingPods(ctx, t, r, uid(svc), mapAt(svc, "spec", "selector"))
+	k.verifyEndpoints(ctx, t.Target, svc, minimum, pods, ports, nil)
+}
 func (k *Kubernetes) routeReadyNow(ctx context.Context, t *Task) bool {
 	if len(t.DrainRoutes) == 0 {
 		return true
@@ -775,8 +800,7 @@ func (k *Kubernetes) routeReadyNow(ctx context.Context, t *Task) bool {
 		rerr := c.Try(func() {
 			c.Pick(ch.Resource.Kind == "HTTPRoute", func() { k.checkRouting(ctx, t, ch) }, func() {
 				if t.Release != nil {
-					pods := k.routingPods(ctx, t, ch.Resource, uid(o), mapAt(o, "spec", "selector"))
-					k.verifyEndpoints(ctx, t.Target, o, requiredReady(t, o.GetName()), pods, ports, nil)
+					k.verifyReleaseEndpoints(ctx, t, o, requiredReady(t, o.GetName()), ports)
 				} else {
 					k.readyService(ctx, t.Target, o, requiredReady(t, o.GetName()), ports, nil)
 				}
@@ -1881,6 +1905,14 @@ func (k *Kubernetes) checkLocalCutover(ctx context.Context, t *Task, svc *obj, n
 	checkLocalNodes(name, podNodes(newPods), minimum, &localExpectation{mode: mode, oldNodes: oldNodes})
 }
 func (k *Kubernetes) checkRouting(ctx context.Context, t *Task, ch *v.Change) {
+	if t.InRestore && t.Undo == nil && t.Action.Type == "scale" && t.Release != nil {
+		ref := t.Release.Stable
+		c.Ensure(ref != nil && ch.Resource == res("Deployment", ref.Slot.Deployment) && valueInt(ch.After["replicas"]) == ref.Replicas,
+			drift(ch.Resource, "missing cold rollback destination"))
+		live, exists, err := k.InspectRollbackSlot(ctx, t.Target, ref.Slot, t.Protect.AllServices())
+		c.Check(err)
+		c.Ensure(exists && live < ref.Replicas && live == valueInt(ch.Before["replicas"]), drift(ch.Resource, "cold rollback can only increase unchanged idle capacity"))
+	}
 	if t.Undo == nil && t.Action.Type == "deploy" && t.Release != nil {
 		k.verifyDeploymentConfig(ctx, t.Target, &t.Release.Candidate)
 	}
@@ -2968,31 +3000,64 @@ func (k *Kubernetes) CheckStable(ctx context.Context, a v.Application, r v.Versi
 func (k *Kubernetes) idleSlotDeployment(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot) (*obj, bool) {
 	c.Ensure(idle.Deployment != "" && idle.Deployment != stable.Slot.Deployment, v.Err(409, "INVALID_SLOT", "idle slot matches active stable slot"))
 	c.Check(k.CheckStable(ctx, app, stable))
+	return k.offlineDeployment(ctx, app.Target, idle, app.ServiceNames())
+}
+
+func (k *Kubernetes) boundIdleDeployment(ctx context.Context, t v.Target, idle v.Slot) *obj {
 	r := res("Deployment", idle.Deployment)
-	dep := k.getOpt(ctx, app.Target, r)
+	dep := k.getOpt(ctx, t, r)
+	if dep != nil {
+		k.owned(ctx, t, r, dep)
+	}
+	return dep
+}
+func (k *Kubernetes) IdleSlotCapacity(ctx context.Context, t v.Target, idle v.Slot) (replicas int, exists bool, err error) {
+	defer c.Catch(&err)
+	dep := k.boundIdleDeployment(ctx, t, idle)
+	if dep == nil {
+		return 0, false, nil
+	}
+	return int(integer(dep, "spec", "replicas")), true, nil
+}
+
+// Recovery must work when the current production Pods are down. Check the
+// destination's ownership and consumers without requiring healthy production.
+func (k *Kubernetes) offlineDeployment(ctx context.Context, t v.Target, idle v.Slot, services []string) (*obj, bool) {
+	r := res("Deployment", idle.Deployment)
+	c.Ensure(len(services) > 0, drift(r, "missing protected Services for idle slot"))
+	dep := k.boundIdleDeployment(ctx, t, idle)
 	if dep == nil {
 		return nil, false
 	}
-	c.Ensure(!del(dep), drift(r, "idle Deployment is deleting"))
-	k.owned(ctx, app.Target, r, dep)
 	podLabels := mapAt(dep, "spec", "template", "metadata", "labels")
-	for _, svcSpec := range app.EffectiveServices() {
-		svcRes := res("Service", svcSpec.Name)
-		svc := k.mustGet(ctx, app.Target, svcRes)
+	for _, name := range services {
+		svcRes := res("Service", name)
+		svc := k.mustGet(ctx, t, svcRes)
+		k.owned(ctx, t, svcRes, svc)
 		sel := mapAt(svc, "spec", "selector")
-		c.Ensure(!matchesSelector(sel, podLabels), v.Err(409, "AVAILABILITY_RISK", "idle Deployment is still selected by Service %s", svcSpec.Name))
+		c.Ensure(len(sel) > 0 && !matchesSelector(sel, podLabels), v.Err(409, "AVAILABILITY_RISK", "cannot confirm idle Deployment is outside Service %s", name))
 	}
-	if serr := c.Try(func() {
-		k.walkScalers(ctx, app.Target, false, func(kind string, scaler *obj) {
+	serr := c.Try(func() {
+		k.walkScalers(ctx, t, false, func(kind string, scaler *obj) {
 			ref := mapAt(scaler, "spec", "scaleTargetRef")
 			if at[string](ref, "name") == idle.Deployment && c.OneOf(at[string](ref, "kind"), "", "Deployment") {
 				c.Check(v.Err(409, "AUTOSCALER_ACTIVE", "%s/%s still targets idle Deployment/%s", kind, scaler.GetName(), idle.Deployment))
 			}
 		})
-	}); serr != nil && !apierrors.IsForbidden(serr) && !apierrors.IsNotFound(serr) {
-		c.Check(serr)
+	})
+	if apierrors.IsForbidden(serr) {
+		c.Check(v.Err(403, "FORBIDDEN", "idleSlot requires listing autoscalers. Check the agentcd-environment-inspection RoleBinding"))
 	}
+	c.Check(serr)
 	return dep, true
+}
+func (k *Kubernetes) InspectRollbackSlot(ctx context.Context, t v.Target, idle v.Slot, services []string) (replicas int, exists bool, err error) {
+	defer c.Catch(&err)
+	dep, ok := k.offlineDeployment(ctx, t, idle, services)
+	if !ok {
+		return 0, false, nil
+	}
+	return int(integer(dep, "spec", "replicas")), true, nil
 }
 func (k *Kubernetes) InspectIdleSlot(ctx context.Context, app v.Application, stable v.VersionRef, idle v.Slot) (replicas int, exists bool, err error) {
 	defer c.Catch(&err)
@@ -3007,7 +3072,7 @@ func (k *Kubernetes) ScaleIdleSlot(ctx context.Context, app v.Application, stabl
 	c.Ensure(replicas >= 0 && replicas <= 10000, v.Err(422, "INVALID_ARGUMENT", "invalid idle slot replicas"))
 	dep, ok := k.idleSlotDeployment(ctx, app, stable, idle)
 	if !ok {
-		return false, nil
+		return false, v.Err(409, "IDLE_SLOT_MISSING", "idle Deployment/%s disappeared before scale-down", idle.Deployment)
 	}
 	if integer(dep, "spec", "replicas") <= int64(replicas) {
 		return false, nil
@@ -3150,15 +3215,19 @@ func unprefixedConfig(ct M) (name string) {
 	return name
 }
 func (x *stableCheck) runningPods(dep *obj, ready map[string]string, pods []obj) {
-	type rev struct{ image, config string }
+	type rev struct {
+		image, config string
+		unverified    bool
+	}
 	counts, mismatched, stale, app, ref := map[rev]v.PodVersion{}, 0, 0, x.app, x.ref
 	main := container(dep, app.Container, false)
 	for i := range pods {
 		if p := &pods[i]; !del(p) {
 			ct := podContainer(p, app.Container, "spec", "containers")
-			g := rev{at[string](ct, "image"), x.artifactConfig(ct)}
-			mismatched += c.Pick(g.image != ref.Image || g.config != ref.ConfigMap || !v.JSONEqual(ct["envFrom"], main["envFrom"]), 1, 0)
+			g := rev{at[string](ct, "image"), x.artifactConfig(ct), !v.JSONEqual(ct["envFrom"], main["envFrom"])}
+			mismatched += c.Pick(g.image != ref.Image || g.config != ref.ConfigMap || g.unverified, 1, 0)
 			pv := counts[g]
+			pv.Unverified = g.unverified
 			_, isReady := ready[uid(p)]
 			if isReady && !verifyPodRuntimeImage(p, app.Container, g.image) {
 				stale++
@@ -3169,7 +3238,7 @@ func (x *stableCheck) runningPods(dep *obj, ready map[string]string, pods []obj)
 		}
 	}
 	x.Running = slices.SortedFunc(maps.Values(counts), func(a, b v.PodVersion) int {
-		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.ConfigMap, b.ConfigMap))
+		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.ConfigMap, b.ConfigMap), cmp.Compare(c.Pick(a.Unverified, 1, 0), c.Pick(b.Unverified, 1, 0)))
 	})
 	if len(x.Running) > 8 {
 		others := v.PodVersion{Image: "[other revisions]"}
@@ -3537,6 +3606,9 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 		return
 	}
 	task, live, missing := &Task{Target: p.Target, Release: p.Release, Protect: p.Plan.Protect, Action: a, Op: v.Operation{ID: "<operation-id>"}}, o, o == nil
+	if a.Type == "statefulPatch" && p.Release != nil && !missing {
+		x.k.pinStatefulPVCs(ctx, p, o)
+	}
 	c.DoIf(missing, func() { o = x.k.newObject(ctx, task) })
 	if missing && a.Type == "deploy" && p.Release != nil && p.Release.Stable != nil && p.Release.Stable.Adopted != nil && p.Release.Stable.InheritedEnvFromDigest == "" {
 		// newObject proved the original Deployment fingerprint before cloning.

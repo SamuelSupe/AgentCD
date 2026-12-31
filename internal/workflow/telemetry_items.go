@@ -10,10 +10,15 @@ import (
 	"agentcd/internal/contract"
 )
 
-// ValidTelemetryMode allows only owner-readable, non-executable file modes
+// ValidSecretMountMode allows only owner-readable, non-executable file modes
 // without group or other write bits (octal 0400..0644).
-func ValidTelemetryMode(mode int) bool {
+func ValidSecretMountMode(mode int) bool {
 	return mode >= 0400 && mode <= 0644 && mode&0111 == 0 && mode&0022 == 0
+}
+
+// ValidTelemetryMode is a backward-compatible alias for ValidSecretMountMode.
+func ValidTelemetryMode(mode int) bool {
+	return ValidSecretMountMode(mode)
 }
 
 func validItemKey(s string) bool {
@@ -33,6 +38,11 @@ func validItemPath(p string) bool {
 		}
 	}
 	return true
+}
+
+// SecretMountItemsDigest is the generalized alias for TelemetryItemsDigest.
+func SecretMountItemsDigest(raw any) (string, error) {
+	return TelemetryItemsDigest(raw)
 }
 
 // TelemetryItemsDigest is shared by offline review and live verification.

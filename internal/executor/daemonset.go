@@ -32,17 +32,42 @@ func daemonStableReady(o *obj) bool {
 	if o.GetGeneration() > 0 && obsGen < o.GetGeneration() {
 		return false
 	}
-	if integer(o, "status", "numberMisscheduled") != 0 {
-		return false
-	}
 	desired := integer(o, "status", "desiredNumberScheduled")
-	if desired == 0 {
-		return true
-	}
-	return integer(o, "status", "currentNumberScheduled") == desired &&
+	return daemonScheduled(o) &&
 		integer(o, "status", "updatedNumberScheduled") == desired &&
 		integer(o, "status", "numberReady") == desired &&
-		integer(o, "status", "numberUnavailable") == 0
+		daemonUnavailable(o) == 0
+}
+
+func daemonScheduled(ds *obj) bool {
+	return integer(ds, "status", "numberMisscheduled") == 0 &&
+		integer(ds, "status", "currentNumberScheduled") == integer(ds, "status", "desiredNumberScheduled")
+}
+
+func daemonUnavailable(ds *obj) int {
+	want := integer(ds, "status", "desiredNumberScheduled")
+	n := max(integer(ds, "status", "numberUnavailable"), want-integer(ds, "status", "numberReady"))
+	if integer(ds, "spec", "minReadySeconds") > 0 || field(ds, "status", "numberAvailable") != nil {
+		n = max(n, want-integer(ds, "status", "numberAvailable"))
+	}
+	return int(n)
+}
+
+func daemonPodAvailable(pod *obj, minReadySeconds int64, now time.Time) bool {
+	if !podReady(pod) {
+		return false
+	}
+	if minReadySeconds == 0 {
+		return true
+	}
+	for _, raw := range sliceAt(pod, "status", "conditions") {
+		cond := c.As[M](raw)
+		if cond["type"] == "Ready" && cond["status"] == "True" {
+			since, err := time.Parse(time.RFC3339, at[string](cond, "lastTransitionTime"))
+			return err == nil && !since.IsZero() && !now.Before(since.Add(time.Duration(minReadySeconds)*time.Second))
+		}
+	}
+	return false
 }
 
 func daemonFacts(o *obj) M {
@@ -121,15 +146,17 @@ func (k *Kubernetes) matchingNodes(ctx context.Context, selector map[string]stri
 type daemonPodTarget struct {
 	container, image, revision, generation string
 	envFrom                                any
+	minReadySeconds                        int64
 }
 
 func daemonTarget(ds *obj, name string, restoring bool) daemonPodTarget {
 	ct := container(ds, name, true)
 	target := daemonPodTarget{
-		container: at[string](ct, "name"),
-		image:     at[string](ct, "image"),
-		envFrom:   ct["envFrom"],
-		revision:  cmp.Or(textAt(ds, "status", "updateRevision"), ds.GetAnnotations()["agentcd.io/target-revision"]),
+		container:       at[string](ct, "name"),
+		image:           at[string](ct, "image"),
+		envFrom:         ct["envFrom"],
+		revision:        cmp.Or(textAt(ds, "status", "updateRevision"), ds.GetAnnotations()["agentcd.io/target-revision"]),
+		minReadySeconds: integer(ds, "spec", "minReadySeconds"),
 	}
 	// Restoring a previous template creates a new generation. Untouched
 	// Pods already running that template still have their original number.
@@ -168,8 +195,8 @@ func (target daemonPodTarget) matches(pod *obj) bool {
 
 // A starting Pod already consumes a wave slot but must not count as ready
 // until its running container matches the template.
-func (target daemonPodTarget) ready(pod *obj) bool {
-	return podReady(pod) && target.matches(pod) && verifyPodRuntimeImage(pod, target.container, target.image)
+func (target daemonPodTarget) ready(pod *obj, now time.Time) bool {
+	return daemonPodAvailable(pod, target.minReadySeconds, now) && target.matches(pod) && verifyPodRuntimeImage(pod, target.container, target.image)
 }
 
 func daemonWaveResult(waveName string, targetNodes, upgraded int, failed []string) M {
@@ -275,10 +302,13 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 		c.Ensure(daemonStrategyType(ds) == "OnDelete" || rollingRestore && daemonStrategyType(ds) == "RollingUpdate", drift(r, "DaemonSet updateStrategy changed during wave rollout"))
 		byNode = podsByNode()
 	}
-	// After a restart a deleted Pod may not yet have a scheduled successor.
-	// Do not compute a smaller wave from that transient list.
-	for len(byNode) < int(integer(ds, "status", "desiredNumberScheduled")) {
-		ensureUnk(!t.ProbeOnly, "DaemonSet wave cannot be verified while Pods are missing")
+	// A misscheduled Pod can mask a missing node in the raw Pod count.
+	// Never choose a wave or spend disruption budget on that inventory.
+	settled := func() bool {
+		return daemonScheduled(ds) && len(byNode) == int(integer(ds, "status", "desiredNumberScheduled"))
+	}
+	for !settled() {
+		ensureUnk(!t.ProbeOnly, "DaemonSet wave cannot be verified while scheduling is unsettled")
 		if !until(ctx, pollInterval) {
 			c.Check(ctx.Err())
 		}
@@ -305,7 +335,7 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 			if oldUID != "" && uid(p) == oldUID {
 				continue
 			}
-			if target.ready(p) {
+			if target.ready(p, k.now()) {
 				return true
 			}
 		}
@@ -404,6 +434,12 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 	for first := true; len(pending) > 0 || len(inFlight) > 0; first = false {
 		if !first {
 			refresh()
+			if !settled() {
+				if !until(ctx, pollInterval) {
+					c.Check(ctx.Err())
+				}
+				continue
+			}
 			for node, oldUID := range inFlight {
 				if nodeUpgraded(node, oldUID) {
 					upgraded[node] = true
@@ -412,24 +448,27 @@ func (k *Kubernetes) execDaemonWave(ctx context.Context, t *Task) {
 			}
 		}
 
-		// Include missing Pods and disruptions that predate this invocation.
-		// An unavailable old Pod may itself need replacement to recover.
+		// Either observation can lag: count disruptions visible to the
+		// controller as well as the Pods and our outstanding deletions.
 		ready := func(node string) bool {
 			return slices.ContainsFunc(byNode[node], func(p *obj) bool {
 				ct := podContainer(p, target.container, "spec", "containers")
-				return podReady(p) && verifyPodRuntimeImage(p, target.container, at[string](ct, "image"))
+				return daemonPodAvailable(p, target.minReadySeconds, k.now()) && verifyPodRuntimeImage(p, target.container, at[string](ct, "image"))
 			})
 		}
-		unavailable := max(0, int(integer(ds, "status", "desiredNumberScheduled"))-len(byNode))
+		unavailable := 0
 		for node := range byNode {
 			if _, replacing := inFlight[node]; replacing || !ready(node) {
 				unavailable++
 			}
 		}
+		unavailable = max(unavailable, daemonUnavailable(ds))
 		dispatched := false
 		for len(pending) > 0 && len(inFlight) < maxUnavail {
 			if unavailable >= maxUnavail {
-				i := slices.IndexFunc(pending, func(node string) bool { return !ready(node) })
+				// Replacing a failed old Pod can heal it. A Ready Pod still
+				// serving its minReadySeconds must be allowed to stabilize.
+				i := slices.IndexFunc(pending, func(node string) bool { return !slices.ContainsFunc(byNode[node], podReady) })
 				if i < 0 {
 					break
 				}
@@ -567,7 +606,7 @@ func (k *Kubernetes) inspectDaemonAdoption(ctx context.Context, app v.Applicatio
 	}
 
 	pods := k.daemonPods(ctx, t, ds)
-	issue := stablePodIssue(ds, pods, app, ref)
+	issue := k.stablePodIssue(ds, pods, app, ref)
 	c.Ensure(issue == "", adoptErr(r, issue))
 
 	ref.Slot = v.Slot{Deployment: dsName, Track: "daemon"}
@@ -603,7 +642,7 @@ func (k *workloadView) checkDaemonStable(ctx context.Context, app v.Application,
 		c.Ensure(matchesConfig(cfg, ref.ConfigDigest), drift(cmRes, "stable ConfigMap changed"))
 	}
 	c.Ensure(daemonStableReady(o), drift(r, "stable DaemonSet is not ready"))
-	issue := stablePodIssue(o, k.daemonPods(ctx, t, o), app, ref)
+	issue := k.stablePodIssue(o, k.daemonPods(ctx, t, o), app, ref)
 	c.Ensure(issue == "", drift(r, issue))
 }
 
@@ -657,6 +696,7 @@ func (k *Kubernetes) verifyDaemonGate(ctx context.Context, r *v.Run) {
 	act := r.Plan.Steps[idx].Action
 	ds := k.mustGet(ctx, r.Target, act.Resource())
 	c.Ensure(!del(ds) && daemonStrategyType(ds) == "OnDelete", drift(act.Resource(), "DaemonSet changed while waiting at wave gate"))
+	c.Ensure(daemonScheduled(ds), v.Err(409, "NOT_READY", "DaemonSet scheduling changed while waiting at wave gate"))
 	name := act.Container
 	for _, step := range r.Plan.Steps[:idx] {
 		if step.Action.Type == "daemonPatch" && step.Action.Name == act.Name {
@@ -667,7 +707,7 @@ func (k *Kubernetes) verifyDaemonGate(ctx context.Context, r *v.Run) {
 	ready := map[string]bool{}
 	for _, pod := range k.daemonPods(ctx, r.Target, ds) {
 		node := textAt(&pod, "spec", "nodeName")
-		if node != "" && target.ready(&pod) {
+		if node != "" && target.ready(&pod, k.now()) {
 			ready[node] = true
 		}
 	}
@@ -691,6 +731,7 @@ func (k *Kubernetes) checkCompletedWaves(ctx context.Context, r *v.Run, ds *obj,
 			allowed = k.matchingNodes(ctx, act.Wave.NodeSelector)
 		} else if act.Wave.Percent == 100 {
 			want = max(want, int(integer(ds, "status", "desiredNumberScheduled")))
+			c.Ensure(daemonUnavailable(ds) == 0, v.Err(409, "NOT_READY", "DaemonSet has unavailable nodes at final wave gate"))
 		}
 		have := 0
 		for node := range ready {

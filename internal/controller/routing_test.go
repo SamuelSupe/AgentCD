@@ -252,6 +252,78 @@ func TestDeploymentPatrolDoesNotInferUnverifiedVersions(t *testing.T) {
 	}
 }
 
+func TestDeploymentPatrolSeparatesUnverifiedPodConfig(t *testing.T) {
+	e, cluster, _, now := adoptedBlueGreen(t, true, "orders-v1")
+	promoteVersion(t, e, now, "v2")
+	view, err := e.Inspect(t.Context(), "agent", target)
+	if err != nil || len(view.Running) != 1 || view.Running[0].Version != "v2" || view.Running[0].Ready != 2 {
+		t.Fatalf("expected two confirmed v2 Pods: %+v %v", view.Running, err)
+	}
+	// Admission changes only one Pod. The unprefixed artifact reference,
+	// Deployment, image and Kubernetes readiness are unchanged.
+	cluster.mu.Lock()
+	main := cluster.objects["pods"]["second-pod-0"]["spec"].(M)["containers"].([]any)[0].(M)
+	main["envFrom"] = append(main["envFrom"].([]any), M{"prefix": "EXTRA_", "configMapRef": M{"name": "other"}})
+	cluster.mu.Unlock()
+	view, err = e.Inspect(t.Context(), "agent", target)
+	if err != nil || view.Status != "Drifted" || len(view.Running) != 2 ||
+		view.Running[0].Version != "v2" || view.Running[1].Version != "" {
+		t.Fatalf("admitted Pod counted as a confirmed revision: %+v %v", view, err)
+	}
+	for _, group := range view.Running {
+		if group.Replicas != 1 || group.Ready != 1 || group.Image != "shop:v2" || group.ConfigMap != "orders-v2" {
+			t.Fatalf("lost observed runtime facts: %+v", view.Running)
+		}
+	}
+}
+
+func changePublicService(cluster *managedPinCluster, issue string) {
+	cluster.mu.Lock()
+	defer cluster.mu.Unlock()
+	svc := cluster.objects["services"]["public"]
+	svc["metadata"].(M)["resourceVersion"] = "100"
+	spec := svc["spec"].(M)
+	switch issue {
+	case "service-port":
+		spec["ports"].([]any)[0].(M)["port"] = int64(9292)
+	case "service-policy":
+		spec["publishNotReadyAddresses"] = true
+	}
+}
+
+func TestGateRejectsDriftedPublicService(t *testing.T) {
+	for _, issue := range []string{"service-port", "service-policy"} {
+		t.Run(issue, func(t *testing.T) {
+			ctx := t.Context()
+			e, cluster, _, now := plainBlueGreen(t, false)
+			plan, err := e.ReleasePlan(ctx, "agent", target, "v2")
+			if err != nil || !plan.Allowed {
+				t.Fatalf("preview: %v %+v", err, plan.Findings)
+			}
+			sub := applyCommand(t, e, key(*now, "v2"), v.Command{Kind: "release", Input: v.Input{
+				Target: &target, ReleaseVersion: "v2", PreviewDigest: plan.PreviewDigest,
+			}})
+			ticks(t, e, 24)
+			run, err := e.Run(ctx, "agent", sub.RunID)
+			if err != nil || run.RunState != v.WaitingDecision {
+				t.Fatalf("gate not reached: %s %v", run.RunState, err)
+			}
+			changePublicService(cluster, issue)
+			e = recoverTemplateEngine(t, e)
+			checkError(t, e.Driver.(*executor.Kubernetes).VerifyGate(ctx, run.Run), "RESOURCE_DRIFT")
+			*now = now.Add(time.Second)
+			_, err = e.Submit(ctx, "agent", key(*now, "decide-drifted"), v.Command{Kind: "decide", Input: v.Input{
+				RunID: run.RunID, BaseRevision: run.Revision, Epoch: run.Epoch, StepID: "review100", Iteration: 1,
+				Decision: "continue", BusinessVerdict: "Passed", Reason: "promote candidate", EvidenceRefs: []string{"obs:v2"},
+			}})
+			checkError(t, err, "RESOURCE_DRIFT")
+			if after, err := e.Run(ctx, "agent", sub.RunID); err != nil || after.RunState != v.WaitingDecision {
+				t.Fatalf("failed decision advanced the run: %s %v", after.RunState, err)
+			}
+		})
+	}
+}
+
 func TestReleaseRechecksRetainedConfigBeforeSwitchAndApproval(t *testing.T) {
 	for _, stage := range []string{"before-switch", "gate"} {
 		t.Run(stage, func(t *testing.T) {
@@ -302,7 +374,7 @@ func TestReleaseRechecksRetainedConfigBeforeSwitchAndApproval(t *testing.T) {
 }
 
 func TestReleaseRechecksDeploymentAndRoutesAfterRestart(t *testing.T) {
-	for _, issue := range []string{"inherited-config", "runtime", "service-replaced", "config-replaced"} {
+	for _, issue := range []string{"inherited-config", "runtime", "service-replaced", "service-port", "service-policy", "config-replaced"} {
 		t.Run(issue, func(t *testing.T) {
 			ctx := t.Context()
 			config := ""
@@ -334,6 +406,8 @@ func TestReleaseRechecksDeploymentAndRoutesAfterRestart(t *testing.T) {
 				cluster.scaleSlot("second", 2)
 			case "runtime":
 				cluster.changeBackend("second", "runtime")
+			case "service-port", "service-policy":
+				changePublicService(cluster, issue)
 			case "service-replaced":
 				cluster.mu.Lock()
 				cluster.objects["services"]["public"]["metadata"].(M)["uid"] = "replacement"
@@ -357,7 +431,7 @@ func TestReleaseRechecksDeploymentAndRoutesAfterRestart(t *testing.T) {
 			if got := cluster.objects["horizontalpodautoscalers"]["orders-scaler"]["spec"].(M)["scaleTargetRef"].(M)["name"]; got != "first" {
 				t.Fatalf("transferred capacity control to an unverified deployment: %v", got)
 			}
-			if issue != "service-replaced" && !v.JSONEqual(cluster.objects["services"]["public"]["spec"].(M)["selector"], M{"legacy": "blue"}) {
+			if issue != "service-replaced" && issue != "service-port" && issue != "service-policy" && !v.JSONEqual(cluster.objects["services"]["public"]["spec"].(M)["selector"], M{"legacy": "blue"}) {
 				t.Fatal("candidate drift prevented recovery of the original Service")
 			}
 			if issue == "config-replaced" && (run.RunState != v.Failed || cluster.objects["configmaps"]["orders-v2"]["metadata"].(M)["uid"] != "replacement") {

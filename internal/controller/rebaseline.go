@@ -172,13 +172,26 @@ func (e *Engine) RebaselinePlan(ctx context.Context, who string, t v.Target, ver
 
 func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, version string, evidenceRefs []string, scope string) (v.RebaselinePlan, application) {
 	a := ct.Must(e.application(ctx, who, t))
-	action := v.Action{Type: "rebaseline"}
+	actions := []v.Action{{Type: "rebaseline"}}
 	if scope == reconcileTemplate {
-		action = a.templateAction()
+		actions = a.templateActions()
 		inv(!ct.ValidTemplateEvidence(evidenceRefs), "supply immutable SHA-256 evidence references")
 	}
 	zeroWrite := e.isZeroWriteProposer(ctx, a.auth, who, t, a.spec.Approval)
-	grant := ct.Must(a.auth.Check(ctx, who, t, ct.Pick(zeroWrite, v.Action{Type: "propose"}, action)))
+	var grantVersion string
+	if zeroWrite {
+		grantVersion = ct.Must(a.auth.Check(ctx, who, t, v.Action{Type: "propose"})).Version
+	} else {
+		var gv []string
+		for _, act := range actions {
+			gv = append(gv, ct.Must(a.auth.Check(ctx, who, t, act)).Version)
+		}
+		if len(gv) == 1 {
+			grantVersion = gv[0]
+		} else {
+			grantVersion = v.Digest(gv)
+		}
+	}
 	inv(!workflow.Version(version) || len(evidenceRefs) == 0 || !ct.ValidEvidenceRefs(evidenceRefs), "supply an explicit version and independent evidence references")
 	code := a.rebaselineBlock()
 	fail(code != "", 409, code, "rebaseline requires an idle active adopted baseline without pending effects or recovery")
@@ -250,7 +263,7 @@ func (e *Engine) buildBaselinePlan(ctx context.Context, who string, t v.Target, 
 		known, ok := a.snap.state.ExternalPins[name]
 		fail(ok && known != pin, 409, "ARTIFACT_CHANGED", "a previously confirmed artifact was redefined. Register a new version")
 	}
-	p.PreviewDigest = v.Digest([]any{scope, who, grant.Version, versions, a.targetRecord.UID, a.limits, a.catalog, a.snap.state.ExternalPins, p})
+	p.PreviewDigest = v.Digest([]any{scope, who, grantVersion, versions, a.targetRecord.UID, a.limits, a.catalog, a.snap.state.ExternalPins, p})
 	return p, a
 }
 

@@ -221,7 +221,24 @@ func parseReadPath(raw string, requireStatus bool) ([]readSegment, error) {
 	if s == "" {
 		return nil, v.Err(422, "INVALID_ACTION", "empty field path")
 	}
-	parts := strings.Split(s, ".")
+	// A qualified condition type, such as example.org/Ready, contains
+	// dots that belong to the selector value rather than a field path.
+	var parts []string
+	start, selector := 0, false
+	for i, ch := range s {
+		switch ch {
+		case '[':
+			selector = true
+		case ']':
+			selector = false
+		case '.':
+			if !selector {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
 	if len(parts) < 2 {
 		return nil, v.Err(422, "INVALID_ACTION", "field path %q must have at least two segments", raw)
 	}
@@ -255,15 +272,28 @@ func parseReadPath(raw string, requireStatus bool) ([]readSegment, error) {
 }
 
 func evalReadPath(root M, raw string, requireStatus bool) (any, bool, error) {
+	return evalReadPathAtGeneration(root, raw, requireStatus, 0)
+}
+
+func evalReadPathAtGeneration(root M, raw string, requireStatus bool, generation int64) (any, bool, error) {
 	segs, err := parseReadPath(raw, requireStatus)
 	if err != nil {
 		return nil, false, err
 	}
 	var cur any = root
-	for _, seg := range segs {
+	for i, seg := range segs {
 		m, ok := cur.(M)
 		if !ok || m == nil {
 			return nil, false, nil
+		}
+		// Named conditions and nested health objects can publish separate
+		// generation counters. A fresh parent cannot vouch for a stale child.
+		if i > 0 && generation > 0 {
+			if raw, exists := m["observedGeneration"]; exists {
+				if observed, ok := raw.(int64); !ok || observed < generation {
+					return nil, false, nil
+				}
+			}
 		}
 		next, exists := m[seg.key]
 		if !exists {
@@ -320,14 +350,28 @@ func setNestedWritePath(root M, segs []string, val any) {
 }
 
 func allowedCRWritePaths(mf *v.ManagedFieldsSpec) map[string][]string {
-	c.Ensure(mf != nil && mf.ImagePath != "", v.Err(422, "INVALID_ACTION", "crPatch requires managedFields.imagePath"))
+	c.Ensure(mf != nil && mf.PrimaryPath() != "", v.Err(422, "INVALID_ACTION", "crPatch requires managedFields.imagePath or managedFields.versionPath"))
 	out := map[string][]string{}
-	imgSegs := c.Must(parseWritePath(mf.ImagePath))
-	out[mf.ImagePath] = imgSegs
+	primary := mf.PrimaryPath()
+	imgSegs := c.Must(parseWritePath(primary))
+	out[primary] = imgSegs
+	seen := map[string]bool{strings.Join(imgSegs, "."): true}
+	addPath := func(raw string) {
+		segs := c.Must(parseWritePath(raw))
+		joined := strings.Join(segs, ".")
+		for existing := range seen {
+			c.Ensure(joined != existing && !strings.HasPrefix(joined, existing+".") && !strings.HasPrefix(existing, joined+"."),
+				v.Err(422, "INVALID_ACTION", "managedFields paths must be distinct and non-overlapping"))
+		}
+		seen[joined] = true
+		out[raw] = segs
+	}
 	if mf.ConfigPath != "" {
-		cfgSegs := c.Must(parseWritePath(mf.ConfigPath))
-		c.Ensure(strings.Join(cfgSegs, ".") != strings.Join(imgSegs, "."), v.Err(422, "INVALID_ACTION", "managedFields.configPath must differ from imagePath"))
-		out[mf.ConfigPath] = cfgSegs
+		addPath(mf.ConfigPath)
+	}
+	c.Ensure(len(seen)+len(mf.Fields) <= v.MaxCRManagedFields, v.Err(422, "INVALID_ACTION", "managedFields exceeds maximum path count"))
+	for _, rule := range mf.Fields {
+		addPath(rule.Path)
 	}
 	return out
 }
@@ -400,9 +444,10 @@ func (k *Kubernetes) prepareCRPatch(ctx context.Context, t *Task) {
 		}
 		ch.Before, ch.After = old.After, old.Before
 	} else {
-		oldImg := readCRPath(o, a.ManagedFields.ImagePath)
-		ch.After = v.Patch{"apiVersion": a.APIVersion, "image": a.Image, a.ManagedFields.ImagePath: a.Image}
-		ch.Before = v.Patch{"apiVersion": a.APIVersion, "image": oldImg, a.ManagedFields.ImagePath: oldImg}
+		primary := a.ManagedFields.PrimaryPath()
+		oldImg := readCRPath(o, primary)
+		ch.After = v.Patch{"apiVersion": a.APIVersion, "image": a.Image, primary: a.Image}
+		ch.Before = v.Patch{"apiVersion": a.APIVersion, "image": oldImg, primary: oldImg}
 		if a.ManagedFields.ConfigPath != "" && len(a.Data) > 0 {
 			ch.After[a.ManagedFields.ConfigPath] = canonical(a.Data)
 			liveCfg := c.As[M](readCRPath(o, a.ManagedFields.ConfigPath))
@@ -415,6 +460,35 @@ func (k *Kubernetes) prepareCRPatch(ctx context.Context, t *Task) {
 				}
 			}
 			ch.Before[a.ManagedFields.ConfigPath] = beforeCfg
+		}
+		if len(a.Fields) > 0 {
+			ruleTypes := make(map[string]string, len(a.ManagedFields.Fields))
+			for _, rf := range a.ManagedFields.Fields {
+				ruleTypes[rf.Path] = cmp.Or(rf.Type, "scalar")
+			}
+			for path, rawVal := range a.Fields {
+				typ, ok := ruleTypes[path]
+				c.Ensure(ok, v.Err(403, v.CodeUnsupportedResource, "field path %q is not in whitelisted managedFields.fields", path))
+				val := canonical(rawVal)
+				if typ == "map" {
+					mval, isMap := val.(M)
+					c.Ensure(isMap && len(mval) > 0, v.Err(422, "INVALID_ACTION", "CustomResource map field %q requires a non-empty object", path))
+					ch.After[path] = mval
+					liveMap := c.As[M](readCRPath(o, path))
+					beforeMap := make(M, len(mval))
+					for key := range mval {
+						if liveMap != nil {
+							beforeMap[key] = liveMap[key]
+						} else {
+							beforeMap[key] = nil
+						}
+					}
+					ch.Before[path] = beforeMap
+				} else {
+					ch.After[path] = val
+					ch.Before[path] = readCRPath(o, path)
+				}
+			}
 		}
 	}
 	c.Ensure(v.Size(ch) <= v.MaxSnapshot, v.Err(422, "SNAPSHOT_TOO_LARGE", "managed fields of %s exceed %d bytes", r, v.MaxSnapshot))
@@ -460,63 +534,103 @@ func buildCRSSAPayload(a v.Action, live *obj, marker string, after v.Patch, allo
 }
 
 // SSA prunes keys omitted by their previous field manager. Keep our granular
-// keys, but preserve the entire live value when replacing an atomic map,
-// even on the first write to a map owned by another manager.
+// keys across every declared map path, and preserve the entire live value when
+// replacing an atomic map, even on the first write to a map owned by another manager.
 func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.Patch) v.Patch {
-	config := fields.ConfigPath
-	imagePath, configPath := strings.TrimPrefix(fields.ImagePath, "."), strings.TrimPrefix(config, ".")
-	settings := M{}
-	var wholeMap, granular bool
+	scalarPaths := map[string]bool{strings.TrimPrefix(fields.PrimaryPath(), "."): true}
+	mapPaths := map[string]string{}
+	if fields.ConfigPath != "" {
+		mapPaths[strings.TrimPrefix(fields.ConfigPath, ".")] = fields.ConfigPath
+	}
+	for _, f := range fields.Fields {
+		trimmed := strings.TrimPrefix(f.Path, ".")
+		if f.Type == "map" {
+			mapPaths[trimmed] = f.Path
+		} else {
+			scalarPaths[trimmed] = true
+		}
+	}
+	hasPrefix := func(prefix string) bool {
+		dot := prefix + "."
+		for p := range scalarPaths {
+			if strings.HasPrefix(p, dot) {
+				return true
+			}
+		}
+		for p := range mapPaths {
+			if strings.HasPrefix(p, dot) {
+				return true
+			}
+		}
+		return false
+	}
+
+	settings := make(map[string]M, len(mapPaths))
+	wholeMap := make(map[string]bool, len(mapPaths))
+	granular := make(map[string]bool, len(mapPaths))
 	var visit func(string, M, bool)
 	visit = func(path string, owned M, ours bool) {
-		switch path {
-		case imagePath:
+		if scalarPaths[path] {
 			return
-		case configPath:
-			// A leaf can also mean someone applied an empty granular
-			// map. Per-key records from any manager take precedence.
+		}
+		if orig, isMap := mapPaths[path]; isMap {
 			if len(owned) == 0 {
-				wholeMap = wholeMap || ours || after[config] != nil
+				wholeMap[orig] = wholeMap[orig] || ours || after[orig] != nil
 				return
 			}
-			granular = true
+			granular[orig] = true
 			if !ours {
 				return
 			}
-			for key, val := range c.As[M](readCRPath(o, config)) {
+			cur := settings[orig]
+			if cur == nil {
+				cur = M{}
+				settings[orig] = cur
+			}
+			for key, val := range c.As[M](readCRPath(o, orig)) {
 				if _, ok := owned["f:"+key]; ok {
-					settings[key] = val
+					cur[key] = val
 				}
 			}
-		default:
-			if !strings.HasPrefix(imagePath, path+".") && !strings.HasPrefix(configPath, path+".") {
-				c.Ensure(!ours, drift(res(o.GetKind(), o.GetName()), "previously managed CR field is outside the declared paths"))
-				return
-			}
-			for name, children := range owned {
-				if key, ok := strings.CutPrefix(name, "f:"); ok {
-					visit(path+"."+key, c.As[M](children), ours)
-				}
+			return
+		}
+		if !hasPrefix(path) {
+			c.Ensure(!ours, drift(res(o.GetKind(), o.GetName()), "previously managed CR field is outside the declared paths"))
+			return
+		}
+		for name, children := range owned {
+			if key, ok := strings.CutPrefix(name, "f:"); ok {
+				visit(path+"."+key, c.As[M](children), ours)
 			}
 		}
 	}
+	hasMaps := len(mapPaths) > 0
 	for _, raw := range sliceAt(o, "metadata", "managedFields") {
 		entry := c.As[M](raw)
 		ours := entry["manager"] == manager && entry["operation"] == "Apply"
-		if entry["subresource"] == nil && (ours || config != "") {
+		if entry["subresource"] == nil && (ours || hasMaps) {
 			visit("spec", at[M](at[M](entry, "fieldsV1"), "f:spec"), ours)
 		}
 	}
-	if wholeMap && !granular {
-		settings = c.As[M](readCRPath(o, config))
+	var patch v.Patch
+	for _, orig := range mapPaths {
+		cur := settings[orig]
+		if wholeMap[orig] && !granular[orig] {
+			cur = c.As[M](readCRPath(o, orig))
+		}
+		if len(cur) == 0 {
+			continue
+		}
+		merged := maps.Clone(cur)
+		maps.Copy(merged, c.As[M](after[orig]))
+		if patch == nil {
+			patch = maps.Clone(after)
+		}
+		patch[orig] = merged
 	}
-	if len(settings) == 0 {
+	if patch == nil {
 		return after
 	}
-	// Overlay explicit nils too. The payload omits them to undo new keys.
-	maps.Copy(settings, c.As[M](after[config]))
-	patch := maps.Clone(after)
-	patch[config] = settings
 	return patch
 }
 
@@ -593,7 +707,7 @@ func crReadinessOK(o *obj, wantImage string, spec *v.CRReadinessSpec) (string, b
 	}
 	obsImg := ""
 	if spec != nil && spec.ImagePath != "" {
-		val, found, err := evalReadPath(o.Object, spec.ImagePath, true)
+		val, found, err := evalReadPathAtGeneration(o.Object, spec.ImagePath, true, o.GetGeneration())
 		if err != nil {
 			return "", false, err
 		}
@@ -612,11 +726,11 @@ func crReadinessOK(o *obj, wantImage string, spec *v.CRReadinessSpec) (string, b
 	}
 	if spec != nil {
 		for _, cond := range spec.Conditions {
-			val, found, err := evalReadPath(o.Object, cond.Path, true)
+			val, found, err := evalReadPathAtGeneration(o.Object, cond.Path, true, o.GetGeneration())
 			if err != nil {
 				return obsImg, false, err
 			}
-			if !found || val == nil || !currentBundleCondition(o, cond.Path) {
+			if !found || val == nil {
 				return obsImg, false, nil
 			}
 			switch val.(type) {
@@ -658,7 +772,7 @@ func (k *Kubernetes) execCRReady(ctx context.Context, t *Task) {
 }
 
 func (k *Kubernetes) crAdoptionCandidate(ctx context.Context, app v.Application) (*v.AdoptionCandidate, error) {
-	if app.Workload == nil || app.Workload.ManagedFields == nil || app.Workload.ManagedFields.ImagePath == "" {
+	if app.Workload == nil || app.Workload.ManagedFields == nil || app.Workload.ManagedFields.PrimaryPath() == "" {
 		return nil, nil
 	}
 	gvk, err := parseCRGVK(app.Workload.APIVersion, app.Workload.ResourceKind)
@@ -676,7 +790,7 @@ func (k *Kubernetes) crAdoptionCandidate(ctx context.Context, app v.Application)
 	if !unowned(o, app.Target.App) {
 		return nil, nil
 	}
-	imgVal, found, err := evalReadPath(o.Object, app.Workload.ManagedFields.ImagePath, false)
+	imgVal, found, err := evalReadPath(o.Object, app.Workload.ManagedFields.PrimaryPath(), false)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -695,22 +809,49 @@ func (k *Kubernetes) crAdoptionCandidate(ctx context.Context, app v.Application)
 }
 
 // The operator may default additional keys. Compare only the declared subset
-// and expose digests, never the values, in patrol differences.
-func crConfigDigests(o *obj, path string, config map[string]string) (string, string) {
-	if len(config) == 0 {
+// across configPath and managedFields.fields, and expose digests, never values.
+func crSettingsDigests(o *obj, mf *v.ManagedFieldsSpec, config map[string]string, fields map[string]any) (string, string) {
+	if len(config) == 0 && len(fields) == 0 {
 		return "", ""
 	}
-	live := c.As[M](readCRPath(o, path))
-	selected := make(M, len(config))
-	for key := range config {
-		selected[key] = live[key]
+	wantObj := M{}
+	gotObj := M{}
+	if len(config) > 0 && mf.ConfigPath != "" {
+		live := c.As[M](readCRPath(o, mf.ConfigPath))
+		selected := make(M, len(config))
+		for key := range config {
+			selected[key] = live[key]
+		}
+		wantObj[mf.ConfigPath] = canonical(config)
+		gotObj[mf.ConfigPath] = selected
 	}
-	return v.Digest(config), v.Digest(selected)
+	if len(fields) > 0 {
+		ruleTypes := make(map[string]string, len(mf.Fields))
+		for _, rf := range mf.Fields {
+			ruleTypes[rf.Path] = cmp.Or(rf.Type, "scalar")
+		}
+		for path, rawWant := range fields {
+			w := canonical(rawWant)
+			wantObj[path] = w
+			if ruleTypes[path] == "map" {
+				wm := c.As[M](w)
+				live := c.As[M](readCRPath(o, path))
+				selected := make(M, len(wm))
+				for key := range wm {
+					selected[key] = live[key]
+				}
+				gotObj[path] = selected
+			} else {
+				gotObj[path] = readCRPath(o, path)
+			}
+		}
+	}
+	return v.Digest(wantObj), v.Digest(gotObj)
 }
 
 func stableCRConfig(o *obj, app v.Application, ref v.VersionRef) (string, string) {
-	path := app.Workload.ManagedFields.ConfigPath
-	if path == "" {
+	mf := app.Workload.ManagedFields
+	if mf.ConfigPath == "" && len(mf.Fields) == 0 {
 		return "", ""
 	}
 	for _, art := range app.Versions {
@@ -718,7 +859,7 @@ func stableCRConfig(o *obj, app v.Application, ref v.VersionRef) (string, string
 			if ref.ArtifactDigest != "" && v.Digest(art) != ref.ArtifactDigest {
 				return ref.ArtifactDigest, "artifact changed"
 			}
-			return crConfigDigests(o, path, art.Config)
+			return crSettingsDigests(o, mf, art.Config, art.Fields)
 		}
 	}
 	// Patrol reads the declaration without the CI catalog. An image-only pin
@@ -738,7 +879,7 @@ func stableCRConfig(o *obj, app v.Application, ref v.VersionRef) (string, string
 
 func (k *Kubernetes) inspectCRAdoption(ctx context.Context, app v.Application, version string) (ref v.VersionRef) {
 	w := app.Workload
-	c.Ensure(w != nil && w.ManagedFields != nil && w.ManagedFields.ImagePath != "", adoptErr(res("CustomResource", app.WorkloadName()), "CustomResource workload requires managedFields.imagePath"))
+	c.Ensure(w != nil && w.ManagedFields != nil && w.ManagedFields.PrimaryPath() != "", adoptErr(res("CustomResource", app.WorkloadName()), "CustomResource workload requires managedFields.imagePath or managedFields.versionPath"))
 	gvk := c.Must(parseCRGVK(w.APIVersion, w.ResourceKind))
 	name := app.WorkloadName()
 	r := res(w.ResourceKind, name)
@@ -747,13 +888,13 @@ func (k *Kubernetes) inspectCRAdoption(ctx context.Context, app v.Application, v
 	c.Check(err)
 	c.Ensure(unowned(o, app.Target.App) && uid(o) != "", adoptErr(r, "CustomResource is deleting, foreign-owned or labelled for another target"))
 
-	imgVal := readCRPath(o, w.ManagedFields.ImagePath)
+	imgVal := readCRPath(o, w.ManagedFields.PrimaryPath())
 	img, ok := imgVal.(string)
-	c.Ensure(ok && img != "", adoptErr(r, "CustomResource managedFields.imagePath is missing or non-string"))
+	c.Ensure(ok && img != "", adoptErr(r, "CustomResource primary managed field is missing or non-string"))
 
 	for _, art := range app.Versions {
 		if (version == "" || art.Version == version) && art.Image == img {
-			if want, got := crConfigDigests(o, w.ManagedFields.ConfigPath, art.Config); want != got {
+			if want, got := crSettingsDigests(o, w.ManagedFields, art.Config, art.Fields); want != got {
 				continue
 			}
 			c.Ensure(ref.Version == "", v.Err(409, "AMBIGUOUS_VERSION", "select the matching releaseVersion explicitly"))
@@ -781,7 +922,7 @@ func (k *workloadView) checkCRStable(ctx context.Context, app v.Application, ref
 	c.Check(gerr)
 	k.owned(ctx, app.Target, r, o)
 	c.Ensure(unowned(o, app.Target.App), drift(r, "CustomResource has foreign controller or app label"))
-	c.Ensure(readCRPath(o, w.ManagedFields.ImagePath) == ref.Image, drift(r, "CustomResource managed image drifted"))
+	c.Ensure(readCRPath(o, w.ManagedFields.PrimaryPath()) == ref.Image, drift(r, "CustomResource managed image drifted"))
 	want, got := stableCRConfig(o, app, ref)
 	c.Ensure(want == got, drift(r, "CustomResource managed configuration drifted or cannot be verified"))
 	_, ready, rerr := crReadinessOK(o, ref.Image, w.Readiness)
@@ -813,7 +954,8 @@ func (k *Kubernetes) observeCRStable(ctx context.Context, app v.Application, ref
 		return x
 	}
 	x.diff(!unowned(o, app.Target.App), r, o, "ownership", "managed", "foreign controller or label", false, false)
-	gotImg := fmt.Sprint(readCRPath(o, w.ManagedFields.ImagePath))
+	primary := w.ManagedFields.PrimaryPath()
+	gotImg := fmt.Sprint(readCRPath(o, primary))
 	x.ObservedImage = c.Pick(len(gotImg) > 384, displayField("image", gotImg), gotImg)
 	want, got := stableCRConfig(o, app, ref)
 	x.ObservedVersion = c.Pick(gotImg == ref.Image && want == got, ref.Version, "")
@@ -822,7 +964,7 @@ func (k *Kubernetes) observeCRStable(ctx context.Context, app v.Application, ref
 			if art.Image != gotImg || art.Version == ref.Version {
 				continue
 			}
-			if expected, actual := crConfigDigests(o, w.ManagedFields.ConfigPath, art.Config); expected != actual {
+			if expected, actual := crSettingsDigests(o, w.ManagedFields, art.Config, art.Fields); expected != actual {
 				continue
 			}
 			if x.ObservedVersion != "" {
@@ -832,7 +974,7 @@ func (k *Kubernetes) observeCRStable(ctx context.Context, app v.Application, ref
 			x.ObservedVersion = art.Version
 		}
 	}
-	x.diff(gotImg != ref.Image, r, o, w.ManagedFields.ImagePath, ref.Image, gotImg, false, false)
+	x.diff(gotImg != ref.Image, r, o, primary, ref.Image, gotImg, false, false)
 	x.diff(want != got, r, o, "managedConfig", want, got, false, false)
 	_, ready, rerr := crReadinessOK(o, ref.Image, w.Readiness)
 	c.Check(rerr)

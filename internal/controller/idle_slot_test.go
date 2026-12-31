@@ -84,6 +84,14 @@ func (d *idleSlotTestDriver) InspectIdleSlot(_ context.Context, _ v.Application,
 	return rep, ok, nil
 }
 
+func (d *idleSlotTestDriver) IdleSlotCapacity(ctx context.Context, _ v.Target, idle v.Slot) (int, bool, error) {
+	return d.InspectIdleSlot(ctx, v.Application{}, v.VersionRef{}, idle)
+}
+
+func (d *idleSlotTestDriver) InspectRollbackSlot(ctx context.Context, _ v.Target, idle v.Slot, _ []string) (int, bool, error) {
+	return d.InspectIdleSlot(ctx, v.Application{}, v.VersionRef{}, idle)
+}
+
 func (d *idleSlotTestDriver) ScaleIdleSlot(_ context.Context, _ v.Application, _ v.VersionRef, idle v.Slot, replicas int, _ string) (bool, error) {
 	if d.scaleErr != nil {
 		return false, d.scaleErr
@@ -435,6 +443,89 @@ func TestIdleSlotWarmRollbackCrashSafetyBlockedAndSuspended(t *testing.T) {
 			t.Fatalf("checkCapacity rejected scaleStable/readyStable: %v", err)
 		}
 	})
+}
+
+func TestIdleSlotRollbackRequiresOfflineCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		issue, want string
+	}{
+		{"returned-traffic", "AVAILABILITY_RISK"},
+		{"external-hpa", "AUTOSCALER_ACTIVE"},
+		{"external-hpa-after-cooling", "AUTOSCALER_ACTIVE"},
+		{"unreadable-scalers", "FORBIDDEN"},
+		{"enlarged-after-cooling", "RESOURCE_DRIFT"},
+		{"missing-warm", "IDLE_SLOT_MISSING"},
+		{"missing-cold", "IDLE_SLOT_MISSING"},
+		{"missing-scheduled", "IDLE_SLOT_MISSING"},
+		{"missing-cooled", "IDLE_SLOT_MISSING"},
+	} {
+		t.Run(tc.issue, func(t *testing.T) {
+			ctx := t.Context()
+			e, cluster, app, now := plainBlueGreen(t, false)
+			app.IdleSlot = &v.IdleSlotPolicy{ScaleDownDelaySeconds: 60, Replicas: new(0)}
+			updateAppRecord(t, e.DB, app)
+			source := promoteVersion(t, e, now, "v2")
+			if tc.issue != "missing-warm" && tc.issue != "missing-scheduled" {
+				*now = now.Add(time.Hour)
+			}
+			if strings.HasSuffix(tc.issue, "-after-cooling") || tc.issue == "missing-cooled" || tc.issue == "missing-scheduled" {
+				if err := e.ReconcileIdleSlot(ctx, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			missing := strings.HasPrefix(tc.issue, "missing-")
+			if missing {
+				cluster.mu.Lock()
+				delete(cluster.objects["deployments"], "first")
+				cluster.reconcileLocked()
+				cluster.mu.Unlock()
+			} else {
+				if tc.issue == "returned-traffic" {
+					cluster.mu.Lock()
+					cluster.objects["services"]["public"]["spec"].(M)["selector"] = M{"legacy": "blue"}
+					cluster.mu.Unlock()
+				}
+				if strings.HasPrefix(tc.issue, "external-hpa") {
+					cluster.seedHPA("first")
+				}
+				if tc.issue == "unreadable-scalers" {
+					cluster.mu.Lock()
+					cluster.denyList = "scaledobjects"
+					cluster.mu.Unlock()
+				}
+				cluster.scaleSlot("first", 3)
+			}
+			if !strings.HasSuffix(tc.issue, "-after-cooling") {
+				if err := e.ReconcileIdleSlot(ctx, target); err != nil {
+					t.Fatal(err)
+				}
+				e.Registry = &registry.Poller{}
+				report, err := e.RollbackReadiness(ctx, "agent", target, "")
+				if err != nil || report.RollbackReady || report.RollbackMode != "" || report.IdleSlot == nil || report.IdleSlot.Status != "Blocked" {
+					t.Fatalf("a blocked slot was advertised as restorable: %+v %v", report, err)
+				}
+				if missing && (report.IdleSlot.ScaledAt != nil || report.IdleSlot.Error != tc.want) {
+					t.Fatalf("missing slot reported as a completed scale-down: %+v", report)
+				}
+			}
+			e = recoverTemplateEngine(t, e)
+			*now = now.Add(time.Second)
+			_, err := e.Submit(ctx, "agent", key(*now, "rollback"), v.Command{Kind: "operation", Input: v.Input{
+				Target: &target, Action: &v.Action{Type: "rollback", SourceRunID: source},
+			}})
+			checkError(t, err, tc.want)
+			cluster.mu.Lock()
+			defer cluster.mu.Unlock()
+			first := cluster.objects["deployments"]["first"]
+			if missing && first != nil || !missing && (first == nil || first["spec"].(M)["replicas"] != int64(3)) {
+				t.Fatalf("rollback mutated the unavailable or live slot: %v", first)
+			}
+			sel := cluster.objects["services"]["public"]["spec"].(M)["selector"].(M)
+			if tc.issue == "returned-traffic" && sel["legacy"] != "blue" || tc.issue != "returned-traffic" && sel["agentcd.io/track"] != "green" {
+				t.Fatalf("rollback switched production traffic: %v", sel)
+			}
+		})
+	}
 }
 
 type policyFunc func(context.Context, string, v.Target, v.Action) (policy.Grant, error)

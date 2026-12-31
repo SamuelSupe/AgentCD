@@ -241,7 +241,7 @@ AgentCD 用版本中的 `replicas` 初始化新建槽位。已有槽位保留实
 
 蓝绿发布会核对实际后端 Pod 的主容器镜像和配置引用。接管时已有的共享 `envFrom` 引用随模板保留，核对的是引用本身，外部共享配置的内容仍由原管理者维护。旧记录若缺少继承凭据且已有额外引用，先核实来源再重新建立基线。暂停中的 Deployment 不能作为就绪后端。回退到接管槽时，在切换 HPA 或 Service 前先核验原选择器对应的实际 Pod、就绪状态和版本化 ConfigMap 的 UID 与内容。
 
-切换 HPA 或 KEDA 前会重新检查正式 Service、候选 Pod 和版本化配置。回退前也会核对目标槽和服务身份。若候选版本新建的 ConfigMap 需要保留，先恢复正式流量，再核对该配置。遇到同名替换会保留现场对象并报告漂移。
+通过发布门禁和切换 HPA 或 KEDA 前，AgentCD 会复核正式 Service 的类型、公开端口、目标端口及 `publishNotReadyAddresses`，并检查候选 Pod 和版本化配置。实际 Pod 的 `envFrom` 与模板不一致时，该组 Pod 不计入已确认版本。回退前也会核对目标槽和服务身份。若候选版本新建的 ConfigMap 需要保留，先恢复正式流量，再核对该配置。遇到同名替换会保留现场对象并报告漂移。
 
 Deployment、StatefulSet 和 DaemonSet 的主容器必须在运行、已就绪，并有镜像名称和镜像 ID。若 Pod 或 Ready 条件上报了观测代数，它必须跟上当前代数。可比较的运行时镜像与计划冲突时不能晋级。多架构镜像的本地 ID 可能与清单摘要不同，单凭本地 ID 无法证明清单身份。巡检在缺少运行证据或版本化配置不符时会保留差异并省略无法确认的版本。
 
@@ -257,9 +257,11 @@ StatefulSet 分区发布核验已更新和仍应保留旧版本的两组 Pod。S
 
 三副本 StatefulSet 设置 `spec.ordinals.start: 7` 时，`partitions: [2, 0]` 先更新 9 号 Pod，再更新 8 和 7 号 Pod。分区值表示暂不更新的副本数，Pod 和 PVC 名称使用实际序号。
 
-为自定义资源生成计划前，先安装 CRD，等待 Kubernetes 提供所需版本。AgentCD 按 API 组、版本和类型（GVK）查询资源复数名和作用域。Operator 交付仅支持应用命名空间内的资源。
+为 Operator 应用生成计划前，先安装 CRD，等待 Kubernetes 提供所需版本。AgentCD 按 API 组、版本和类型（GVK）查询资源复数名和作用域。Operator 交付仅支持应用命名空间内的资源。
 
 ManifestBundle 可包含集群级资源，须明确允许对应 GVK，并授予控制器所需权限。集群级资源应省略 `metadata.namespace`。命名空间级资源默认使用目标命名空间，且必须处于允许范围内。命名空间、类型和名称共同确定一条绑定。不同发布版本间可升级同组资源的 API 版本。两个对象不能共用一条绑定，即使它们属于不同 API 组。
+
+首次发布时，可将 Namespace 或 CRD 与依赖它的对象放在同一个 ManifestBundle 中。如果 Kubernetes 因该命名空间尚不存在或尚未提供对应的自定义资源 API 而无法预演，预览会在依赖对象上标记 `deferredDryRun: true` 并给出警告。此时摘要只覆盖提交的清单。执行器等待 Namespace 激活或 CRD 建立后，先完成服务端预演，再写入依赖对象。若准入检查失败，先前已创建的 Namespace 或 CRD 会保留。权限拒绝仍会阻止发布。
 
 使用 `bundle_inspect(view=live)` 查看每个受管对象的 `gvk`、`namespace`、UID 和清单摘要。空命名空间表示集群级资源。
 
@@ -278,7 +280,9 @@ ManifestBundle 可包含集群级资源，须明确允许对应 GVK，并授予�
 
 ## ManifestBundle 就绪检查与回退清理
 
-启用 `waitReady` 时，接管预览和执行都会即时检查现场健康。若返回 `BUNDLE_UNHEALTHY`，等对象恢复后再预览。发布在等待就绪和清理后会复查对象身份、归属及受管内容。自定义条件不能覆盖 Job 的失败状态。新建 Job 和 Pod 的预览会排除 Kubernetes 自动生成的选择器标识和投射卷随机名称，用户声明的选择器和卷仍会参与比较。
+启用 `waitReady` 时，接管预览和执行都会即时检查现场健康。若返回 `BUNDLE_UNHEALTHY`，等对象恢复后再预览。发布在等待就绪和清理后会复查对象身份、归属及受管内容。自定义条件不能覆盖 Job 的失败状态。Pod 的 `Ready` 条件若带有 `observedGeneration`，该值也必须跟上当前代数。集群仍提供 `v1beta1` 版本的 Gateway 或 HTTPRoute 时，使用与 `v1` 相同的就绪判定。
+
+首次写入和恢复执行都会核对已预演的结果。准入控制器改写了审批过的内容时，运行会以 `RESOURCE_DRIFT` 暂停，保留旧资源和原稳定版本。核实现场后重新预览。新建预览会排除自动分配的 Service IP 和端口、Job 选择器标识以及 Pod 投射卷随机名称。用户指定的值仍参与比较。巡检会报告显式声明的 `metadata.finalizers` 缺失，忽略仅顺序不同的情况。
 
 审批摘要按 GVK、命名空间和名称标识对象。清理前重新核对实时归属，新增控制器属主会阻止删除。Deployment 的自动修订号不会单独触发漂移。升级前已存的旧摘要若无法精确核对，应重新审查现场。部分写入后重发只继承同一绑定、同一对象 UID 的创建凭据。
 

@@ -42,6 +42,7 @@ const (
 	MaxFailedWaveNodes        = 16
 	MaxStatefulPartitions     = 6
 	MaxDaemonWaves            = 5
+	MaxCRManagedFields        = 8
 	RecommendationProceed     = "proceed"
 	RecommendationPause       = "pause"
 	RecommendationRollback    = "rollback"
@@ -63,7 +64,7 @@ var ExtendedActions = map[string]ActionFields{
 	"statefulPatch":     {Required: "name image replicas", Optional: "container configMap secret partition"},
 	"statefulPartition": {Required: "name partition", Optional: ""},
 	"statefulReady":     {Required: "name partition", Optional: "image replicas"},
-	"crPatch":           {Required: "name apiVersion resourceKind image", Optional: "managedFields data"},
+	"crPatch":           {Required: "name apiVersion resourceKind image", Optional: "managedFields data fields"},
 	"crReady":           {Required: "name apiVersion resourceKind", Optional: "image readiness"},
 	"daemonPatch":       {Required: "name image", Optional: "container configMap secret"},
 	"daemonWave":        {Required: "name wave", Optional: "image"},
@@ -91,11 +92,43 @@ type WorkloadSpec struct {
 	Readiness     *CRReadinessSpec   `json:"readiness,omitempty"`
 }
 
+// ManagedFieldRule declares one additional whitelisted .spec.* write path
+// owned via Server-Side Apply on an Operator-managed CustomResource.
+type ManagedFieldRule struct {
+	Path string `json:"path"`
+	Type string `json:"type,omitempty"` // "scalar" (default) or "map"
+}
+
 // ManagedFieldsSpec lists the explicit field paths owned via Server-Side Apply
-// on an Operator-managed CustomResource.
+// on an Operator-managed CustomResource. Exactly one of ImagePath or VersionPath
+// must be set; ConfigPath and Fields declare additional bounded .spec.* paths.
 type ManagedFieldsSpec struct {
-	ImagePath  string `json:"imagePath"`
-	ConfigPath string `json:"configPath,omitempty"`
+	ImagePath   string             `json:"imagePath,omitempty"`
+	VersionPath string             `json:"versionPath,omitempty"`
+	ConfigPath  string             `json:"configPath,omitempty"`
+	Fields      []ManagedFieldRule `json:"fields,omitempty"`
+}
+
+// PrimaryPath returns the primary version or image write path.
+func (m ManagedFieldsSpec) PrimaryPath() string {
+	if m.ImagePath != "" {
+		return m.ImagePath
+	}
+	return m.VersionPath
+}
+
+// MapPaths returns every map-typed managed .spec.* path (ConfigPath plus map-typed Fields).
+func (m ManagedFieldsSpec) MapPaths() []string {
+	var out []string
+	if m.ConfigPath != "" {
+		out = append(out, m.ConfigPath)
+	}
+	for _, f := range m.Fields {
+		if f.Type == "map" {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // CRReadinessSpec defines .status convergence assertions for an Operator CustomResource.

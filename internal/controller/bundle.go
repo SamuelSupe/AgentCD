@@ -834,7 +834,7 @@ func reviewedBundleResources(diffs []v.BundleResourceDiff) []v.BundleManifestDig
 	for _, d := range diffs {
 		out = append(out, v.BundleManifestDigest{
 			GVK: d.GVK, Namespace: d.Namespace, Name: d.Name, UID: d.UID,
-			BeforeDigest: d.BeforeDigest, Digest: d.AfterDigest,
+			BeforeDigest: d.BeforeDigest, Digest: d.AfterDigest, DeferredDryRun: d.DeferredDryRun,
 		})
 	}
 	return out
