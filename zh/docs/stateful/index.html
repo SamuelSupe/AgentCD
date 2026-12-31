@@ -443,7 +443,7 @@ agentctl review decide data/redis <span class="hljs-attr">--continue</span> \
 </code></pre>
   </div><h3 id="分区策略与生命周期钩子" data-alternate="partition-strategy-and-lifecycle-hooks">分区策略与生命周期钩子<a class="anchor" aria-label="本节链接" href="#分区策略与生命周期钩子">#</a></h3>
 <ol>
-<li><strong><code>statefulPatch</code></strong>：先将 <code>rollingUpdate.partition</code> 锁定为当前副本数（若原为 <code>OnDelete</code> 策略则平滑切换并保留回退回 <code>OnDelete</code> 的策略授权），更新目标容器镜像（及可选版本化 ConfigMap），此时不立即重启任何 Pod。</li>
+<li><strong><code>statefulPatch</code></strong>：要求 <code>updateStrategy.type: RollingUpdate</code>，先将 <code>rollingUpdate.partition</code> 锁定为当前副本数（或更高）再更新目标容器镜像（及可选版本化 ConfigMap），此时不立即重启任何 Pod。</li>
 <li><strong>逐分区推进</strong>：每档按 <code>statefulPartition-N</code> → <code>statefulReady-N</code> → 可选 <code>hook_postPartition-N</code> → <code>reviewPartition-N</code> 执行，<code>partition</code> 严格单调递减至 <code>0</code>。</li>
 <li><strong><code>statefulReady</code> 核验</strong>：校验 <code>observedGeneration</code>、<code>updateRevision</code>、已更新与暂留旧版两组 Pod 的运行时镜像与 <code>imageID</code>、配置 <code>spec.minReadySeconds &gt; 0</code> 时的 <code>availableReplicas == replicas</code>，以及 PVC UID 未变。</li>
 <li><strong><code>hook_postPromote</code> 位置</strong>：编排在最终 <code>reviewPartition-0</code> 人工门禁<strong>之前</strong>并共享锚定截止时间，确保 <code>onFailure: review</code> 时可靠停在终审门禁等待人工拍板，而不是静默转正。</li>
@@ -723,7 +723,7 @@ agentctl review decide data/redis <span class="hljs-attr">--continue</span> \
   </div><h3 id="不可变-oci-清单包与分层顺序" data-alternate="immutable-oci-bundles-and-tier-ordering">不可变 OCI 清单包与分层顺序<a class="anchor" aria-label="本节链接" href="#不可变-oci-清单包与分层顺序">#</a></h3>
 <ol>
 <li><strong>CI 渲染与登记</strong>：在 CI 中完成 Helm/Kustomize/YAML 渲染并推送为 OCI 制品（支持 YAML、JSON、<code>.tar</code>、<code>.tar.gz</code>、<code>.tgz</code>），通过 <code>agentctl bundle register</code> 登记不可变 <code>@sha256:</code> 摘要。</li>
-<li><strong>SSA <code>dryRun=All</code> 预览</strong>：<code>agentctl bundle plan shop/infra --bundle-version v1.2.0</code> 只读校验命名空间范围、<code>allowedGVKs</code> 与 <code>ResourceBinding</code> 排他归属，不改动集群。</li>
+<li><strong>SSA <code>dryRun=All</code> 预览</strong>：<code>agentctl bundle plan shop/infra --bundle-version v1.2.1</code> 只读校验命名空间范围、<code>allowedGVKs</code> 与 <code>ResourceBinding</code> 排他归属，不改动集群（支持同包内新增 CRD 与对应 CR 的延迟校验预览）。</li>
 <li><strong>确定性分层应用与逆序清理</strong>：<code>bundle_submit</code> 按固定依赖层级顺序应用——<code>Namespace</code>/<code>CRD</code>（启用 <code>waitReady</code> 且存在后续对象时先等待就绪并刷新 <code>RESTMapper</code>）→ RBAC（<code>ServiceAccount</code>/<code>Role</code>/<code>ClusterRole</code> → 绑定）→ <code>ConfigMap</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code>/<code>StorageClass</code>/<code>Quota</code> → <code>ExternalSecret</code> → <code>Service</code>/<code>PDB</code>/<code>NetworkPolicy</code> → <code>Gateway</code>/<code>HTTPRoute</code>/<code>GRPCRoute</code>/<code>ReferenceGrant</code>/<code>Ingress</code> → 工作负载；手动清理严格按逆序执行。</li>
 </ol>
 <h3 id="就绪检查手动清理与硬性禁区" data-alternate="readiness-checks-pruning-and-hard-bans">就绪检查、手动清理与硬性禁区<a class="anchor" aria-label="本节链接" href="#就绪检查手动清理与硬性禁区">#</a></h3>
@@ -830,12 +830,12 @@ agentctl review decide data/redis <span class="hljs-attr">--continue</span> \
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.0</a>
+      <a class="brand" href="../../../zh/"><img src="../../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../../zh/docs/verification/">验收 · v1.2.1</a>
       <div class="foot-links">
         <a href="../../../zh/docs/quickstart/">快速开始</a>
         <a href="../../../zh/docs/architecture/">架构</a>
         <a href="../../../zh/docs/api/">API 参考</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">下载</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1">下载</a>
         <a href="#top" class="to-top">返回顶部 <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"

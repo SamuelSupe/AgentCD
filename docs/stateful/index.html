@@ -443,7 +443,7 @@ Wrap</button>
 </code></pre>
   </div><h3 id="partition-strategy-and-lifecycle-hooks" data-alternate="分区策略与生命周期钩子">Partition strategy and lifecycle hooks<a class="anchor" aria-label="Section link" href="#partition-strategy-and-lifecycle-hooks">#</a></h3>
 <ol>
-<li><strong><code>statefulPatch</code></strong> pins <code>rollingUpdate.partition</code> to <code>replicas</code> (or converts an <code>OnDelete</code> StatefulSet during bootstrap while preserving <code>OnDelete</code> rollback safety) and updates the target container image (and optional versioned ConfigMap) without immediately restarting any Pod.</li>
+<li><strong><code>statefulPatch</code></strong> requires <code>updateStrategy.type: RollingUpdate</code>, pins <code>rollingUpdate.partition</code> to <code>replicas</code> (or higher), and updates the target container image (and optional versioned ConfigMap) without immediately restarting any Pod.</li>
 <li><strong>Each partition step</strong> (<code>statefulPartition-N</code> → <code>statefulReady-N</code> → optional <code>hook_postPartition-N</code> → <code>reviewPartition-N</code>) lowers <code>partition</code> strictly monotonically down to <code>0</code>.</li>
 <li><strong><code>statefulReady</code></strong> verifies <code>observedGeneration</code>, <code>updateRevision</code>, matching runtime images and <code>imageID</code> on both updated and held-back Pods, <code>availableReplicas == replicas</code> whenever <code>spec.minReadySeconds &gt; 0</code>, and unchanged PVC UIDs.</li>
 <li><strong><code>hook_postPromote</code></strong> runs immediately <strong>before</strong> the final <code>reviewPartition-0</code> decision gate under the clamped cutover deadline so an <code>onFailure: review</code> outcome pauses for human judgment instead of auto-promoting.</li>
@@ -723,7 +723,7 @@ Wrap</button>
   </div><h3 id="immutable-oci-bundles-and-tier-ordering" data-alternate="不可变-oci-清单包与分层顺序">Immutable OCI bundles and tier ordering<a class="anchor" aria-label="Section link" href="#immutable-oci-bundles-and-tier-ordering">#</a></h3>
 <ol>
 <li><strong>Package in CI:</strong> Render Helm charts, Kustomize overlays or plain YAML in CI, push as an OCI artifact (YAML, JSON, <code>.tar</code>, <code>.tar.gz</code> or <code>.tgz</code>), and register the immutable <code>@sha256:</code> digest via <code>agentctl bundle register</code>.</li>
-<li><strong>Preview with SSA <code>dryRun=All</code>:</strong> <code>agentctl bundle plan shop/infra --bundle-version v1.2.0</code> verifies every manifest against <code>scope.namespaces</code>, <code>scope.allowedGVKs</code> and existing <code>ResourceBinding</code> ownership without mutating the cluster.</li>
+<li><strong>Preview with SSA <code>dryRun=All</code>:</strong> <code>agentctl bundle plan shop/infra --bundle-version v1.2.1</code> verifies every manifest against <code>scope.namespaces</code>, <code>scope.allowedGVKs</code> and existing <code>ResourceBinding</code> ownership without mutating the cluster (including same-bundle CRD + CR previews via deferred custom-resource validation).</li>
 <li><strong>Deterministic tier ordering:</strong> <code>bundle_submit</code> applies resources in fixed dependency tiers—<code>Namespace</code>/<code>CRD</code> (waiting for readiness and resetting the RESTMapper before higher tiers when <code>waitReady: true</code>) → RBAC (<code>ServiceAccount</code>/<code>Role</code>/<code>ClusterRole</code> → bindings) → <code>ConfigMap</code>/<code>SecretStore</code>/<code>ClusterSecretStore</code>/<code>StorageClass</code>/<code>Quota</code> → <code>ExternalSecret</code> → <code>Service</code>/<code>PDB</code>/<code>NetworkPolicy</code> → <code>Gateway</code>/<code>HTTPRoute</code>/<code>GRPCRoute</code>/<code>ReferenceGrant</code>/<code>Ingress</code> → workloads—and prunes in strict reverse order.</li>
 </ol>
 <h3 id="readiness-checks-pruning-and-hard-bans" data-alternate="就绪检查手动清理与硬性禁区">Readiness checks, pruning and hard bans<a class="anchor" aria-label="Section link" href="#readiness-checks-pruning-and-hard-bans">#</a></h3>
@@ -830,12 +830,12 @@ Wrap</button>
     </div>
   <footer>
     <div class="shell foot-inner">
-      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.0</a>
+      <a class="brand" href="../../"><img src="../../assets/agentcd.svg" alt="" width="36" height="36">AgentCD</a><a class="version" href="../../docs/verification/">Verification · v1.2.1</a>
       <div class="foot-links">
         <a href="../../docs/quickstart/">Quickstart</a>
         <a href="../../docs/architecture/">Architecture</a>
         <a href="../../docs/api/">API reference</a>
-        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.0">Downloads</a>
+        <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.1">Downloads</a>
         <a href="#top" class="to-top">Back to top <svg aria-hidden="true"
   class="lucide lucide-arrow-up"
   xmlns="http://www.w3.org/2000/svg"
