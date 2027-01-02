@@ -155,25 +155,69 @@ func ValidFlagAction(action string) bool {
 	return action == FlagActionEnable || action == FlagActionDisable || action == FlagActionRollout || action == FlagActionRestore
 }
 
+func validFlagDNSLabel(s string) bool {
+	if len(s) == 0 || len(s) > 63 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		alnum := ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9'
+		if !alnum && (ch != '-' || i == 0 || i == len(s)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+func validFlagDNSSubdomain(s string) bool {
+	if len(s) == 0 || len(s) > 253 {
+		return false
+	}
+	for part := range strings.SplitSeq(s, ".") {
+		if !validFlagDNSLabel(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func validFlagToken(s string, maxLen int) bool {
+	if len(s) == 0 || len(s) > maxLen || strings.TrimSpace(s) != s || strings.Contains(s, "..") {
+		return false
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f || strings.ContainsRune(`/\?#%`, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateFlagBinding validates the structural bounds of a vendor-neutral FlagBinding.
 func ValidateFlagBinding(b FlagBinding) error {
-	if strings.TrimSpace(b.Name) == "" || len(b.Name) > 63 {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding name must be 1..63 characters")
+	if !validFlagDNSLabel(b.Name) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding name must be a valid DNS label (1..63 lowercase alphanumeric or '-')")
 	}
-	if strings.TrimSpace(b.Provider) == "" || len(b.Provider) > 32 || strings.ContainsAny(b.Provider, " \t\r\n/") {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding provider must be a non-empty identifier")
+	if !validFlagToken(b.Provider, 32) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding provider must be a safe non-empty identifier (1..32 chars)")
 	}
-	if strings.TrimSpace(b.ConnectionRef) == "" || len(b.ConnectionRef) > 253 {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding connectionRef is required")
+	if !validFlagDNSSubdomain(b.ConnectionRef) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding connectionRef must be a valid DNS subdomain (1..253 chars)")
 	}
-	if strings.TrimSpace(b.Scope) == "" || len(b.Scope) > 128 {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding scope is required")
+	if !validFlagToken(b.Scope, 128) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding scope must be a safe non-empty identifier (1..128 chars)")
 	}
-	if strings.TrimSpace(b.Environment) == "" || len(b.Environment) > 64 {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding environment is required")
+	if !validFlagToken(b.Environment, 64) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding environment must be a safe non-empty identifier (1..64 chars)")
 	}
-	if strings.TrimSpace(b.FlagKey) == "" || len(b.FlagKey) > 128 {
-		return Err(422, "INVALID_FLAG_BINDING", "flag binding flagKey is required")
+	if !validFlagToken(b.FlagKey, 128) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding flagKey must be a safe non-empty identifier (1..128 chars)")
+	}
+	if b.RuleID != "" && !validFlagToken(b.RuleID, 128) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding ruleId must be a safe identifier (<= 128 chars)")
+	}
+	if b.TargetVariant != "" && !validFlagToken(b.TargetVariant, 128) {
+		return Err(422, "INVALID_FLAG_BINDING", "flag binding targetVariant must be a safe identifier (<= 128 chars)")
 	}
 	for i, act := range b.AllowedActions {
 		if !ValidFlagAction(act) || slices.Contains(b.AllowedActions[:i], act) {

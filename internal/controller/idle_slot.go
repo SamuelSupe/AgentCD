@@ -226,9 +226,9 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 		_, curDigest := ct.Must2(e.appSpec(ctx, t))
 		req(curDigest != a.digest || !idleSlotEligible(&s, a), nil)
 
-		priorStatus, priorErr := "", ""
+		priorStatus, priorErr, priorTarget, priorNotified := "", "", 0, false
 		if s.IdleSlot != nil && s.IdleSlot.Generation == a.state.Generation && s.IdleSlot.Slot == prev.Slot {
-			priorStatus, priorErr = s.IdleSlot.Status, s.IdleSlot.Error
+			priorStatus, priorErr, priorTarget, priorNotified = s.IdleSlot.Status, s.IdleSlot.Error, s.IdleSlot.TargetReplicas, s.IdleSlot.LastAttemptAt != nil
 		}
 		updateOutcome := func(status, errCode string) {
 			ts := e.now()
@@ -249,8 +249,9 @@ func (e *Engine) ReconcileIdleSlot(ctx context.Context, t v.Target) error {
 				next.ScaledAt = &ts
 			}
 			s.IdleSlot = next
-			shouldEmit := status == "ScaledDown" && priorStatus != "ScaledDown" || status == "Blocked" && (priorStatus != "Blocked" || priorErr != errCode)
-			priorStatus, priorErr = status, errCode
+			shouldEmit := status == "ScaledDown" && (!priorNotified || priorStatus != "ScaledDown" || priorTarget > targetReplicas) ||
+				status == "Blocked" && (!priorNotified || priorStatus != "Blocked" || priorErr != errCode)
+			priorStatus, priorErr, priorTarget, priorNotified = status, errCode, targetReplicas, true
 			e.emitIf(shouldEmit, ctx, t, &s.Feed, v.DeliveryEvent{
 				Type:    "application.idle_slot_scaled",
 				RunID:   a.state.LastRelease,

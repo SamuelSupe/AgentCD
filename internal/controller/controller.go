@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -401,6 +402,10 @@ type (
 		target v.Target
 		key    string
 	}
+	pendingRetry struct {
+		next  time.Time
+		delay time.Duration
+	}
 	Engine struct {
 		Cluster                              string
 		EventHook                            EventHook
@@ -429,6 +434,7 @@ type (
 		mu, watchMu                          sync.Mutex
 		active                               map[string]targetSchedule
 		waiting, dirty, running, pending     map[string]bool
+		pendingBackoff                       map[string]pendingRetry
 		nextProbe                            map[string]time.Time
 		cancels                              map[string]context.CancelFunc
 		apps                                 boundCache[string, verVal[*appEnt]]
@@ -641,7 +647,7 @@ func safe(err error) string {
 }
 
 func New(db store.Store, p policy.Access, d executor.Driver) *Engine {
-	return &Engine{DB: db, Policy: p, Driver: d, Retention: 30 * 24 * time.Hour, Clock: time.Now, Poll: 400 * time.Millisecond, waiting: map[string]bool{}, active: map[string]targetSchedule{}, dirty: map[string]bool{}, running: map[string]bool{}, pending: map[string]bool{}, nextProbe: map[string]time.Time{}, cancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), watchers: map[string]*runWatch{}}
+	return &Engine{DB: db, Policy: p, Driver: d, Retention: 30 * 24 * time.Hour, Clock: time.Now, Poll: 400 * time.Millisecond, waiting: map[string]bool{}, active: map[string]targetSchedule{}, dirty: map[string]bool{}, running: map[string]bool{}, pending: map[string]bool{}, pendingBackoff: map[string]pendingRetry{}, nextProbe: map[string]time.Time{}, cancels: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), watchers: map[string]*runWatch{}}
 }
 func (e *Engine) setActive(id string, slot targetSchedule, del bool) {
 	prev, had := e.active[id]
@@ -807,7 +813,7 @@ func (e *Engine) Start(ctx context.Context) error {
 			}
 		})
 	}
-	due, pctx := map[[3]string]time.Time{}, store.Polling(ctx)
+	appDue, bundleDue, pctx := map[[3]string]time.Time{}, map[[3]string]time.Time{}, store.Polling(ctx)
 	for _, l := range [4]deliveryLane{0, 0, 1, 1} {
 		e.workers.Go(func() {
 			q := e.eventQueues[l]
@@ -836,7 +842,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	ct.Call1(e.Registry != nil, e.workers.Go, func() { e.Registry.Run(ctx, e, e.Telemetry) })
 	if ct.As[patrolDriver](e.Driver) != nil || ct.As[idleSlotDriver](e.Driver) != nil || ct.As[bundleDriver](e.Driver) != nil {
 		goEvery(5*time.Second, func() {
-			now, next, slots, wg := e.now(), map[[3]string]time.Time{}, make(chan struct{}, 4), sync.WaitGroup{}
+			now, nextApp, nextBundle, slots, wg := e.now(), map[[3]string]time.Time{}, map[[3]string]time.Time{}, make(chan struct{}, 4), sync.WaitGroup{}
 			werr := store.Walk(pctx, e.DB, store.Applications, func(row store.Record) error {
 				var app v.Application
 				if row.Decode(&app, nil) != nil || workflow.Target(app.Target) != nil || applicationName(app.Target) != row.Name {
@@ -846,8 +852,8 @@ func (e *Engine) Start(ctx context.Context) error {
 				sched := func(ok bool, k string, iv int, fn func(context.Context, v.Target) error) {
 					if ok {
 						key := [3]string{row.Name, row.Version, k}
-						hit := now.Before(due[key])
-						next[key] = ct.Pick(hit, due[key], now.Add(seconds(min(86400, max(5, iv)))))
+						hit := now.Before(appDue[key])
+						nextApp[key] = ct.Pick(hit, appDue[key], now.Add(seconds(min(86400, max(5, iv)))))
 						ct.AddIf(&fns, !hit, fn)
 					}
 				}
@@ -876,7 +882,9 @@ func (e *Engine) Start(ctx context.Context) error {
 			})
 			wg.Wait()
 			logErr(pctx, werr, "application patrol inventory failed")
+			ct.SetIf(&appDue, werr == nil, nextApp)
 			if ct.As[bundleDriver](e.Driver) != nil {
+				var bundleTargets []v.Target
 				bwErr := store.Walk(pctx, e.DB, store.Bundles, func(row store.Record) error {
 					var b v.ManifestBundle
 					if row.Decode(&b, nil) != nil || workflow.Target(b.Target) != nil || bundleName(b.Target) != row.Name {
@@ -887,21 +895,37 @@ func (e *Engine) Start(ctx context.Context) error {
 						return nil
 					}
 					key := [3]string{"bundle:" + row.Name, row.Version, "p"}
-					hit := now.Before(due[key])
-					next[key] = ct.Pick(hit, due[key], now.Add(seconds(min(86400, max(5, p.IntervalSeconds)))))
-					if hit {
-						return nil
+					hit := now.Before(bundleDue[key])
+					nextBundle[key] = ct.Pick(hit, bundleDue[key], now.Add(seconds(min(86400, max(5, p.IntervalSeconds)))))
+					if !hit {
+						bundleTargets = append(bundleTargets, b.Target)
 					}
-					logErr(pctx, e.PatrolBundle(pctx, b.Target), "bundle patrol deferred", "target", b.Target)
 					return nil
 				})
 				if bwErr != nil && !errors.Is(bwErr, store.NotFound) {
 					logErr(pctx, bwErr, "bundle patrol inventory failed")
-					return
+				} else {
+				bundleLoop:
+					for _, target := range bundleTargets {
+						select {
+						case slots <- struct{}{}:
+						case <-pctx.Done():
+							break bundleLoop
+						}
+						t := target
+						wg.Go(func() {
+							defer func() { <-slots }()
+							if pctx.Err() == nil {
+								c, cancel := context.WithTimeout(pctx, 20*time.Second)
+								logErr(pctx, e.PatrolBundle(c, t), "bundle patrol deferred", "target", t)
+								cancel()
+							}
+						})
+					}
+					wg.Wait()
+					ct.SetIf(&bundleDue, pctx.Err() == nil, nextBundle)
 				}
 			}
-			// Both inventories must consult the previous tick's deadlines.
-			ct.SetIf(&due, werr == nil, next)
 		})
 	}
 	collect, ticker := time.NewTicker(time.Hour), time.NewTicker(e.Poll)
@@ -934,7 +958,12 @@ func (e *Engine) reconcile(ctx context.Context, full bool) {
 	now, pending, targets, idle := e.now(), []string(nil), []string(nil), []string(nil)
 	e.withMu(func() {
 		e.Telemetry.Queues(ctx, len(e.active), len(e.pending), len(e.waiting), len(e.running), len(e.dirty))
-		pending, targets = slices.Sorted(maps.Keys(e.pending)), ct.Pick(!full, slices.Sorted(maps.Keys(e.dirty)), nil)
+		for _, k := range slices.Sorted(maps.Keys(e.pending)) {
+			if retry, ok := e.pendingBackoff[k]; !ok || !now.Before(retry.next) {
+				pending = append(pending, k)
+			}
+		}
+		targets = ct.Pick(!full, slices.Sorted(maps.Keys(e.dirty)), nil)
 		for _, id := range ct.Pick(full, slices.Sorted(maps.Keys(e.active)), nil) {
 			s := e.active[id]
 			ct.AddIf(ct.Pick(s.version != "" && !e.dirty[id] && (s.deadline.IsZero() || now.Before(s.deadline)), &idle, &targets), true, id)
@@ -948,8 +977,28 @@ func (e *Engine) reconcile(ctx context.Context, full bool) {
 		ct.Each(pending, func(k string) {
 			req(ctx.Err() != nil, nil)
 			row, ok, err := e.getOpt(ctx, store.Requests, k)
-			ct.DoIf(err == nil && !ok, func() { e.withMu(func() { delete(e.pending, k) }) })
-			ct.DoIf(err == nil && ok, func() { _, err = e.process(ctx, row, true) })
+			if err == nil && !ok {
+				e.clearPending(k)
+				return
+			}
+			if err == nil && ok {
+				pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				_, err = e.process(pctx, row, true)
+				cancel()
+			}
+			if err != nil && ctx.Err() == nil && errClient(err) == nil {
+				e.withMu(func() {
+					if e.pending[k] {
+						if e.pendingBackoff == nil {
+							e.pendingBackoff = map[string]pendingRetry{}
+						}
+						delay := min(60*time.Second, max(time.Second, e.pendingBackoff[k].delay*2))
+						e.pendingBackoff[k] = pendingRetry{next: e.now().Add(delay), delay: delay}
+					}
+				})
+			} else if err == nil || errClient(err) != nil {
+				e.withMu(func() { delete(e.pendingBackoff, k) })
+			}
 			recErr("command", "request reconciliation", "key", k, err)
 		})
 		req(ctx.Err() != nil, nil)
@@ -1332,7 +1381,7 @@ func (e *Engine) project(ctx context.Context, rec store.Record, state *v.TargetS
 		ct.DoIf(pend, func() { ct.Must(e.DB.Update(ctx, store.Requests, reqRow, receipt.Result)) })
 		state.Pending = nil
 		out = ct.Must(e.DB.Update(ctx, store.Targets, rec, *state))
-		e.withMu(func() { delete(e.pending, reqRow.Name) })
+		e.clearPending(reqRow.Name)
 	})
 	zero := targetSchedule{}
 	ct.DoIf(!auxiliary && e.nonZeroActive.Load() != 0, func() {
@@ -1523,8 +1572,13 @@ func (e *Engine) Recover(ctx context.Context) (err error) {
 	ct.Check(e.walk(ctx, store.Requests, func(row store.Record) {
 		req(!ct.OneOf(decStat[v.RequestState](row).State, "", "Pending"), nil)
 		e.withMu(func() { e.pending[row.Name] = true })
-		_, perr := e.process(ctx, row, false)
-		clientFault(perr)
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, perr := e.process(pctx, row, false)
+		cancel()
+		if perr != nil && errClient(perr) == nil {
+			ct.Check(ctx.Err())
+			slog.Warn("pending request deferred during recovery", "key", row.Name, "error", safe(perr))
+		}
 	}))
 	var active []string
 	e.withMu(func() { active = slices.Collect(maps.Keys(e.active)) })
@@ -1688,6 +1742,7 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 		w.Inventory = task.AppliedBundle
 	}
 	ct.SetIf(&task.Op.Result, v.Size(task.Op.Result) > v.MaxResult, M{"omitted": true, "reason": "result exceeds structured output limit"})
+	shed, delay := false, 350*time.Millisecond
 	for ctx.Err() == nil {
 		_, _, err := e.persist(ctx, w, task.Op, true)
 		if err == nil || errors.Is(err, staleWorker) {
@@ -1698,10 +1753,38 @@ func (e *Engine) worker(ctx context.Context, w workItem) bool {
 			return err == nil
 		}
 		slog.Warn("operation checkpoint failed", "operation", id, "error", safe(err))
+		if f := errClient(err); f != nil {
+			if !shed && (f.Code == "STATE_LIMIT" || f.Status == 413 || f.Status == 422) {
+				shed = true
+				task.Op.Result = M{"omitted": true, "reason": f.Code}
+				if len(task.Op.Message) > 256 {
+					task.Op.Message = task.Op.Message[:256]
+				}
+				continue
+			}
+			return false
+		}
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(350 * time.Millisecond):
+		case <-time.After(delay):
+		}
+		delay = min(5*time.Second, delay*2)
+	}
+	return false
+}
+func (e *Engine) isReadOnlyOperation(ctx context.Context, actor string, t v.Target, a *v.Action) bool {
+	if a == nil {
+		return false
+	}
+	if a.ReadOnly() {
+		return true
+	}
+	if a.Type == "job" {
+		if auth, err := policy.Snapshot(ctx, e.Policy); err == nil {
+			if g, gerr := auth.Check(ctx, actor, t, *a); gerr == nil && g.Job != nil && g.Job.ReadOnly {
+				return true
+			}
 		}
 	}
 	return false
@@ -1733,6 +1816,10 @@ func (e *Engine) authorizeWork(ctx context.Context, w workItem, t *executor.Task
 	if w.Approval != nil && t.Release == nil && w.Bundle == nil && t.Undo == nil && !t.InRestore && !t.Action.ReadOnly() {
 		auth := ct.Must(policy.Snapshot(ctx, e.Policy))
 		e.forwardApproval(ctx, auth, t.Target, t.Actor, w.Approval.Policy, w.Approval)
+	} else if w.Approval == nil && t.Release == nil && w.Bundle == nil && t.Undo == nil && !t.InRestore && !e.isReadOnlyOperation(ctx, t.Actor, t.Target, &t.Action) {
+		if tp, hasTP := ct.Must2(e.targetApprovalPolicy(ctx, t.Target)); hasTP && tp.RequireHuman {
+			fail(!tp.Open(e.now()), 409, "WINDOW_CLOSED", "change window closed before dispatch")
+		}
 	}
 	return e.authorizeTask(ctx, w.Bundle, ct.Pick(hasBundleSpec, &bundleSpec, nil), t)
 }
@@ -2057,6 +2144,12 @@ func (e *Engine) probe(ctx context.Context, w workItem) v.Operation {
 	return task.Op
 }
 func recordProbe(r *v.Run, a *v.Attempt, step v.Step, op v.Operation, now time.Time) bool {
+	// Never regress a v.Unknown Job back to v.Started when ProbeOnly sees it still running:
+	// Control.Epoch may have advanced (e.g. via suspend/coordinate), which would trap a
+	// v.Started attempt in permanent staleWorker rejection and block run_control(resolve).
+	if a.State == v.Unknown && op.State == v.Started {
+		return false
+	}
 	ct.SetIf(&op.EndedAt, a.State == v.Unknown && op.State == v.Unknown, a.EndedAt)
 	if a.State == v.Unknown && op.State == v.Unknown && v.Digest(op) == v.Digest(a.Operation) {
 		return false
@@ -2114,11 +2207,22 @@ func (e *Engine) resolve(ctx context.Context, r *v.Run, inp v.Input, actor strin
 	return nil
 }
 
-func validateCommand(c v.Command) error   { return ct.ValidateCommand(c) }
-func seconds(n int) time.Duration         { return time.Duration(n) * time.Second }
-func lease(n int) time.Duration           { return seconds(ct.Pick(n == 0, 300, n)) }
-func ctrlPerm(i v.Input) string           { return ct.Pick(i.Control != "", i.Control, decPermMap[i.Decision]) }
-func (e *Engine) markPending(name string) { e.withMu(func() { e.pending[name] = true }, e.notify) }
+func validateCommand(c v.Command) error { return ct.ValidateCommand(c) }
+func seconds(n int) time.Duration       { return time.Duration(n) * time.Second }
+func lease(n int) time.Duration         { return seconds(ct.Pick(n == 0, 300, n)) }
+func ctrlPerm(i v.Input) string         { return ct.Pick(i.Control != "", i.Control, decPermMap[i.Decision]) }
+func (e *Engine) markPending(name string) {
+	e.withMu(func() {
+		e.pending[name] = true
+		delete(e.pendingBackoff, name)
+	}, e.notify)
+}
+func (e *Engine) clearPending(name string) {
+	e.withMu(func() {
+		delete(e.pending, name)
+		delete(e.pendingBackoff, name)
+	})
+}
 
 func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v.Response, failure error) {
 	ctx, finished := e.Telemetry.Command(ctx, c.Kind)
@@ -2174,6 +2278,10 @@ func (e *Engine) Submit(ctx context.Context, who, id string, c v.Command) (out v
 	state, cerr := v.RequestState{}, error(nil)
 	func() {
 		defer e.unlockTarget(e.lockTarget(req.Target))
+		if err := ctx.Err(); err != nil {
+			cerr = err
+			return
+		}
 		if row, err := e.DB.Create(ctx, store.Requests, name, req); err == nil {
 			slog.Info("request recorded", "request", id, "run", req.RunID, "kind", c.Kind, "target", req.Target.String())
 			state, err = e.process(ctx, row, false)
@@ -2322,7 +2430,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 				return
 			}
 		}
-		e.withMu(func() { delete(e.pending, row.Name) })
+		e.clearPending(row.Name)
 	})
 	req(reqRow.Digest != v.Digest(reqRow.Command) || row.Name != v.RequestName(reqRow.Subject, reqRow.ID), errors.New("request integrity mismatch"))
 	rec, state := ct.Must2(e.target(ctx, reqRow.Target, true))
@@ -2344,7 +2452,8 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 	if applyErr := ct.Try(func() {
 		var actionGrant policy.Grant
 		actionGrant, policyVersion = e.authorizeCommand(ctx, reqRow)
-		e.enforceHumanCommand(ctx, reqRow, actionGrant, state.Run)
+		existingRun := ct.Pick(inp.RunID != "" && state.Run != nil && state.Run.ID == inp.RunID, state.Run, nil)
+		e.enforceHumanCommand(ctx, reqRow, actionGrant, existingRun)
 		kind, aux, needsProj, log, t := reqRow.Command.Kind, ct.OneOf(reqRow.Command.Kind, "register", "bundleRegister", "propose", "review", "inboxAck", "delivery", "notifyControl", "subscribe", "unsubscribe"), false, &state.Feed, reqRow.Target
 		e.withMu(func() { needsProj = e.active[rec.Name].needsProjection })
 		ct.DoIf(state.Run != nil && inp.RunID == "" && (state.Run.Finished() || aux && needsProj), func() { rec = ct.Must(e.project(ctx, rec, &state)) })
@@ -2470,7 +2579,7 @@ func (e *Engine) process(ctx context.Context, row store.Record, lock bool) (resu
 		fault := clientFault(applyErr)
 		fault.RequestID, result = reqRow.ID, v.RequestState{State: "Rejected", Error: fault}
 		ct.Must(e.DB.Update(ctx, store.Requests, row, result))
-		e.withMu(func() { delete(e.pending, row.Name) })
+		e.clearPending(row.Name)
 		slog.Info("command rejected", "request", reqRow.ID, "code", fault.Code, "run", reqRow.RunID)
 		return result, fault
 	}
@@ -2613,20 +2722,12 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 				ops = e.prependColdRollbackScale(ctx, state, source, ops)
 				ops = appendPostRollbackHook(r, source, r.Subject, now, ops)
 				r.Restore, r.State = &v.Restore{StartedAt: r.Created, SourceRunID: source.ID, Operations: ops, Actor: r.Subject, State: v.Running}, v.Running
-			} else if tp, hasTP := e.targetApprovalPolicy(ctx, reqRow.Target); inp.ApprovalDigest != "" || (hasTP && tp.RequireHuman && tp.Required() > 0) {
-				isRO := false
-				if inp.Action.Type == "job" {
-					if g, gerr := e.authorize(ctx, actor, reqRow.Target, "read"); gerr == nil {
-						_ = g
-					}
-					if auth, aerr := policy.Snapshot(ctx, e.Policy); aerr == nil {
-						if jg, jerr := auth.Check(ctx, actor, reqRow.Target, *inp.Action); jerr == nil && jg.Job != nil && jg.Job.ReadOnly {
-							isRO = true
-						}
-					}
-				}
+			} else {
+				isRO := e.isReadOnlyOperation(ctx, actor, reqRow.Target, inp.Action)
 				if !isRO || inp.ApprovalDigest != "" {
-					r.Approval = ct.Must(e.consumeApproval(ctx, tp, reqRow, state))
+					if tp, hasTP := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); inp.ApprovalDigest != "" || (hasTP && tp.RequireHuman) {
+						r.Approval = ct.Must(e.consumeApproval(ctx, tp, reqRow, state))
+					}
 				}
 			}
 			state.Run = r
@@ -2690,6 +2791,19 @@ func (e *Engine) transition(ctx context.Context, state *v.TargetState, reqRow v.
 		case c.Kind == "operation":
 			conf(len(r.Blockers()) != 0, r, "TARGET_BUSY", "a delegated operation is still in flight")
 			inv(len(r.Steps) >= workflow.MaxAttemptHistory, "manual operation history limit reached")
+			if !e.isReadOnlyOperation(ctx, actor, reqRow.Target, inp.Action) {
+				p := ct.Must(e.runApprovalPolicy(ctx, r))
+				if !p.RequireHuman {
+					if tp, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok && tp.RequireHuman {
+						p = tp
+					}
+				}
+				if p.RequireHuman {
+					fail(!p.Open(now), 409, "WINDOW_CLOSED", "outside the configured UTC change window")
+					fail(p.Required() > 0, 409, "APPROVAL_REQUIRED", "mutating delegated operations are not allowed on approval-gated targets; submit an approved standalone operation")
+					fail(p.Mode == "evidence" && (len(inp.EvidenceRefs) == 0 || blank(inp.Reason)), 409, "EVIDENCE_REQUIRED", "attach a reason and evidence references for this change")
+				}
+			}
 			reqName := v.RequestName(actor, reqRow.ID)
 			a := workflow.Start(r, v.Step{ID: "__manual_" + reqName[4:24], Action: *inp.Action, Timeout: inp.Timeout, TemplateDigest: reqRow.TemplateDigest}, 1, 1, r.Revision, actor, now)
 			a.Manual, a.RequestName = true, reqName
@@ -3494,7 +3608,7 @@ func (e *Engine) buildReleasePlan(ctx context.Context, who string, t v.Target, v
 	rel.Autoscaling = app.Autoscaling
 	if rel.Stable != nil && rel.Stable.Template != nil {
 		rel.Candidate.Template = rel.Stable.Template
-		ct.Check(checkTemplateDeployment(ctx, a.auth, who, t, rel.Candidate))
+		ct.DoIf(!zeroWrite, func() { ct.Check(checkTemplateDeployment(ctx, a.auth, who, t, rel.Candidate)) })
 	}
 	rel.Candidate.Template = ct.Must(workflow.ArtifactTemplateBinding(app, rel.Candidate.Template, art.PodTemplate))
 	p := ct.Must(e.previewWithMode(ctx, who, t, plan, rel, &a, zeroWrite))
@@ -3552,7 +3666,7 @@ func checkImpact(p *v.Preview, app v.Application) {
 	addFindings(p, stepOver, "", "block", "TRAFFIC_STEP", "a promotion step exceeds maxStepPercent")
 	fwdOnly := isForwardOnly(rel)
 	ct.Each(p.Impacts, func(im v.Impact) {
-		mut := ct.OneOf(im.Effect, "update", "create")
+		mut := ct.OneOf(im.Effect, "update", "create", "ssa")
 		ct.PutIf(changed, mut, im.Resource, true)
 		// A pre-existing scaler may be bound on bootstrap only when its
 		// declared target is already the first slot. Count it in the blast radius.
@@ -3713,15 +3827,36 @@ func (e *Engine) previewWithMode(ctx context.Context, who string, t v.Target, pl
 		Preview(context.Context, *v.Preview) error
 	}](e.Driver, 422, "PREVIEW_UNSUPPORTED", "executor cannot project managed resources").Preview(ctx, &p))
 	ct.DoIf(postRollbackImpact != nil, func() { p.Impacts = append(p.Impacts, *postRollbackImpact) })
+	if isForwardOnly(rel) {
+		for i := range p.Impacts {
+			if im := &p.Impacts[i]; ct.OneOf(im.Effect, "update", "create", "ssa") {
+				im.Recovery = "freezeOnly"
+			}
+		}
+	}
 	if !zeroWrite {
 		for i := range p.Impacts {
-			if im := &p.Impacts[i]; ct.OneOf(im.Effect, "update", "create") {
-				j := slices.IndexFunc(p.Plan.Steps, func(s v.Step) bool { return s.ID == im.StepID })
-				c := v.Change{Resource: p.Plan.Steps[j].Action.Resource(), Before: im.Before, After: im.After, Created: im.Effect == "create"}
+			if im := &p.Impacts[i]; ct.OneOf(im.Effect, "update", "create", "ssa") {
 				if isForwardOnly(rel) {
-					im.Recovery = "freezeOnly"
 					continue
 				}
+				j := slices.IndexFunc(p.Plan.Steps, func(s v.Step) bool { return s.ID == im.StepID })
+				act := p.Plan.Steps[j].Action
+				before, after := im.Before, im.After
+				if act.Type == "crPatch" && act.ManagedFields != nil {
+					primary := act.ManagedFields.PrimaryPath()
+					before = maps.Clone(im.Before)
+					if before == nil {
+						before = v.Patch{}
+					}
+					before["apiVersion"], before["image"] = act.APIVersion, before[primary]
+					after = maps.Clone(im.After)
+					if after == nil {
+						after = v.Patch{}
+					}
+					after["apiVersion"], after["image"] = act.APIVersion, act.Image
+				}
+				c := v.Change{Resource: act.Resource(), Before: before, After: after, Created: im.Effect == "create"}
 				denied := ct.ErrOnly(auth.Check(ctx, who, t, v.Action{Type: "rollback"}))
 				ct.DoIf(denied == nil, func() { denied = policy.CheckRestore(ctx, auth, who, t, &c) })
 				if denied == nil && rel != nil && rel.Stable != nil && ct.OneOf(c.Resource.Kind, "Service", "HTTPRoute") {
@@ -3776,9 +3911,6 @@ func (e *Engine) buildAdoptionPlan(ctx context.Context, who string, t v.Target, 
 	p := v.AdoptPlan{Target: t, Stable: ref, AppDigest: a.appDigest(), Allowed: true}
 	p.PreviewDigest = v.Digest(p)
 	return p, a
-}
-func (e *Engine) checkBaselineResources(ctx context.Context, who string, a application, ref v.VersionRef, requireBound bool) (versions []string) {
-	return e.checkBaselineResourcesMode(ctx, who, a, ref, requireBound, false)
 }
 func (e *Engine) checkBaselineResourcesMode(ctx context.Context, who string, a application, ref v.VersionRef, requireBound, zeroWrite bool) (versions []string) {
 	t := a.spec.Target
@@ -4067,7 +4199,7 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 			return true
 		}
 		if d.Field == "runningTemplate" {
-			return ref.Template != nil && (ref.Template.Policy.ExecStartupProbe != nil || ref.Template.HasExecStartupProbe || ref.Template.ReviewedDigest != "")
+			return true
 		}
 		if d.Field == "runningVersionPin" || ref.VersionEnv != "" && d.Resource.Kind == "Deployment" && ct.OneOf(d.Field, "versionPin", "initVersionPin", "definition") {
 			return true
@@ -4087,8 +4219,8 @@ func (e *Engine) inspect(ctx context.Context, who string, app v.Application, dig
 				ct.Each(a.spec.Versions, func(x v.Artifact) {
 					k := [2]string{x.Image, x.ConfigMap}
 					_, seen := catalog[k]
-					// A CustomResource's inline settings are not part of the image/ConfigMap key.
-					needsConfig := app.EffectiveWorkloadKind() == v.WorkloadCustomResource && len(x.Config) > 0 && x.Version != obs.ObservedVersion
+					// A CustomResource's inline settings/fields are not part of the image/ConfigMap key.
+					needsConfig := app.EffectiveWorkloadKind() == v.WorkloadCustomResource && (len(x.Config) > 0 || len(x.Fields) > 0) && x.Version != obs.ObservedVersion
 					catalog[k] = ct.Pick(seen || needsConfig, "", x.Version)
 				})
 			}
@@ -4510,7 +4642,8 @@ func (e *Engine) recordTransitions(ctx context.Context, before *v.Run, state *v.
 				prevVotes, prevAssess, prevRevStatus, prevRevDigest = prev.Review.Votes, prev.Review.Assessments, prev.Review.Status, prev.Review.Digest
 			}
 			assessedChg := a.Review != nil && len(a.Review.Assessments) > len(prevAssess)
-			reviewedChg := a.Review != nil && (len(a.Review.Votes) != len(prevVotes) || a.Review.Status != prevRevStatus || (prev == nil || prev.Review == nil || prevRevDigest != a.Review.Digest) && !assessedChg)
+			votesChg := a.Review != nil && (len(a.Review.Votes) != len(prevVotes) || len(prevVotes) > 0 && v.Digest(a.Review.Votes) != v.Digest(prevVotes))
+			reviewedChg := a.Review != nil && (votesChg || !assessedChg && (a.Review.Status != prevRevStatus || prev == nil || prev.Review == nil || prevRevDigest != a.Review.Digest))
 			var assessSum *v.EventSummary
 			if assessedChg {
 				lastA := a.Review.Assessments[len(a.Review.Assessments)-1]
@@ -4917,13 +5050,18 @@ func (e *Engine) sinkFor(providerType string) notification.Sink {
 		return nil
 	}
 }
-func (e *Engine) resolveDestCreds(ctx context.Context, secretRef string, forceRefresh bool) (notification.ResolvedCreds, string, error) {
+func (e *Engine) resolveDestCreds(ctx context.Context, providerType, secretRef string, forceRefresh bool) (notification.ResolvedCreds, string, error) {
 	if e.NotificationSecrets == nil {
 		return notification.ResolvedCreds{}, "unconfigured", notification.ErrSecretUnavailable
 	}
 	creds, err := e.NotificationSecrets.Resolve(ctx, secretRef, forceRefresh)
 	if err != nil {
 		return notification.ResolvedCreds{}, "secret_unavailable", err
+	}
+	sink := e.sinkFor(providerType)
+	u, uerr := url.Parse(creds.URL)
+	if sink == nil || uerr != nil || sink.ValidateURL(u, creds) != nil {
+		return notification.ResolvedCreds{}, "secret_unavailable", notification.ErrSecretUnavailable
 	}
 	return creds, "ready", nil
 }
@@ -4934,9 +5072,8 @@ func (e *Engine) trackPolicyDelivery(name string, nd *v.NotificationDeliveryStat
 func (e *Engine) queuePolicyDeliveries(t v.Target, log *v.EventLog) {
 	for _, pin := range log.PolicyPins {
 		if pin.Ack < log.Sequence || pin.Pending > 0 {
-			for lane, q := range e.policyQueues {
+			for _, q := range e.policyQueues {
 				ct.DoIf(q != nil, func() { q.Add(policyDeliveryKey{target: t, key: pin.Key}) })
-				_ = lane
 			}
 		}
 	}
@@ -5025,6 +5162,9 @@ func (e *Engine) syncPolicyPin(ctx context.Context, t v.Target, key string, newM
 			}
 			return true
 		}))
+		if pending == 0 {
+			ack = f.Sequence
+		}
 		if f.PolicyPins[i].Ack == ack && f.PolicyPins[i].Pending == pending {
 			return
 		}
@@ -5121,8 +5261,8 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 	due := q.Delivery.Ack < log.Sequence || q.Replay != nil && !q.Replay.Done
 	if !due {
 		e.trackPolicyDelivery(ndName, &nd)
-		if hasPin && pin.Ack < min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack) {
-			_ = e.syncPolicyPin(ctx, t, key, min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack))
+		if hasPin && (pin.Pending != 0 || pin.Ack < min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)) {
+			ct.Check(e.syncPolicyPin(ctx, t, key, min(nd.Standard.Delivery.Ack, nd.Incidents.Delivery.Ack)))
 		}
 		return -1, nil
 	}
@@ -5161,7 +5301,7 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 		tracing, finished := e.Telemetry.Delivery(ctx, sinkLabel, item.RunID)
 		failure = "RouteUnavailable"
 		if destFound {
-			creds, _, cerr := e.resolveDestCreds(tracing, dest.Spec.SecretRef, confirmed != "" || current.Attempts > 0)
+			creds, _, cerr := e.resolveDestCreds(tracing, dest.Spec.Type, dest.Spec.SecretRef, confirmed != "" || current.Attempts > 0)
 			if cerr == nil {
 				route := creds.RouteFor(dest.Spec.Type)
 				if sink := e.sinkFor(dest.Spec.Type); (confirmed == "" || confirmed == route) && sink != nil {
@@ -5252,9 +5392,18 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 			if w.Delivery.Ack < curLog.Floor {
 				curND.DroppedEvents += curLog.Floor - w.Delivery.Ack
 				w.Pending = 0
+				w.Delivery = v.EventDelivery{Ack: curLog.Floor}
 			}
 			w.PreferLive = false
-			if failure == "" {
+			if item.Sequence <= curLog.Floor {
+				if failure != "" {
+					attempts := w.Delivery.Attempts + 1
+					deadEv := item
+					deadEv.Hook, deadEv.Routes = cmp.Or(confirmed, liveRoute, curND.Route), nil
+					ct.Check(e.quarantine(ctx, t, w, v.DeadLetter{Event: deadEv, Attempts: attempts, Error: failure, FailedAt: now}))
+				}
+				e.advancePolicyDelivery(ctx, t, curLog, key, lane, curLog.Floor, w)
+			} else if failure == "" {
 				e.advancePolicyDelivery(ctx, t, curLog, key, lane, item.Sequence, w)
 			} else if attempts, rem := w.Delivery.Attempts+1, item.At.Add(seconds(maxPendingSec)).Sub(now); failure != "RouteUnavailable" && attempts < maxAttempts && rem > 0 {
 				if w.Pending == 0 {
@@ -5281,7 +5430,7 @@ func (e *Engine) deliverPolicyEvent(ctx context.Context, t v.Target, key string,
 	newMinAck := min(updatedND.Standard.Delivery.Ack, updatedND.Incidents.Delivery.Ack)
 	totalPending := updatedND.Standard.Pending + updatedND.Incidents.Pending
 	if hasPin && (totalPending == 0 && (pin.Pending != 0 || pin.Ack < newMinAck) || newMinAck >= pin.Ack+pageEntries) {
-		_ = e.syncPolicyPin(ctx, t, key, newMinAck)
+		ct.Check(e.syncPolicyPin(ctx, t, key, newMinAck))
 	}
 	return nextDelay, nil
 }
@@ -5295,7 +5444,7 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	dest, destFound := router.LookupDestination(inp.Policy, inp.Destination)
 	liveRoute := ""
 	if destFound {
-		if creds, _, cerr := e.resolveDestCreds(ctx, dest.Spec.SecretRef, true); cerr == nil {
+		if creds, _, cerr := e.resolveDestCreds(ctx, dest.Spec.Type, dest.Spec.SecretRef, true); cerr == nil {
 			liveRoute = creds.RouteFor(dest.Spec.Type)
 		}
 	}
@@ -5304,7 +5453,11 @@ func (e *Engine) applyNotifyControl(ctx context.Context, t v.Target, log *v.Even
 	ndRow, gerr := e.DB.Get(ctx, store.NotificationDeliveries, ndName)
 	fail(errors.Is(gerr, store.NotFound), 409, "DELIVERY_CHANGED", "no delivery state exists for %s", key)
 	ct.Check(gerr)
+	fail(len(ndRow.Status) == 0, 409, "DELIVERY_CHANGED", "delivery state for %s is not initialized yet", key)
 	nd := decStat[v.NotificationDeliveryStatus](ndRow)
+	if destFound {
+		nd.Provider = cmp.Or(dest.Spec.Type, nd.Provider)
+	}
 	q := lane.policyState(&nd)
 	syncPin := func() {
 		if i := policyPinIdx(log.PolicyPins, key); i >= 0 && inp.Mode == "isolate" {
@@ -5438,7 +5591,7 @@ func (e *Engine) NotificationPreview(ctx context.Context, who string, t v.Target
 			excluded = append(excluded, M{"policy": m.Policy, "destination": m.Destination, "status": "filtered", "reason": "event_type_filtered"})
 			continue
 		}
-		creds, secStatus, cerr := e.resolveDestCreds(ctx, m.Spec.SecretRef, false)
+		creds, secStatus, cerr := e.resolveDestCreds(ctx, m.Spec.Type, m.Spec.SecretRef, false)
 		route := ""
 		if cerr == nil {
 			route = creds.RouteFor(m.Spec.Type)
@@ -5561,8 +5714,8 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 		q := lane.policyState(&nd)
 		provider, route, secStatus := nd.Provider, nd.Route, "unconfigured"
 		if hasMatch {
-			provider = cmp.Or(provider, match.Spec.Type)
-			if creds, st, cerr := e.resolveDestCreds(ctx, match.Spec.SecretRef, false); cerr == nil {
+			provider = cmp.Or(match.Spec.Type, provider)
+			if creds, st, cerr := e.resolveDestCreds(ctx, match.Spec.Type, match.Spec.SecretRef, false); cerr == nil {
 				route, secStatus = creds.RouteFor(match.Spec.Type), st
 			} else {
 				secStatus = st
@@ -5667,11 +5820,11 @@ func (e *Engine) NotificationStatus(ctx context.Context, who string, t v.Target,
 					m, hasMatch := matchByKey[k]
 					nd, hasND := ndByKey[k]
 					dEntry := M{"policy": polName, "destination": dstName}
-					prov := cmp.Or(nd.Provider, m.Spec.Type)
+					prov := cmp.Or(m.Spec.Type, nd.Provider)
 					putStr(dEntry, "provider", prov)
 					route := nd.Route
 					if route == "" && hasMatch {
-						if creds, _, cerr := e.resolveDestCreds(ctx, m.Spec.SecretRef, false); cerr == nil {
+						if creds, _, cerr := e.resolveDestCreds(ctx, m.Spec.Type, m.Spec.SecretRef, false); cerr == nil {
 							route = creds.RouteFor(m.Spec.Type)
 						}
 					}
@@ -6443,6 +6596,13 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 									e.nextPolicyEvent(ctx, t, &state.Feed, max(nd.Incidents.Delivery.Ack, state.Feed.Floor), key, incidentLane).ID == ""
 							}())
 					if retiredEmpty {
+						if idx := policyPinIdx(state.Feed.PolicyPins, key); idx >= 0 {
+							prior := state.Feed.Sequence
+							state.Feed.PolicyPins = slices.Delete(state.Feed.PolicyPins, idx, idx+1)
+							trimEvents(&state.Feed)
+							snapshot = ct.Must(e.updateTarget(ctx, rec, state, prior))
+							rec = snapshot
+						}
 						e.rm(ctx, store.NotificationDeliveries, ndRow)
 						e.Telemetry.PolicyEventBacklog(ndRow.Name, 0, 0, time.Time{})
 						e.Telemetry.PolicyEventBacklog(ndRow.Name+"/incident", 0, 0, time.Time{})
@@ -6582,12 +6742,17 @@ func (e *Engine) Compact(ctx context.Context) (result error) {
 	for id, rows := range revisions {
 		if !owners[id] {
 			first = cmp.Or(first, ct.Try(func() {
-				e.globalMu.Lock()
-				defer e.globalMu.Unlock()
 				hasPending := false
 				e.withMu(func() { hasPending = len(e.pending) > 0 })
 				req(hasPending, nil)
 				ct.Check(e.stillLeader(ctx))
+				if strings.HasPrefix(id, "run-") {
+					if reqRow, rerr := e.DB.Get(ctx, store.Requests, "req-"+strings.TrimPrefix(id, "run-")); noNF(rerr) {
+						if decStat[v.RequestState](reqRow).State != "Rejected" {
+							return
+						}
+					}
+				}
 				ct.DoIf(!noNF(ct.ErrOnly(e.DB.Get(ctx, store.Runs, id))), func() { ct.Each(rows, func(row store.Record) { e.rm(ctx, store.Revisions, row) }) })
 			}))
 		}
@@ -6765,6 +6930,8 @@ func (e *Engine) pollWait(ctx context.Context, key string, wait, step time.Durat
 	if ctx = store.Polling(ctx); wait == 0 {
 		return ct.ErrOnly(probe(ctx, true))
 	}
+	const inboxCooldown = 500 * time.Millisecond
+	emptyProbes := 0
 	for deadline := time.Now().Add(wait); ; {
 		ch, done := e.watch(key)
 		left := time.Until(deadline)
@@ -6773,16 +6940,30 @@ func (e *Engine) pollWait(ctx context.Context, key string, wait, step time.Durat
 			done()
 			return err
 		}
+		emptyProbes++
 		t := time.NewTimer(min(left, step))
+		woken := false
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-t.C:
 		case <-ch:
+			woken = true
 		}
 		do(func() { t.Stop() }, done)
 		if err != nil {
 			return err
+		}
+		if woken && key == inboxWatch && emptyProbes >= 2 {
+			if rem := time.Until(deadline); rem > 0 {
+				cool := time.NewTimer(min(rem, inboxCooldown))
+				select {
+				case <-ctx.Done():
+					cool.Stop()
+					return ctx.Err()
+				case <-cool.C:
+				}
+			}
 		}
 	}
 }
@@ -7579,7 +7760,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 			return inv
 		}
 	}
-	ctrl(mode != v.Delegated, "takeover")
+	ctrl(mode != v.Delegated, "takeover", ct.Pick(assigned(r.Control, now) && r.Control.Assignment.Owner != who, "replace", ""))
 	if r.Control.Holder != who && !directDecide {
 		ctrl(mode == v.Delegated, "takeover", "replace")
 		if e.isHuman(ctx, who) {
@@ -7600,10 +7781,12 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 				if canCont && (snap == nil || snap.hasGateReviews) {
 					g := e.gateReview(r, a)
 					if g != nil {
-						if directDecide && can("approve") {
-							canCont = !gateRejected(a) && g.Status != "Blocked" && (r.Release.ApprovalPolicy.Required() == 1 || len(g.Votes) >= r.Release.ApprovalPolicy.Required()-1 && !hasVoted(g.Votes, who))
+						if g.Status == "Approved" {
+							canCont = true
+						} else if directDecide && can("approve") {
+							canCont = !gateRejected(a) && g.Status != "Blocked" && (r.Release.ApprovalPolicy.Required() == 1 || g.Status != "Expired" && len(g.Votes) >= r.Release.ApprovalPolicy.Required()-1 && !hasVoted(g.Votes, who))
 						} else {
-							canCont = g.Status == "Approved"
+							canCont = false
 						}
 					}
 				}
@@ -7623,7 +7806,7 @@ func (e *Engine) runActions(ctx context.Context, auth policy.Access, who string,
 	case v.Suspended:
 		ctrl(!blocked, "resume")
 	}
-	if r.Restore == nil && restorable && add(true, "release_rollback", ct.Pick(hasDecide, "decide", "control"), "rollback") && wantInv {
+	if r.Control.Holder == who && r.Restore == nil && restorable && add(true, "release_rollback", ct.Pick(hasDecide, "decide", "control"), "rollback") && wantInv {
 		ct.AddIf(&inv, !hasDecide, makeInv("release_rollback", argM(), nil, nil))
 		for _, a := range ct.Pick(hasDecide, openDec, nil) {
 			inv = append(inv, makeInv("release_rollback", decArg(a), nil, nil))

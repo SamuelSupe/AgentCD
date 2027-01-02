@@ -216,9 +216,18 @@ func (k *Kubernetes) stablePodIssue(workload *obj, pods []obj, app v.Application
 	if issue := k.workloadPodIssue(workload, pods); issue != "" {
 		return issue
 	}
+	main := container(workload, app.Container, false)
 	for i := range pods {
-		if !podMatchesVersion(&pods[i], app.Container, ref.Image, ref.ConfigMap) {
-			return "image or configuration mismatch on Pod " + pods[i].GetName()
+		pod := &pods[i]
+		if !podMatchesVersion(pod, app.Container, ref.Image, ref.ConfigMap) {
+			return "image or configuration mismatch on Pod " + pod.GetName()
+		}
+		podCt := podContainer(pod, app.Container, "spec", "containers")
+		if app.Secret != "" && unprefixedSecret(podCt) != app.Secret {
+			return "secret reference mismatch on Pod " + pod.GetName()
+		}
+		if main != nil && !v.JSONEqual(podCt["envFrom"], main["envFrom"]) {
+			return "envFrom mismatch on Pod " + pod.GetName()
 		}
 	}
 	return ""
@@ -253,12 +262,14 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 	}
 
 	contName := cmp.Or(t.Action.Container, t.ApplicationContainer)
-	// The persisted statefulReady action does not include the container.
-	// Recover it from the approved patch, including for pre-upgrade plans.
-	if contName == "" && t.Expected != nil {
+	wantSecret := t.Action.Secret
+	// The persisted statefulReady action does not include the container or secret.
+	// Recover them from the approved patch, including for pre-upgrade plans.
+	if (contName == "" || wantSecret == "") && t.Expected != nil {
 		for _, step := range t.Expected.Plan.Steps {
 			if step.Action.Type == "statefulPatch" && step.Action.Name == o.GetName() {
-				contName = step.Action.Container
+				contName = cmp.Or(contName, step.Action.Container)
+				wantSecret = cmp.Or(wantSecret, step.Action.Secret)
 				break
 			}
 		}
@@ -281,6 +292,7 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 			continue
 		}
 		rev := pod.GetLabels()["controller-revision-hash"]
+		podCt := podContainer(pod, contName, "spec", "containers")
 		if index < p {
 			// Hard partition isolation check: untouched ordinals MUST NOT receive updateRevision.
 			if currentRev != "" && updateRev != "" && currentRev != updateRev && rev == updateRev {
@@ -291,12 +303,16 @@ func (k *Kubernetes) checkStatefulPartitionReady(ctx context.Context, t *Task, o
 				stable := t.Release.Stable
 				revOK = revOK && podMatchesVersion(pod, contName, stable.Image, stable.ConfigMap)
 			}
+			if wantSecret != "" {
+				revOK = revOK && podCt != nil && unprefixedSecret(podCt) == wantSecret
+			}
 			if podReady(pod) && revOK {
 				untouchedReady++
 			}
 		} else {
 			revOK := updateRev != "" && rev == updateRev
-			if podReady(pod) && revOK && podMatchesVersion(pod, contName, wantImg, wantCfg) {
+			envOK := podCt != nil && v.JSONEqual(podCt["envFrom"], ct["envFrom"]) && (wantSecret == "" || unprefixedSecret(podCt) == wantSecret)
+			if podReady(pod) && revOK && envOK && podMatchesVersion(pod, contName, wantImg, wantCfg) {
 				updatedReady++
 			}
 		}
@@ -346,10 +362,39 @@ func (k *Kubernetes) verifyStatefulAdvance(ctx context.Context, t *Task, o *obj)
 		// The initial template lock does not roll any Pods. Its generation
 		// need not have reached status yet, but the original Pods must be ready.
 		if ref := t.Release.Stable; ref != nil {
-			app := v.Application{Container: t.ApplicationContainer}
+			contName := cmp.Or(t.Action.Container, t.ApplicationContainer)
+			wantSecret := t.Action.Secret
+			if contName == "" || wantSecret == "" {
+				for _, step := range t.Expected.Plan.Steps {
+					if step.Action.Type == "statefulPatch" && step.Action.Name == o.GetName() {
+						contName = cmp.Or(contName, step.Action.Container)
+						wantSecret = cmp.Or(wantSecret, step.Action.Secret)
+						break
+					}
+				}
+			}
+			stableWorkload := o
+			for i := len(t.Expected.Steps) - 1; i >= 0; i-- {
+				st := &t.Expected.Steps[i]
+				if st.Type == "statefulPatch" && st.State == v.Succeeded && st.UndoOf == "" && st.Change != nil && st.Change.Resource == r {
+					contName = cmp.Or(contName, st.Change.Container)
+					if rawEnv, hasEnv := st.Change.Before["envFrom"]; hasEnv {
+						stableWorkload = o.DeepCopy()
+						if ct := container(stableWorkload, contName, false); ct != nil {
+							if rawEnv == nil {
+								delete(ct, "envFrom")
+							} else {
+								ct["envFrom"] = rawEnv
+							}
+						}
+					}
+					break
+				}
+			}
+			app := v.Application{Container: contName, Secret: wantSecret}
 			pods := k.statefulPods(ctx, t.Target, o)
 			k.verifyStatefulPVCs(ctx, t, o, pods)
-			issue := k.stablePodIssue(o, pods, app, *ref)
+			issue := k.stablePodIssue(stableWorkload, pods, app, *ref)
 			c.Ensure(issue == "", drift(r, issue))
 		}
 		return
@@ -407,11 +452,31 @@ func (k *Kubernetes) listStatefulPVCs(ctx context.Context, t v.Target, sts *obj,
 	if len(claims) == 0 {
 		return nil, v.Digest(claims)
 	}
-	list := c.Must(k.client(t, "PersistentVolumeClaim").List(ctx, metav1.ListOptions{}))
-	for i := range list.Items {
-		pvc := &list.Items[i]
-		if _, expected := claims[pvc.GetName()]; expected && !del(pvc) {
-			claims[pvc.GetName()] = uid(pvc)
+	if len(claims) <= 32 {
+		pvcClient := k.client(t, "PersistentVolumeClaim")
+		for name := range claims {
+			pvc, err := pvcClient.Get(ctx, name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			c.Check(err)
+			if !del(pvc) {
+				claims[name] = uid(pvc)
+			}
+		}
+	} else {
+		opts := metav1.ListOptions{Limit: 128}
+		for {
+			list := c.Must(k.client(t, "PersistentVolumeClaim").List(ctx, opts))
+			for i := range list.Items {
+				pvc := &list.Items[i]
+				if _, expected := claims[pvc.GetName()]; expected && !del(pvc) {
+					claims[pvc.GetName()] = uid(pvc)
+				}
+			}
+			if opts.Continue = list.GetContinue(); opts.Continue == "" {
+				break
+			}
 		}
 	}
 	for _, id := range claims {
@@ -504,6 +569,9 @@ func (k *Kubernetes) inspectStatefulAdoption(ctx context.Context, app v.Applicat
 	if ref.ConfigMap != "" {
 		c.Ensure(unprefixedConfig(ct) == ref.ConfigMap, adoptErr(r, "StatefulSet container ConfigMap does not match declared version"))
 	}
+	if app.Secret != "" {
+		c.Ensure(unprefixedSecret(ct) == app.Secret, adoptErr(r, "StatefulSet container Secret reference does not match application spec"))
+	}
 
 	ref.Slot = v.Slot{Deployment: stsName, Track: "stateful"}
 	state := &v.Adoption{Resources: []v.Baseline{baseline(r, sts)}}
@@ -556,6 +624,9 @@ func (k *workloadView) checkStatefulStable(ctx context.Context, app v.Applicatio
 		k.owned(ctx, t, cmRes, cfg)
 		c.Ensure(matchesConfig(cfg, ref.ConfigDigest), drift(cmRes, "stable ConfigMap changed"))
 	}
+	if app.Secret != "" {
+		c.Ensure(unprefixedSecret(ct) == app.Secret, drift(r, "StatefulSet Secret reference drifted"))
+	}
 	if app.Workload != nil && app.Workload.ServiceName != "" {
 		c.Ensure(textAt(o, "spec", "serviceName") == app.Workload.ServiceName, drift(r, "StatefulSet serviceName drifted"))
 	}
@@ -582,12 +653,16 @@ func (k *Kubernetes) observeStatefulStable(ctx context.Context, app v.Applicatio
 	ready := stsStableReady(o) && effectiveUpdateStrategyType(o) == "RollingUpdate" && effectivePartition(o) == 0
 	x.ready = ready
 	if ct := container(o, app.Container, false); ct != nil {
-		img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
+		img, cfg, sec := at[string](ct, "image"), unprefixedConfig(ct), unprefixedSecret(ct)
 		x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
-		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap), ref.Version, "")
+		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap) && (app.Secret == "" || sec == app.Secret), ref.Version, "")
 		x.diff(img != ref.Image, r, o, "image", ref.Image, img, false, false)
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
+		}
+		if app.Secret != "" && sec != app.Secret {
+			x.diff(true, r, o, "extraConfiguration", app.Secret, sec, false, false)
+			x.ObservedVersion, x.ready = "", false
 		}
 	} else {
 		x.diff(true, r, o, "container", app.Container, "missing", false, false)
@@ -615,27 +690,33 @@ func (x *stableCheck) runningStatefulPods(r v.Resource, workload *obj, pods []ob
 		x.diff(true, r, workload, "runningPodReadiness", "all expected Pods ready", issue, false, true)
 		x.ready = false
 	}
-	type rev struct{ image, config string }
+	type rev struct {
+		image, config string
+		unverified    bool
+	}
 	counts, mismatched, runtimeMismatch := map[rev]v.PodVersion{}, 0, 0
+	main := container(workload, x.app.Container, false)
 	for i := range pods {
 		if p := &pods[i]; !del(p) {
 			var g rev
 			if ct := podContainer(p, x.app.Container, "spec", "containers"); ct != nil {
 				g.image, g.config = at[string](ct, "image"), unprefixedConfig(ct)
+				g.unverified = (main != nil && !v.JSONEqual(ct["envFrom"], main["envFrom"])) || (x.app.Secret != "" && unprefixedSecret(ct) != x.app.Secret)
 			}
-			mismatched += c.Pick(g.image != x.ref.Image || (x.ref.ConfigMap != "" && g.config != x.ref.ConfigMap), 1, 0)
+			mismatched += c.Pick(g.image != x.ref.Image || (x.ref.ConfigMap != "" && g.config != x.ref.ConfigMap) || g.unverified, 1, 0)
 			ready := podReady(p)
 			if ready && !verifyPodRuntimeImage(p, x.app.Container, g.image) {
 				runtimeMismatch++
 				ready = false
 			}
 			pv := counts[g]
+			pv.Unverified = g.unverified
 			pv.Image, pv.ConfigMap, pv.Replicas, pv.Ready = displayField("image", g.image), g.config, pv.Replicas+1, pv.Ready+c.Pick(ready, 1, 0)
 			counts[g] = pv
 		}
 	}
 	x.Running = slices.SortedFunc(maps.Values(counts), func(a, b v.PodVersion) int {
-		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.ConfigMap, b.ConfigMap))
+		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.ConfigMap, b.ConfigMap), cmp.Compare(c.Pick(a.Unverified, 1, 0), c.Pick(b.Unverified, 1, 0)))
 	})
 	if len(x.Running) > 8 {
 		others := v.PodVersion{Image: "[other revisions]"}

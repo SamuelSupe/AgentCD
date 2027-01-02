@@ -422,8 +422,9 @@ func validateOperatorApplication(app v.Application) error {
 		check(
 			rule{app.Strategy != v.StrategyOperator, "CustomResource workload requires strategy=operator"},
 			rule{wl == nil || wl.Name != "" && !Name(wl.Name) || wl.ServiceName != "", "invalid CustomResource workload name"},
-			rule{wl == nil || !ValidCRAPIVersion(wl.APIVersion) || !ValidK8sKind(wl.ResourceKind) || strings.EqualFold(wl.ResourceKind, "Secret"), "CustomResource requires valid group/version apiVersion and non-Secret resourceKind"},
+			rule{wl == nil || !ValidCRAPIVersion(wl.APIVersion) || !ValidK8sKind(wl.ResourceKind) || strings.EqualFold(wl.ResourceKind, "Secret") || v.IsProtectedBundleKind(wl.ResourceKind), "CustomResource requires valid group/version apiVersion and non-Secret, non-protected resourceKind"},
 			rule{wl == nil || wl.ManagedFields == nil || wl.Readiness == nil, "CustomResource requires managedFields and readiness"},
+			rule{wl != nil && wl.ManagedFields != nil && wl.ManagedFields.VersionPath != "" && app.ArtifactPolicy.Mode != "", "CustomResource versionPath does not support artifactPolicy (OCI digest verification requires imagePath)"},
 			rule{app.ArtifactSource != nil && (app.ArtifactSource.ConfigMap != "" || len(app.ArtifactSource.Config) > 0), "CustomResource artifactSource supports image-only registration; declare inline settings on a static version"},
 			rule{app.Container != "" && !Name(app.Container) || app.Secret != "" && !Name(app.Secret), "invalid container or secret name"},
 			rule{len(app.Slots) > 0 || app.Route != nil || len(app.Percentages) > 0 || len(app.Partitions) > 0 || len(app.Waves) > 0 || app.IdleSlot != nil || app.Rebaseline != nil || app.TemplateReconciliation != nil, "CustomResource cannot configure Deployment, StatefulSet or DaemonSet fields"},

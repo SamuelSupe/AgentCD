@@ -275,7 +275,7 @@ spec:
 ### Immutable OCI bundles and tier ordering
 
 1. **Package in CI:** Render Helm charts, Kustomize overlays or plain YAML in CI, push as an OCI artifact (YAML, JSON, `.tar`, `.tar.gz` or `.tgz`), and register the immutable `@sha256:` digest via `agentctl bundle register`.
-2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.2` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster (including same-bundle Namespace/CRD + dependent object previews via deferred dry-run validation).
+2. **Preview with SSA `dryRun=All`:** `agentctl bundle plan shop/infra --bundle-version v1.2.3` verifies every manifest against `scope.namespaces`, `scope.allowedGVKs` and existing `ResourceBinding` ownership without mutating the cluster (including same-bundle Namespace/CRD + dependent object previews via deferred dry-run validation).
 3. **Deterministic tier ordering:** `bundle_submit` applies resources in fixed dependency tiers—`Namespace`/`CRD` (waiting for readiness and resetting the RESTMapper before higher tiers when `waitReady: true`) → RBAC (`ServiceAccount`/`Role`/`ClusterRole` → bindings) → `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → workloads—and prunes in strict reverse order.
 
 ### Readiness checks, pruning and hard bans

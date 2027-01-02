@@ -225,7 +225,7 @@ func classifyLayerMedia(media string, data []byte) string {
 	switch {
 	case strings.Contains(m, "tar+gzip"), strings.Contains(m, "tar+gz"), strings.Contains(m, "tar.gzip"), strings.Contains(m, "tar.gz"), strings.HasSuffix(m, ".tgz"), m == "application/x-tgz":
 		return "tar+gzip"
-	case strings.Contains(m, "tar"):
+	case m == "application/x-tar", m == "application/tar", strings.HasSuffix(m, ".tar"), strings.HasSuffix(m, "+tar"):
 		return "tar"
 	case strings.HasSuffix(m, "+gzip"), strings.HasSuffix(m, "+gz"), m == "application/gzip", m == "application/x-gzip":
 		return "gzip"
@@ -421,7 +421,11 @@ func parseBundleStreams(streams [][]byte) ([]BundleObject, error) {
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, v.Err(422, "BUNDLE_INVALID", "invalid YAML stream: %v", err)
 			}
-			for _, part := range splitYAMLDocEnds(doc) {
+			parts, serr := splitYAMLDocEnds(doc)
+			if serr != nil {
+				return nil, serr
+			}
+			for _, part := range parts {
 				trimmed := bytes.TrimSpace(part)
 				if len(trimmed) == 0 {
 					continue
@@ -490,12 +494,15 @@ func parseBundleStreams(streams [][]byte) ([]BundleObject, error) {
 	return objs, nil
 }
 
-func splitYAMLDocEnds(doc []byte) [][]byte {
+func splitYAMLDocEnds(doc []byte) ([][]byte, error) {
 	var parts [][]byte
 	var cur [][]byte
 	for line := range bytes.SplitSeq(doc, []byte("\n")) {
 		clean := bytes.TrimSuffix(line, []byte("\r"))
-		if bytes.HasPrefix(clean, []byte("...")) && (len(clean) == 3 || clean[3] == ' ' || clean[3] == '\t' || clean[3] == '#') {
+		if bytes.HasPrefix(clean, []byte("...")) && (len(clean) == 3 || clean[3] == ' ' || clean[3] == '\t') {
+			if rest := bytes.TrimLeft(clean[3:], " \t"); len(rest) > 0 && rest[0] != '#' {
+				return nil, v.Err(422, "BUNDLE_INVALID", "unexpected content after YAML document end marker")
+			}
 			if len(cur) > 0 {
 				parts = append(parts, bytes.Join(cur, []byte("\n")))
 				cur = nil
@@ -507,7 +514,7 @@ func splitYAMLDocEnds(doc []byte) [][]byte {
 	if len(cur) > 0 {
 		parts = append(parts, bytes.Join(cur, []byte("\n")))
 	}
-	return parts
+	return parts, nil
 }
 
 const maxBundleYAMLDepth = 128

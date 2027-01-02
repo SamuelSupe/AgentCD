@@ -1,22 +1,22 @@
 # Installation and operations
 
-Version 1.2.2 supports fresh installations and in-place upgrades from 1.2.1, 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is unsupported.
+Version 1.2.3 supports fresh installations and in-place upgrades from 1.2.2, 1.2.1, 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2, 1.1.1, 1.1.0 or 1.0.0. In-place migration from prerelease state is unsupported.
 
 ## Choose a distribution
 
 - For a local cluster, use the source tree on Linux. `make demo` prepares a standalone orders service. `make demo-agent` starts with empty `shop/catalog` and `shop/shipping` applications. `make e2e` creates and deletes two isolated clusters. These use dedicated kubeconfigs. See [quickstart](quickstart.md).
-- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
+- Each [Linux bundle](https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.3) includes `bin/agentcd`, `bin/agentctl`, a controller image, `THIRD_PARTY_NOTICES.txt`, manifests, examples, docs, both English skills and `openapi.json`, `tools.json` and `tools-all.json`. Match the client and node architecture. For mixed clusters provide matching node images or your own multi-architecture registry reference.
 - The skills archive contains `agentcd-cli` and `agentcd-mcp` with `SKILL.md` and `agents/openai.yaml`. Install the desired directory intact. The skills require the CLI or a connected MCP server.
 - Build scripts, cluster fixtures, tests and website sources ship in the source archive. The offline controller bundle excludes Kind nodes, gateway controllers, application images and test tools. Replace local demo tags and simulated business values before deployment.
 
 ## Verify and load
 
-`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.2.2-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
+`make package-all` builds the Linux bundles, source, skills, static site, both tool schemas and OpenAPI in `dist/`. Building the website requires Node.js 20+, npm and Python 3.9+. With all release files present, run `sha256sum -c agentcd-1.2.3-SHA256SUMS`. For a single archive, get its `.sha256` file from a trusted channel. The checksum detects corruption.
 
 This example uses Linux ARM64. Substitute `amd64` for AMD64. Verify the inner contents after extraction. `images/image.txt` specifies the image tag in the bundle.
 
 ```bash
-bundle=agentcd-1.2.2-linux-arm64
+bundle=agentcd-1.2.3-linux-arm64
 sha256sum -c "$bundle.tar.gz.sha256"
 tar -xzf "$bundle.tar.gz"
 cd "$bundle"
@@ -27,7 +27,7 @@ gzip -dc images/agentcd.tar.gz | docker load
 export AGENTCD_IMAGE="$(cat images/image.txt)"
 ```
 
-Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.2.2`. The manifest uses `IfNotPresent`.
+Make the image available to the target nodes. For existing Kind clusters use `kind load docker-image "$AGENTCD_IMAGE" --name "$KIND_CLUSTER"` with the cluster name without a context prefix. For a private registry import the image, set a pullable reference and provide pull credentials separately. `make image` defaults to `agentcd:1.2.3`. The manifest uses `IfNotPresent`.
 
 ## Install into an existing cluster
 
@@ -102,15 +102,15 @@ Templates, parameters, configuration, IDs and evidence references can appear in 
 
 The default Deployment uses `RollingUpdate` with two replicas.
 
-- **From 1.2.1, 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2 or 1.1.1**, load the 1.2.2 image and set `AGENTCD_IMAGE`. Keep the original cluster ID, namespace and enabled options (and set `AGENTCD_HUMAN_PREFIXES` / `AGENTCD_HUMAN_GROUPS` if enabling human-gated [stateful delivery](stateful.md)). Run `bash deploy/install.sh` from the new bundle. It applies the 12 CRDs (including `ManifestBundle`) and updated RBAC before rolling out the controller. Wait for both replicas to finish upgrading, then update `agentctl` and restart MCP sessions. The `management-v3` backup format remains backward-compatible with older 11-kind `management-v3` and `management-v2` snapshots.
-- **To enable stateful delivery, `ManifestBundle`, HPA/KEDA or delegated environments**, apply the 1.2.2 CRDs and RBAC first. Bind optional ClusterRoles (`agentcd-autoscaling`, `agentcd-bundle-retirement` or custom scoped bundle roles) only where needed, and configure `-human-prefixes` / `-human-groups` before setting `approval.requireHuman: true`. See [Stateful delivery and ManifestBundle](stateful.md).
+- **From 1.2.2, 1.2.1, 1.2.0, 1.1.6, 1.1.5, 1.1.4, 1.1.3, 1.1.2 or 1.1.1**, load the 1.2.3 image and set `AGENTCD_IMAGE`. Keep the original cluster ID, namespace and enabled options (and set `AGENTCD_HUMAN_PREFIXES` / `AGENTCD_HUMAN_GROUPS` if enabling human-gated [stateful delivery](stateful.md)). Run `bash deploy/install.sh` from the new bundle. It applies the 12 CRDs (including `ManifestBundle`) and updated RBAC before rolling out the controller. Wait for both replicas to finish upgrading, then update `agentctl` and restart MCP sessions. The `management-v3` backup format remains backward-compatible with older 11-kind `management-v3` and `management-v2` snapshots.
+- **To enable stateful delivery, `ManifestBundle`, HPA/KEDA or delegated environments**, apply the 1.2.3 CRDs and RBAC first. Bind optional ClusterRoles (`agentcd-autoscaling`, `agentcd-bundle-retirement` or custom scoped bundle roles) only where needed, and configure `-human-prefixes` / `-human-groups` before setting `approval.requireHuman: true`. See [Stateful delivery and ManifestBundle](stateful.md).
 - **To enable idle-slot delayed scale-down**, apply the 1.1.6+ CRDs and roll out both controller replicas before declaring `spec.idleSlot` on `DeliveryApplication`. Ensure release actors hold `scale` and `ready` grants on both Deployment slots so cold rollbacks can scale the superseded slot back up before cutting traffic.
 - **To enable rebaselining**, grant `rebaseline` explicitly in the target's `ReleasePolicy`. Existing grants and adoption records remain valid. See the [rebaselining procedure](onboarding.md#rebaseline-an-adopted-application).
 - **To [share an artifact pin](onboarding.md#share-a-pin-with-an-init-container)**, upgrade to 1.1.3 or later before adding `initContainer` alongside `versionEnv` in `DeliveryApplication.spec.rebaseline`. The 1.1.2 CRD lacks this field. Read the application back and verify that Kubernetes retained the loader name before requesting a preview.
 - **For [template reconciliation](onboarding.md#reconcile-an-adopted-template)**, apply the matching CRDs, upgrade both controller replicas and the CLI, then restart MCP sessions. Version 1.1.3 lacks `spec.templateReconciliation`. Read the field back and verify `agentctl schema app_reconcile_template`. Grant `reconcileTemplate` explicitly for the original Deployment. Existing grants do not enable this operation. Workload Secret access stays disabled by default. For telemetry, add only the [role granting `get` on the named Secret](onboarding.md#authorize-the-operation) in the workload namespace.
 - **For [exec probes](onboarding.md#review-an-exec-startup-probe)**, upgrade to 1.1.5 first. The 1.1.4 CRDs and binaries lack digest support. Deploy the updated controller under a distinct image tag. Verify that Kubernetes retained `spec.templateReconciliation.execStartupProbe.digest` before previewing. Keep `pods/exec` out of the controller’s permissions.
 - **From 1.1.0**, follow the same steps. If you copied the checkout hook example, include `checkout-hook-creds` in the rule's `resources.Secret` list.
-- **From 1.0.0** apply the 1.2.2 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts `management-v2` snapshots.
+- **From 1.0.0** apply the 1.2.3 CRDs and RBAC before rolling the controller. The installer applies them in this order. Restore still accepts `management-v2` snapshots.
 - `/healthz` checks the process. `/readyz` also checks standby access to the leader. `/leaderz` succeeds only on a recovered leader. Check `kubectl -n agentcd get deployment,pod,lease` and `agentctl identity get`. Recover lost responses by original ID. Control leases and protection deadlines keep running.
 - Use `agentcd backup`, `verify-backup` and `restore` for [cold backups](resilience.md#cold-management-backup) in the same cluster. Protect workload resources, keys, RBAC and external effects separately.
 - Request retention checks run on startup and hourly. A cutoff is persisted before deletion. Active and unresolved work retains its requests. Monitor `retention status`, Kubernetes storage and [OTLP metrics](observability.md). The [retention policy](maintenance.md#retention-policy) handles history, plan revisions, delivered incidents and eligible bindings. Versioned ConfigMaps are retained by default.

@@ -80,12 +80,25 @@ type Provider interface {
 	GetOperation(ctx context.Context, conn Connection, ref FlagRef, requestID string) (v.FlagOperationReceipt, error)
 }
 
+func validFlagOpState(state string) bool {
+	return state == v.FlagOpPending || state == v.FlagOpCommitted || state == v.FlagOpRejected ||
+		state == v.FlagOpExpired || state == v.FlagOpNoChange || state == v.FlagOpUnknown
+}
+
 // VerifyReceipt checks that an external provider receipt matches the originally
 // dispatched request identity and target before AgentCD trusts its state.
 func VerifyReceipt(req v.FlagActionRequest, rec v.FlagOperationReceipt) error {
+	if strings.TrimSpace(req.RequestID) == "" || strings.TrimSpace(req.Scope) == "" ||
+		strings.TrimSpace(req.Environment) == "" || strings.TrimSpace(req.FlagKey) == "" ||
+		!v.ValidFlagAction(req.Action) {
+		return v.Err(422, "INVALID_FLAG_REQUEST", "dispatched flag action request has incomplete identity or invalid action")
+	}
 	if rec.RequestID != req.RequestID || rec.Scope != req.Scope ||
 		rec.Environment != req.Environment || rec.FlagKey != req.FlagKey || rec.Action != req.Action {
 		return v.Err(409, "FLAG_RECEIPT_MISMATCH", "provider receipt does not match dispatched request identity")
+	}
+	if !validFlagOpState(rec.State) {
+		return v.Err(502, "INVALID_FLAG_RECEIPT", "provider receipt returned unrecognized state %q", rec.State)
 	}
 	return nil
 }
@@ -115,6 +128,9 @@ func NewRegistry() *Registry {
 // Register registers a provider by its normalized Type(). Duplicate or empty
 // provider names are rejected.
 func (r *Registry) Register(p Provider) error {
+	if r == nil {
+		return errors.New("flag registry must not be nil")
+	}
 	if p == nil {
 		return errors.New("flag provider must not be nil")
 	}
@@ -124,6 +140,9 @@ func (r *Registry) Register(p Provider) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.providers == nil {
+		r.providers = map[string]Provider{}
+	}
 	if _, exists := r.providers[name]; exists {
 		return fmt.Errorf("duplicate flag provider %q", name)
 	}

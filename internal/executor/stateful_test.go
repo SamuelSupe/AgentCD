@@ -424,6 +424,7 @@ func TestStatefulReadyEnforcesPartitionIsolation(t *testing.T) {
 	}
 	sts := mustUnstructured(makeStatefulSetObj("data", "redis", "sts-uid-1", "redis-headless", imgV2, 5, "RollingUpdate", &p3, "rev-1", "rev-2", 2))
 	spec := mapAt(sts, "spec", "template", "spec")
+	spec["containers"].([]any)[0].(M)["envFrom"] = []any{M{"configMapRef": M{"name": "new"}}}
 	spec["containers"] = append(spec["containers"].([]any), M{"name": "sidecar", "image": "logger:v1"})
 	setConfig := func(ord int, config string) {
 		ms.mu.Lock()

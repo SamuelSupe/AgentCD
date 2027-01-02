@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/#demo"><strong>Try the interactive demo</strong></a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/docs/">Documentation</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2">Download v1.2.2</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.3">Download v1.2.3</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -21,7 +21,7 @@ Your agent reads your observability platform and decides whether the business go
 For a disposable Linux demo, install Git, Go 1.27.5+, Docker, Kind, kubectl, GNU Make, Bash, OpenSSL, curl, jq and Python 3.9+. On macOS, use an OrbStack Linux machine. For an existing cluster, use the [Linux installation guide](docs/operations.md) and the AMD64 or ARM64 bundle.
 
 ```bash
-git clone --branch v1.2.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -93,7 +93,7 @@ A delivery can end with `deliveryOutcome=Restored`, `resourceVerification=Passed
 | `make site-check` | Build both documentation languages and test the API lookup, links and demo |
 | `make package-all` | Produce Linux bundles, source, skills, static website, schemas and checksums |
 
-**1.2.2** builds on 1.2.1 with control-plane generalizations and Round-3 correctness hardening—extracting a shared SSRF/DNS-rebinding package (`internal/egress`), adding built-in `slack`, `dingtalk` and `wecom` sinks alongside enhanced `webhook` and `feishu` delivery, generalizing `TemplatePolicy` with bounded `readonlySecretMounts` (and `secret-items-digest`), extending Operator CR `managedFields` (`versionPath` + `fields[]`), adding Flux and Helm detection to `agentctl discover`, introducing a vendor-neutral `FlagProvider` contract skeleton, and hardening `ManifestBundle` Namespace/CRD `DeferredDryRun` and admission drift checks, StatefulSet `PVCIdentityDigest`, Operator CR condition selectors, `idleSlot`/DaemonSet availability guards, and notification/request recovery (15 default / 51 total MCP tools, 50 HTTP operations, 12 CRDs).
+**1.2.3** builds on 1.2.2 with two deep correctness, stability and security hardening passes (63 verified fixes across controller, executor, policy, workflow, notification, registry, egress, flags, transport, contract and CLI, plus dead-code cleanup and 17 new regression suites)—hardening StatefulSet ConfigMap/envFrom partition checks, `ManifestBundle` `DeferredDryRun` admission/Webhook-injection and `FieldsV1` verification, pending bundle recovery and reconcile backoff, bounded `worker()` checkpoint payload shedding, concurrent `PatrolBundle` and lock-free orphan-revision `Compact()`, human emergency controls, delegated/evidence `requireHuman` enforcement, Kubernetes list pagination, HA standby negative peer caching, Registry Bearer challenge/cache limits, and `agentctl discover`/`review` safety guards (15 default / 51 total MCP tools, 50 HTTP operations, 12 CRDs).
 
 [Upgrade the 12 CRDs, RBAC, both controller replicas and CLI](docs/operations.md#failover-and-maintenance) before enabling stateful workloads, `ManifestBundle`, `spec.autoscaling`, `spec.idleSlot` or `spec.templateReconciliation`. See the [verification results](docs/verification.md).
 

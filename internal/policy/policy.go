@@ -203,7 +203,7 @@ func (r *compiledRule) allowsImage(img string) bool {
 	return PinnedImage(img) && (r.img.has(repo+"@sha256:*") || r.img.has("*@sha256:*"))
 }
 func (r *compiledRule) allowsCR(a *v.Action) bool {
-	if a.Name == "" || a.ResourceKind == "" || strings.EqualFold(a.ResourceKind, "Secret") || strings.Contains(a.ResourceKind, "*") || strings.Contains(a.APIVersion, "*") {
+	if a.Name == "" || a.ResourceKind == "" || strings.EqualFold(a.ResourceKind, "Secret") || v.IsProtectedBundleKind(a.ResourceKind) || strings.Contains(a.ResourceKind, "*") || strings.Contains(a.APIVersion, "*") {
 		return false
 	}
 	if a.APIVersion != "" {
@@ -619,8 +619,20 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 	need(true, c.Pick(ch.Created && res.Kind != "ConfigMap", v.Action{Type: "rollbackCreated"}, v.Action{}))
 	if _, hasAPI := f["apiVersion"]; hasAPI {
 		apiVer := c.As[string](f["apiVersion"])
-		imgStr := c.As[string](f["image"])
-		need(apiVer != "" && workflow.ValidCRAPIVersion(apiVer) && workflow.ValidK8sKind(res.Kind) && !strings.EqualFold(res.Kind, "Secret") && imgStr != "", v.Action{Type: "crPatch", Name: res.Name, APIVersion: apiVer, ResourceKind: res.Kind, Image: imgStr})
+		rawImg, hasImg := f["image"]
+		imgStr := c.As[string](rawImg)
+		absentPreimage := false
+		if !ch.Created && hasImg && rawImg == nil {
+			if afterImg := c.As[string](ch.After["image"]); afterImg != "" {
+				for k, val := range f {
+					if strings.HasPrefix(k, ".spec.") && val == nil && c.As[string](ch.After[k]) == afterImg {
+						absentPreimage = true
+						break
+					}
+				}
+			}
+		}
+		need(apiVer != "" && workflow.ValidCRAPIVersion(apiVer) && workflow.ValidK8sKind(res.Kind) && !strings.EqualFold(res.Kind, "Secret") && !v.IsProtectedBundleKind(res.Kind) && (imgStr != "" || absentPreimage), v.Action{Type: "crPatch", Name: res.Name, APIVersion: apiVer, ResourceKind: res.Kind, Image: imgStr})
 		return nil
 	}
 	if c.OneOf(res.Kind, v.HorizontalPodAutoscaler, v.ScaledObject) && f["scaleTarget"] != nil {
@@ -638,9 +650,12 @@ func CheckRestore(ctx context.Context, p Access, actor string, t v.Target, ch *v
 			})
 		}
 		need(!ch.Created || len(f) == 0 && !real || c.As[string](f["image"]) != "" && f["replicas"] != nil && (f["track"] != nil || f["application"] != nil || f["containerPort"] != nil || f["containerPorts"] != nil), v.Action{Type: "observe", Name: res.Name})
-		c.Each([][2]string{{"deploy", "track application containerPort containerPorts versionPin initVersionPin"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
+		c.Each([][2]string{{"deploy", "track application containerPort containerPorts versionPin initVersionPin podTemplate"}, {"configure", "envFrom"}, {"restart", "restart"}}, func(g [2]string) {
 			need(true, c.Pick(ch.Created && g[0] == "deploy" || has(strings.Fields(g[1])...), v.Action{Type: g[0], Name: res.Name}, v.Action{}))
 		})
+		if pt, ok := f["podTemplate"]; ok {
+			need(c.As[M](pt) != nil, v.Action{})
+		}
 		if vp, ok := f["versionPin"]; ok {
 			m := c.As[M](vp)
 			need(mStr(m, "env") != "" && mStr(m, "value") != "", v.Action{})

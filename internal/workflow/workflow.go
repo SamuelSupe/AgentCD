@@ -280,7 +280,7 @@ func validateAction(a v.Action, allowManagedPin bool) error {
 		rule{outRange(a.TargetPort, 0, 65535) || (required&fPort != 0 || multiPortAct && a.Port != 0) && outRange(a.Port, 1, 65535) || required&fReplicas != 0 && a.Replicas == nil || a.Replicas != nil && outRange(*a.Replicas, 0, 10000) || outRange(a.MinReady, 0, 10000) || outRange(a.DrainSeconds, 0, 240) || !validLocalTrafficMode(a.LocalTrafficMode), "invalid port, replicas, minReady, drainSeconds or localTrafficMode"},
 		rule{required&fPartition != 0 && a.Partition == nil || a.Partition != nil && outRange(*a.Partition, 0, 10000), "invalid partition value"},
 		rule{required&fWave != 0 && a.Wave == nil, "wave specification is required"},
-		rule{(required&fAPIVersion != 0 || a.APIVersion != "") && !ValidCRAPIVersion(a.APIVersion) || (required&fResourceKind != 0 || a.ResourceKind != "") && (!ValidK8sKind(a.ResourceKind) || strings.EqualFold(a.ResourceKind, "Secret")), "invalid apiVersion or resourceKind"},
+		rule{(required&fAPIVersion != 0 || a.APIVersion != "") && !ValidCRAPIVersion(a.APIVersion) || (required&fResourceKind != 0 || a.ResourceKind != "") && (!ValidK8sKind(a.ResourceKind) || strings.EqualFold(a.ResourceKind, "Secret") || v.IsProtectedBundleKind(a.ResourceKind)), "invalid apiVersion or resourceKind"},
 		rule{(required&fBundleVersion != 0 || a.BundleVersion != "") && !Version(a.BundleVersion) || (required&fBundleDigest != 0 || a.BundleDigest != "") && !ValidBundleDigestRef(a.BundleDigest), "invalid bundleVersion or bundleDigest"},
 		rule{a.Type == "traffic" && (tr == nil || tr.Percent == nil || outRange(*tr.Percent, 0, 100) || !Name(tr.Gateway) || !Name(tr.StableService) || !Name(tr.CandidateService) || tr.StableService == tr.CandidateService || !isDNS(a.Host, 253, true) || !validPath(a.Path) || tr.Header != nil && (!matchBytes(tr.Header.Name, 63, cAlpha, cAlnum|cDash) || !matchBytes(tr.Header.Value, 128, cPrint, cPrint) || strings.TrimSpace(tr.Header.Value) != tr.Header.Value || c.OneOf(strings.ToLower(tr.Header.Name), "host", "authorization", "cookie", "proxy-authorization"))), "invalid traffic route or header"},
 		rule{a.Type == "drain" && (outRange(a.Seconds, 1, 240) || a.Track != "stable" && a.Track != "candidate") || a.Type == "wait" && outRange(a.Seconds, 1, 86400), "invalid wait or drain duration/track"},
@@ -1091,9 +1091,9 @@ func RestoreOrder(r *v.Run) (result []string) {
 				result = append(result, a.ID)
 				continue
 			}
-			// A newly created blue/green ConfigMap is retained, not deleted.
-			// Its identity check must not block switching back to the old slot.
-			if ch := a.Change; r.Release != nil && r.Release.Strategy == v.StrategyBlueGreen && ch.Created && ch.Resource.Kind == "ConfigMap" {
+			// A newly created blue/green or canary ConfigMap is retained, not deleted.
+			// Its identity check must not block switching traffic back to the old slot.
+			if ch := a.Change; r.Release != nil && c.OneOf(r.Release.Strategy, v.StrategyBlueGreen, v.StrategyCanary) && ch.Created && ch.Resource.Kind == "ConfigMap" {
 				retainedConfigs = append(retainedConfigs, a.ID)
 				continue
 			}

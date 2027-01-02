@@ -734,10 +734,6 @@ func parseCustomHeadersJSON(raw string) (map[string]string, error) {
 	return m, nil
 }
 
-func parseCredFields(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, ver string) (ResolvedCreds, error) {
-	return parseCredFieldsExt(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, "", "", nil, ver)
-}
-
 func parseCredFieldsExt(urlStr, signingSecret, token, caPEM, useSysRoots, allowUnsigned, sigHdr, tsHdr string, customHdrs map[string]string, ver string) (ResolvedCreds, error) {
 	uStr := strings.TrimSpace(urlStr)
 	sign := strings.TrimSpace(signingSecret)
@@ -748,11 +744,12 @@ func parseCredFieldsExt(urlStr, signingSecret, token, caPEM, useSysRoots, allowU
 	if uStr == "" || strings.ContainsAny(uStr, "\r\n\t ") || strings.ContainsAny(sign, "\r\n") || strings.ContainsAny(tok, "\r\n") {
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
-	if sigH != "" && !validWebhookHeaderName(sigH) || tsH != "" && !validWebhookHeaderName(tsH) ||
-		sigH != "" && tsH != "" && strings.EqualFold(sigH, tsH) {
+	effSigH := cmp.Or(sigH, "X-Agentcd-Signature-256")
+	effTsH := cmp.Or(tsH, "X-Agentcd-Timestamp")
+	if !validWebhookHeaderName(effSigH) || !validWebhookHeaderName(effTsH) || strings.EqualFold(effSigH, effTsH) {
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
-	hdrs, herr := validateCustomHeaders(customHdrs, cmp.Or(sigH, "X-Agentcd-Signature-256"), cmp.Or(tsH, "X-Agentcd-Timestamp"))
+	hdrs, herr := validateCustomHeaders(customHdrs, effSigH, effTsH)
 	if herr != nil {
 		return ResolvedCreds{}, ErrSecretUnavailable
 	}
@@ -1075,15 +1072,6 @@ func clampInt(val, lo, hi, def int) int {
 		return def
 	}
 	return max(lo, min(hi, val))
-}
-func DefaultSinks(egress EgressPolicy) map[string]Sink {
-	return map[string]Sink{
-		"feishu":   &FeishuSink{Egress: egress, Now: time.Now},
-		"slack":    &SlackSink{Egress: egress, Now: time.Now},
-		"dingtalk": &DingTalkSink{Egress: egress, Now: time.Now},
-		"wecom":    &WeComSink{Egress: egress, Now: time.Now},
-		"webhook":  &WebhookSink{Egress: egress, Now: time.Now},
-	}
 }
 
 // ---------- Safe Non-Turing-Complete Templates ----------
@@ -1817,6 +1805,14 @@ func (s *WebhookSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
 	}
 	if len(s.Egress.AllowedHosts) > 0 && !hostMatchesList(u.Hostname(), s.Egress.AllowedHosts) {
 		return errors.New("webhook_host_not_allowed")
+	}
+	sigHdr := cmp.Or(strings.TrimSpace(creds.SignatureHeader), "X-Agentcd-Signature-256")
+	tsHdr := cmp.Or(strings.TrimSpace(creds.TimestampHeader), "X-Agentcd-Timestamp")
+	if !validWebhookHeaderName(sigHdr) || !validWebhookHeaderName(tsHdr) || strings.EqualFold(sigHdr, tsHdr) {
+		return errors.New("invalid_webhook_headers")
+	}
+	if _, herr := validateCustomHeaders(creds.CustomHeaders, sigHdr, tsHdr); herr != nil {
+		return errors.New("invalid_webhook_headers")
 	}
 	return nil
 }

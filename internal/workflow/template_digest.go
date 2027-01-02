@@ -592,6 +592,10 @@ func extractLiteralEnv(main map[string]any, versionEnv string) (map[string]strin
 			}
 			val = s
 		}
+		if name == "PATH" || strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "AGENTCD_") || strings.Contains(val, "$(") {
+			coreEnv = append(coreEnv, entry)
+			continue
+		}
 		if isSensitiveEnvName(name) || sensitiveEnvValueRe.MatchString(val) {
 			return nil, Invalid("literal environment variables cannot contain credentials or secret patterns")
 		}

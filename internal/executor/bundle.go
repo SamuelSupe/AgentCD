@@ -14,9 +14,9 @@ import (
 	v "agentcd/api/v1alpha1"
 	c "agentcd/internal/contract"
 	"agentcd/internal/store"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -112,7 +112,7 @@ func normalizeBundleAllocations(manifest, result *obj) {
 		for _, raw := range sliceAt(result, "spec", "volumes") {
 			volume := c.As[M](raw)
 			name := at[string](volume, "name")
-			if !strings.HasPrefix(name, "kube-api-access-") || volume["projected"] == nil ||
+			if !strings.HasPrefix(name, "kube-api-access-") || !isKubeAPIAccessVolume(volume) ||
 				slices.ContainsFunc(sliceAt(manifest, "spec", "volumes"), func(v any) bool { return c.As[M](v)["name"] == name }) {
 				continue
 			}
@@ -120,13 +120,379 @@ func normalizeBundleAllocations(manifest, result *obj) {
 			for _, kind := range []string{"initContainers", "containers", "ephemeralContainers"} {
 				for _, container := range sliceAt(result, "spec", kind) {
 					for _, mount := range at[[]any](c.As[M](container), "volumeMounts") {
-						if m := c.As[M](mount); m["name"] == name {
+						if m := c.As[M](mount); m["name"] == name &&
+							at[string](m, "mountPath") == "/var/run/secrets/kubernetes.io/serviceaccount" &&
+							m["readOnly"] == true {
 							m["name"] = volume["name"]
 						}
 					}
 				}
 			}
 		}
+	}
+}
+
+func isKubeAPIAccessVolume(volume M) bool {
+	if len(volume) != 2 {
+		return false
+	}
+	proj := at[M](volume, "projected")
+	if proj == nil {
+		return false
+	}
+	sources := at[[]any](proj, "sources")
+	if len(sources) == 0 {
+		return false
+	}
+	for _, rawSrc := range sources {
+		src := c.As[M](rawSrc)
+		if len(src) != 1 {
+			return false
+		}
+		if _, ok := src["serviceAccountToken"]; ok {
+			continue
+		}
+		if cm := at[M](src, "configMap"); cm != nil && at[string](cm, "name") == "kube-root-ca.crt" {
+			continue
+		}
+		if da := at[M](src, "downwardAPI"); da != nil {
+			items := at[[]any](da, "items")
+			if len(items) == 0 {
+				return false
+			}
+			ok := true
+			for _, rawItem := range items {
+				it := c.As[M](rawItem)
+				if at[string](at[M](it, "fieldRef"), "fieldPath") != "metadata.namespace" {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func isDeferredQuantityPath(path string) bool {
+	return strings.Contains(path, ".resources.limits.") ||
+		strings.Contains(path, ".resources.requests.") ||
+		strings.HasPrefix(path, ".spec.hard.") ||
+		strings.HasPrefix(path, ".spec.limits[].") ||
+		strings.Contains(path, ".spec.capacity.") ||
+		strings.HasSuffix(path, ".emptyDir.sizeLimit") ||
+		strings.Contains(path, ".spec.overhead.")
+}
+
+func isDeferredExactMapPath(path string) bool {
+	return path == ".data" || path == ".binaryData" || path == ".stringData"
+}
+
+func isDeferredStrictEmptyMapPath(path string) bool {
+	return isDeferredExactMapPath(path) ||
+		strings.HasSuffix(path, ".podSelector") ||
+		strings.HasSuffix(path, ".namespaceSelector") ||
+		strings.HasSuffix(path, ".matchLabels") ||
+		path == ".metadata.annotations" ||
+		path == ".metadata.labels"
+}
+
+func isDeferredEmptyCollection(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	default:
+		return false
+	}
+}
+
+func isPodServiceAccountVolume(item any) bool {
+	m, ok := item.(map[string]any)
+	return ok && m["name"] == "<service-account-volume>"
+}
+
+func toDeferredFloat(x any) (float64, bool) {
+	switch n := x.(type) {
+	case int:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case float64:
+		return n, true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func isFinalizerOnlyFieldsV1(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var root map[string]any
+	if json.Unmarshal(raw, &root) != nil || len(root) == 0 {
+		return false
+	}
+	for k, val := range root {
+		if k != "f:metadata" {
+			return false
+		}
+		meta, ok := val.(map[string]any)
+		if !ok || len(meta) == 0 {
+			return false
+		}
+		for mk := range meta {
+			if mk != "f:finalizers" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func hasForeignDeferredManager(live *obj, fm string) bool {
+	if live == nil {
+		return false
+	}
+	for _, entry := range live.GetManagedFields() {
+		if entry.Subresource == "" && entry.Manager != "" && entry.Manager != fm {
+			if entry.FieldsV1 == nil || !isFinalizerOnlyFieldsV1(entry.FieldsV1.Raw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripUndeclaredKeys(wantMap, gotMap M, keys ...string) {
+	if gotMap == nil {
+		return
+	}
+	for _, k := range keys {
+		if _, declared := wantMap[k]; !declared {
+			delete(gotMap, k)
+		}
+	}
+}
+
+func hasSecurityContextEscalation(sc any) bool {
+	m, ok := sc.(map[string]any)
+	if !ok || len(m) == 0 {
+		return false
+	}
+	for k, val := range m {
+		switch k {
+		case "privileged", "allowPrivilegeEscalation":
+			if b, ok := val.(bool); ok && b {
+				return true
+			}
+		case "runAsNonRoot", "readOnlyRootFilesystem":
+			if b, ok := val.(bool); ok && !b {
+				return true
+			}
+		case "runAsUser":
+			if f, ok := toDeferredFloat(val); ok && f == 0 {
+				return true
+			}
+		case "capabilities":
+			if cm, ok := val.(map[string]any); ok {
+				if adds, ok := cm["add"].([]any); ok && len(adds) > 0 {
+					return true
+				}
+			}
+		case "procMount":
+			if s, ok := val.(string); ok && s != "" && s != "Default" {
+				return true
+			}
+		case "seLinuxOptions", "windowsOptions":
+			if sm, ok := val.(map[string]any); ok && len(sm) > 0 {
+				return true
+			}
+		case "seccompProfile":
+			if sm, ok := val.(map[string]any); ok {
+				if t, _ := sm["type"].(string); t == "Unconfined" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func unexpectedDeferredKey(k string, gv any, path string, isPod bool) bool {
+	if gv == nil || isDeferredEmptyCollection(gv) {
+		return false
+	}
+	if strings.HasSuffix(path, ".securityContext") {
+		return hasSecurityContextEscalation(map[string]any{k: gv})
+	}
+	if path == ".metadata" && k == "annotations" {
+		return true
+	}
+	switch k {
+	case "initContainers", "ephemeralContainers", "env", "envFrom", "command", "args",
+		"externalIPs", "rules", "subjects", "roleRef":
+		return true
+	case "volumes", "volumeMounts":
+		if isPod {
+			if list, ok := gv.([]any); ok {
+				for _, item := range list {
+					if !isPodServiceAccountVolume(item) {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		return true
+	case "hostNetwork", "hostPID", "hostIPC", "automountServiceAccountToken":
+		b, ok := gv.(bool)
+		return ok && b
+	case "serviceAccountName", "serviceAccount":
+		s, ok := gv.(string)
+		if !ok || s == "" {
+			return false
+		}
+		return !(isPod && s == "default")
+	case "imagePullSecrets":
+		return !isPod
+	case "securityContext":
+		return hasSecurityContextEscalation(gv)
+	default:
+		return false
+	}
+}
+
+// deferredManifestPreserved strictly verifies that Kubernetes API defaulting
+// did not mutate submitted values, append slice items (such as sidecars, RBAC
+// rules or subjects), inject keys into data maps, inject security-sensitive
+// fields, or turn explicitly empty restrictive maps/slices into non-empty ones,
+// while tolerating semantic resource quantity canonicalization, omitempty empty
+// collections, and normalized API allocations.
+func deferredManifestPreserved(manifest, preview *obj) bool {
+	if manifest == nil || preview == nil {
+		return false
+	}
+	want := manifest.DeepCopy()
+	norm := preview.DeepCopy()
+	normalizeBundleAllocations(manifest, want)
+	normalizeBundleAllocations(manifest, norm)
+	stripUndeclaredKeys(mapAt(want, "metadata", "annotations"), mapAt(norm, "metadata", "annotations"), opAnnotation)
+	if manifest.GetAPIVersion() == "apps/v1" && manifest.GetKind() == "Deployment" {
+		stripUndeclaredKeys(mapAt(want, "metadata", "annotations"), mapAt(norm, "metadata", "annotations"), "deployment.kubernetes.io/revision")
+	}
+	if manifest.GetAPIVersion() == "batch/v1" && manifest.GetKind() == "Job" {
+		jobLabels := []string{"batch.kubernetes.io/job-name", "job-name", "batch.kubernetes.io/controller-uid", "controller-uid"}
+		stripUndeclaredKeys(mapAt(want, "metadata", "labels"), mapAt(norm, "metadata", "labels"), jobLabels...)
+		stripUndeclaredKeys(mapAt(want, "spec", "selector", "matchLabels"), mapAt(norm, "spec", "selector", "matchLabels"), jobLabels...)
+		stripUndeclaredKeys(mapAt(want, "spec", "template", "metadata", "labels"), mapAt(norm, "spec", "template", "metadata", "labels"), jobLabels...)
+	}
+	isPod := manifest.GetAPIVersion() == "v1" && manifest.GetKind() == "Pod"
+	return matchDeferredValue(want.Object, norm.Object, "", isPod)
+}
+
+func matchDeferredValue(want, got any, path string, isPod bool) bool {
+	if want == nil {
+		return got == nil
+	}
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return false
+		}
+		if len(w) == 0 && isDeferredStrictEmptyMapPath(path) {
+			return len(g) == 0
+		}
+		if isDeferredExactMapPath(path) && len(g) != len(w) {
+			return false
+		}
+		for k, wv := range w {
+			gv, exists := g[k]
+			if !exists {
+				if isDeferredEmptyCollection(wv) {
+					continue
+				}
+				return false
+			}
+			if !matchDeferredValue(wv, gv, path+"."+k, isPod) {
+				return false
+			}
+		}
+		for k, gv := range g {
+			if _, declared := w[k]; !declared && unexpectedDeferredKey(k, gv, path, isPod) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			return false
+		}
+		filtered := g
+		if isPod && (path == ".spec.volumes" || strings.HasSuffix(path, ".volumeMounts")) {
+			if !slices.ContainsFunc(w, isPodServiceAccountVolume) {
+				filtered = make([]any, 0, len(g))
+				for _, item := range g {
+					if !isPodServiceAccountVolume(item) {
+						filtered = append(filtered, item)
+					}
+				}
+			}
+		}
+		if len(w) != len(filtered) {
+			return false
+		}
+		for i := range w {
+			if !matchDeferredValue(w[i], filtered[i], path+"[]", isPod) {
+				return false
+			}
+		}
+		return true
+	case string:
+		if g, ok := got.(string); ok {
+			if w == g {
+				return true
+			}
+			if w != "" && isDeferredQuantityPath(path) {
+				q1, err1 := resource.ParseQuantity(w)
+				q2, err2 := resource.ParseQuantity(g)
+				return err1 == nil && err2 == nil && q1.Cmp(q2) == 0
+			}
+			return false
+		}
+		if _, okG := toDeferredFloat(got); okG && w != "" && isDeferredQuantityPath(path) {
+			q1, err1 := resource.ParseQuantity(w)
+			q2, err2 := resource.ParseQuantity(fmt.Sprint(got))
+			return err1 == nil && err2 == nil && q1.Cmp(q2) == 0
+		}
+		return false
+	case bool:
+		g, ok := got.(bool)
+		return ok && w == g
+	default:
+		if fa, okA := toDeferredFloat(want); okA {
+			if fb, okB := toDeferredFloat(got); okB {
+				return fa == fb
+			}
+			if gs, okG := got.(string); okG && isDeferredQuantityPath(path) {
+				q1, err1 := resource.ParseQuantity(fmt.Sprint(want))
+				q2, err2 := resource.ParseQuantity(gs)
+				return err1 == nil && err2 == nil && q1.Cmp(q2) == 0
+			}
+			return false
+		}
+		return v.JSONEqual(want, got)
 	}
 }
 
@@ -1324,6 +1690,9 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 				}
 				// The prerequisite is active now. The reviewed manifest allows
 				// API defaults, but not a rewrite of the submitted values.
+				if live != nil && hasForeignDeferredManager(live, fm) {
+					return summary, drift(res(vg.Kind, name), "unexpected field manager modified the deferred manifest before recovery")
+				}
 				probe := m.DeepCopy()
 				if live != nil {
 					probe.SetUID(live.GetUID())
@@ -1332,7 +1701,7 @@ func (k *Kubernetes) applyBundle(ctx context.Context, bundle v.ManifestBundle, v
 				if err != nil {
 					return summary, err
 				}
-				if live != nil && uid(preview) != uid(live) || !equality.Semantic.DeepDerivative(m.Object, preview.Object) {
+				if live != nil && (uid(preview) != uid(live) || !deferredManifestPreserved(m, live)) || !deferredManifestPreserved(m, preview) {
 					return summary, drift(res(vg.Kind, name), "admission changed the deferred manifest")
 				}
 				normalizeBundleAllocations(m, preview)

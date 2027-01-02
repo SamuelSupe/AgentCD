@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-VERSION ?= 1.2.2
+VERSION ?= 1.2.3
 IMAGE ?= agentcd:$(VERSION)
 GO ?= go
 BUILD := $(GO) build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$(VERSION)"

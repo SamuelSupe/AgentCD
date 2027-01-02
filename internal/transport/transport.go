@@ -133,10 +133,42 @@ func bearerToken(r *http.Request) (string, bool) {
 func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTripper, port string) http.Handler {
 	local, hop, cachedHost, cachedExp := s.Handler(), "X-Agentcd-Relayed", "", time.Time{}
 	var mu sync.Mutex
+	var inflight chan struct{}
 	unavail := func(w http.ResponseWriter, r *http.Request, reset bool) {
 		contract.DoIf(reset, func() { mu.Lock() }, func() { cachedHost, cachedExp = "", time.Time{} }, func() { mu.Unlock() })
 		w.Header().Set("Retry-After", "2")
 		failure(w, r, v.Err(503, "RECOVERING", "leader unavailable, retry with the original request ID"))
+	}
+	lookupPeer := func(ctx context.Context) string {
+		for {
+			mu.Lock()
+			if !cachedExp.IsZero() && time.Now().Before(cachedExp) {
+				h := cachedHost
+				mu.Unlock()
+				return h
+			}
+			waitCh := inflight
+			if waitCh == nil {
+				waitCh = make(chan struct{})
+				inflight = waitCh
+				mu.Unlock()
+				lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				h := term.Peer(lctx)
+				cancel()
+				mu.Lock()
+				cachedHost, cachedExp = h, time.Now().Add(peerCacheTTL)
+				inflight = nil
+				close(waitCh)
+				mu.Unlock()
+				return h
+			}
+			mu.Unlock()
+			select {
+			case <-waitCh:
+			case <-ctx.Done():
+				return ""
+			}
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		active, path := term.Active(), r.URL.Path
@@ -152,14 +184,7 @@ func (s *Server) HA(standby context.Context, term Leadership, peers http.RoundTr
 		}
 		host := ""
 		if path != "/leaderz" && standby.Err() == nil && peers != nil && len(r.Header.Values(hop)) == 0 {
-			mu.Lock()
-			if host = cachedHost; host == "" || !time.Now().Before(cachedExp) {
-				mu.Unlock()
-				host = term.Peer(r.Context())
-				mu.Lock()
-				cachedHost, cachedExp = host, time.Now().Add(peerCacheTTL)
-			}
-			mu.Unlock()
+			host = lookupPeer(r.Context())
 		}
 		if host == "" {
 			unavail(w, r, false)

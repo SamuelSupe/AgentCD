@@ -275,7 +275,7 @@ spec:
 ### 不可变 OCI 清单包与分层顺序
 
 1. **CI 渲染与登记**：在 CI 中完成 Helm/Kustomize/YAML 渲染并推送为 OCI 制品（支持 YAML、JSON、`.tar`、`.tar.gz`、`.tgz`），通过 `agentctl bundle register` 登记不可变 `@sha256:` 摘要。
-2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.2` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群（支持同包内新增 Namespace/CRD 与依赖对象的延迟 dry-run 预览）。
+2. **SSA `dryRun=All` 预览**：`agentctl bundle plan shop/infra --bundle-version v1.2.3` 只读校验命名空间范围、`allowedGVKs` 与 `ResourceBinding` 排他归属，不改动集群（支持同包内新增 Namespace/CRD 与依赖对象的延迟 dry-run 预览）。
 3. **确定性分层应用与逆序清理**：`bundle_submit` 按固定依赖层级顺序应用——`Namespace`/`CRD`（启用 `waitReady` 且存在后续对象时先等待就绪并刷新 `RESTMapper`）→ RBAC（`ServiceAccount`/`Role`/`ClusterRole` → 绑定）→ `ConfigMap`/`SecretStore`/`ClusterSecretStore`/`StorageClass`/`Quota` → `ExternalSecret` → `Service`/`PDB`/`NetworkPolicy` → `Gateway`/`HTTPRoute`/`GRPCRoute`/`ReferenceGrant`/`Ingress` → 工作负载；手动清理严格按逆序执行。
 
 ### 就绪检查、手动清理与硬性禁区

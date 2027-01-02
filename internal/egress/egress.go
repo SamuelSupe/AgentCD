@@ -20,18 +20,22 @@ import (
 var (
 	// Non-link-local cloud metadata endpoints (169.254.169.254 / fe80::/10 are
 	// already rejected unconditionally by IsLinkLocalUnicast).
-	awsIPv6IMDS     = netip.MustParseAddr("fd00:ec2::254")
-	alibabaIPv4IMDS = netip.MustParseAddr("100.100.100.200")
-	ipv4Broadcast   = netip.MustParseAddr("255.255.255.255")
-	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	awsIPv6IMDS          = netip.MustParseAddr("fd00:ec2::254")
+	alibabaIPv4IMDS      = netip.MustParseAddr("100.100.100.200")
+	ipv4Broadcast        = netip.MustParseAddr("255.255.255.255")
+	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
+	ipv4CompatiblePrefix = netip.MustParsePrefix("::/96")
 
 	alwaysBlockedPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("192.88.99.0/24"),
+		netip.MustParsePrefix("::ffff:0:0:0/96"),
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("64:ff9b:1::/48"),
 		netip.MustParsePrefix("100::/64"),
 		netip.MustParsePrefix("2001::/32"),
 		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("fec0::/10"),
 	}
 	privateSpecialPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("192.0.0.0/24"),
@@ -130,6 +134,7 @@ func (p Policy) CheckIP(ip netip.Addr, allowPrivate bool) error {
 	ip = ip.Unmap()
 	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
 		ip == awsIPv6IMDS || ip == alibabaIPv4IMDS || ip == ipv4Broadcast ||
+		(ipv4CompatiblePrefix.Contains(ip) && !ip.IsLoopback()) ||
 		ipInPrefixes(ip, alwaysBlockedPrefixes) || ipInPrefixes(ip, p.BlockedPrefixes) {
 		return errors.New("egress_blocked_ip")
 	}
@@ -164,7 +169,7 @@ func (p Policy) DialContext(allowPrivate bool) func(ctx context.Context, network
 		}
 		var ips []netip.Addr
 		if parsed, perr := netip.ParseAddr(host); perr == nil {
-			ips = []netip.Addr{parsed.Unmap()}
+			ips = []netip.Addr{parsed}
 		} else {
 			resolved, lerr := resolver.LookupIPAddr(ctx, host)
 			if lerr != nil || len(resolved) == 0 {
@@ -172,12 +177,14 @@ func (p Policy) DialContext(allowPrivate bool) func(ctx context.Context, network
 			}
 			ips = make([]netip.Addr, 0, len(resolved))
 			for _, r := range resolved {
-				if addrIP, ok := netip.AddrFromSlice(r.IP); ok {
-					if r.Zone != "" {
-						addrIP = addrIP.WithZone(r.Zone)
-					}
-					ips = append(ips, addrIP.Unmap())
+				addrIP, ok := netip.AddrFromSlice(r.IP)
+				if !ok {
+					return nil, errors.New("egress_blocked_ip")
 				}
+				if r.Zone != "" {
+					addrIP = addrIP.WithZone(r.Zone)
+				}
+				ips = append(ips, addrIP)
 			}
 			if len(ips) == 0 {
 				return nil, errors.New("egress_dns_failed")
@@ -190,7 +197,7 @@ func (p Policy) DialContext(allowPrivate bool) func(ctx context.Context, network
 		}
 		var lastErr error
 		for _, ip := range ips {
-			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 			if derr == nil {
 				return conn, nil
 			}

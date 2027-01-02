@@ -1,5 +1,15 @@
 # AgentCD 验收记录
 
+## 1.2.3 正确性、稳定性与安全性深度加固
+
+1.2.3 在 1.2.2 基础上完成第四轮与第五轮全代码库正确性、稳定性与安全性深度审查与修复（共 63 项修复，清理历史死代码并新增 17 组回归测试集，覆盖控制器、执行器、策略、工作流、通知、镜像仓库、SSRF 出站、Feature Flags、HTTP 传输、契约与 CLI）：
+
+- **有状态工作负载、Operator CR 与 ManifestBundle 加固**：`verifyStatefulAdvance` 从 `statefulPatch` 记录恢复补丁前 `envFrom` 以消除 StatefulSet 变更 ConfigMap 时的分区误判，同时保留 Pod 漂移拦截；`daemonPods` 过滤 `Failed`/`Succeeded` 终态 Pod；`ManifestBundle` `DeferredDryRun` 兼容真实集群默认字段（`omitempty` 空集合、Service 零值分配、`opAnnotation`、Job 自动标签与数值资源量）并严格拦截 Webhook 注入未声明安全敏感字段及伪造 `kube-api-access-*` 卷；`hasForeignDeferredManager` 改为解析 `FieldsV1` 仅允许纯 finalizer 控制器；`CheckRestore` 支持真实缺失前像的 Operator CR 回滚；禁止 `versionPath` 模式配置 `artifactPolicy`；并为 `podOwners`、`Observe` 与 `listStatefulPVCs` 补齐分页/直查保护。
+- **控制器稳定性、并发与容错加固**：待处理 `ManifestBundle` `ChangeRequest` 遇 5xx/仓库不可达时不再导致 `Recover()` 启动崩溃循环或 `reconcile()` 饥饿（新增 15s 单请求超时与 1s–60s 指数退避）；`Compact()` 孤立 Revision 回收移除跨 RPC 的全局 `globalMu.Lock()`，并在 `Submit()` 获取锁后检测 `ctx.Err()` 避免幽灵 pending；`worker()` 遇 `STATE_LIMIT`/413/422 时裁剪载荷重试且对永久 4xx 退出防死循环；`PatrolBundle` 改为 `store.Walk` 后 4 并发带超时执行并独立维护应用/清单包计划时间；修复 `deliverPolicyEvent` 日志裁剪后的 `Ack` 回退、`recordTransitions` 同长度替换投票遗漏、`runActions` 与门禁校验对齐、`inboxWatch` 突发广播合并冷却，以及 HA 备节点负缓存单飞合并。
+- **人工治理、出站防护、镜像仓库与 CLI 安全加固**：`enforceHumanCommand` 对已认证人类直通放行，确保目标声明异常时不阻塞人工紧急暂停/取消/回退；消除跨目标 `SourceRunID` 探测与 `targetApprovalPolicy` 删除 TOCTOU；补齐 `RequireHuman` 下独立 `Required()==0` 与委托态（`runId != ""`）变更类 `operation_submit` 的审批/时间窗/证据校验；加固模板 `readonlySecretMounts` 与执行劫持环境变量摘要校验；收紧 Registry Bearer Challenge 禁止自带 query 参数、限制 token 缓存与并发上限、设置 `MaxResponseHeaderBytes` 并清理 `VerifyOnly` 连接；加固通知通道密钥校验与共享 SSRF 校验；并为 `agentctl discover` 增加镜像合法性校验、终端草稿 ANSI/Bidi 净化与 `os.OpenRoot` 防符号链接写入，为 `agentctl review` 增加跨目标 `--run-id` 拦截。
+
+在 OrbStack（Linux ARM64，Go 1.27.5）中完成了 `bash -n deploy/install.sh`、`make fmt`、`make check`、`go vet -tags=integration ./...`、全部 20 个 Go 包的 `go test -count=1 -race ./...`，以及 `make site-check` 和 `make package-all`（校验 15 个默认工具、51 个全量工具、50 个 HTTP 操作、12 类 CRD 及全部 14 个发行产物的 SHA-256 摘要）。
+
 ## 1.2.2 生态泛化与正确性加固
 
 1.2.2 在保持 `v1alpha1` 向后兼容的前提下，将多处特化控制面设计泛化为更通用的生态能力，并同步完成面向有状态交付、`ManifestBundle` 准入与通知/请求恢复的第三轮正确性加固：

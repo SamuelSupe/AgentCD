@@ -522,11 +522,11 @@ func (k *Kubernetes) verifyDeploymentTemplate(ctx context.Context, t *Task, dep 
 		}
 	}
 	if undo := t.Undo; undo != nil {
-		// An in-place undo restores the old image without restoring probe or
-		// reviewed template fields. Do not start that image with externally
-		// changed fields. Deleting a newly created slot already checks its full fingerprint.
-		if !undo.Created && undo.Resource.Kind == "Deployment" &&
-			(ref.Template.Policy.ExecStartupProbe != nil || ref.Template.ReviewedDigest != "" || ref.Template.HasExecStartupProbe) {
+		// An in-place undo restores the old image without restoring probe,
+		// read-only Secret mounts or reviewed template fields. Do not start that
+		// image with externally changed fields. Deleting a newly created slot
+		// already checks its full fingerprint.
+		if !undo.Created && undo.Resource.Kind == "Deployment" {
 			k.verifyTemplate(ctx, t.Target, ref, undo.Container, dep, nil, nil, nil)
 		}
 	} else if t.Action.Type == "deploy" {

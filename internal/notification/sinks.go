@@ -52,6 +52,213 @@ type (
 
 func escSlack(s string, maxLen int) string { return slackMDEscaper.Replace(cleanText(s, maxLen)) }
 
+// truncateSlackMrkdwn bounds an already-escaped Slack mrkdwn string to maxRunes
+// without splitting an HTML entity (&amp;, &lt;, &gt;).
+func truncateSlackMrkdwn(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	cut := 0
+	for count := 0; cut < len(s) && count < maxRunes; count++ {
+		_, size := utf8.DecodeRuneInString(s[cut:])
+		cut += size
+	}
+	out := s[:cut]
+	// Never leave a partial entity (&amp;, &lt;, &gt;) at the end of the string.
+	if amp := strings.LastIndexByte(out, '&'); amp >= 0 && amp >= len(out)-5 {
+		tail := out[amp:]
+		if tail != "&amp;" && tail != "&lt;" && tail != "&gt;" && !strings.ContainsAny(tail, " \n;") {
+			out = out[:amp]
+		}
+	}
+	return out
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func formatSlackGenericLines(rc RenderContext, banner string) []string {
+	ev := rc.Event
+	md := []string{
+		"*" + escSlack(banner, 200) + "*",
+		fmt.Sprintf("*Cluster:* %s  |  *Target:* `%s`", escSlack(rc.Cluster, 64), escSlack(rc.Target.String(), 128)),
+		fmt.Sprintf("*Event:* `%s`  |  *Status:* %s", escSlack(ev.Type, 64), escSlack(cmp.Or(ev.Status, "-"), 48)),
+	}
+	if ev.RunID != "" {
+		line := fmt.Sprintf("*Run ID:* `%s`", escSlack(ev.RunID, 80))
+		if ev.ExternalTaskID != "" {
+			line += fmt.Sprintf("  |  *Task:* `%s`", escSlack(ev.ExternalTaskID, 128))
+		}
+		md = append(md, line)
+	}
+	if ev.Version != "" {
+		md = append(md, fmt.Sprintf("*Version:* `%s`", escSlack(ev.Version, 64)))
+	}
+	if ev.Summary != nil {
+		s := ev.Summary
+		if s.TrafficPercent != nil {
+			md = append(md, fmt.Sprintf("*Traffic:* %d%%", *s.TrafficPercent))
+		}
+		if s.Resource != "" {
+			md = append(md, fmt.Sprintf("*Resource:* `%s`", escSlack(s.Resource, 128)))
+		}
+		if s.Image != "" {
+			md = append(md, fmt.Sprintf("*Image:* `%s`", escSlack(s.Image, 160)))
+		}
+		if s.BundleVersion != "" {
+			md = append(md, fmt.Sprintf("*Bundle Version:* `%s`", escSlack(s.BundleVersion, 64)))
+		}
+		if s.BundleDigest != "" {
+			md = append(md, fmt.Sprintf("*Bundle Digest:* `%s`", escSlack(s.BundleDigest, 160)))
+		}
+		if s.DataCompatibility != "" {
+			md = append(md, fmt.Sprintf("*DataCompatibility:* `%s`", escSlack(s.DataCompatibility, 32)))
+		}
+		if s.Template != "" {
+			md = append(md, fmt.Sprintf("*Template:* `%s`", escSlack(s.Template, 64)))
+		}
+		if s.SourceRunID != "" {
+			md = append(md, fmt.Sprintf("*Source Run:* `%s`", escSlack(s.SourceRunID, 80)))
+		}
+	}
+	if ev.StepID != "" {
+		stepLine := fmt.Sprintf("*Step:* `%s`", escSlack(ev.StepID, 64))
+		if ev.Deadline != nil {
+			stepLine += fmt.Sprintf("  |  *Deadline:* %s", ev.Deadline.UTC().Format(time.RFC3339))
+		}
+		md = append(md, stepLine)
+	}
+	if ev.Code != "" {
+		md = append(md, fmt.Sprintf("*Code:* `%s`", escSlack(ev.Code, 64)))
+	}
+	return md
+}
+
+func formatSlackDualPanelLines(rc RenderContext, banner string, dp dualPanelData) (gtText, aiText string) {
+	gt := dp.GroundTruth
+	str := func(m map[string]any, k string) string {
+		s, _ := m[k].(string)
+		return s
+	}
+	gtLines := []string{
+		"*" + escSlack(banner, 200) + "*",
+		"*[Panel 1] Control-Plane Ground Truth (Immutable)*",
+		fmt.Sprintf("*Cluster:* %s  |  *Target:* `%s`", escSlack(str(gt, "cluster"), 64), escSlack(str(gt, "target"), 128)),
+	}
+	var wlParts []string
+	if wk := str(gt, "workloadKind"); wk != "" {
+		wlParts = append(wlParts, "*Workload:* `"+escSlack(wk, 48)+"`")
+	}
+	if res := str(gt, "resource"); res != "" {
+		wlParts = append(wlParts, "*Resource:* `"+escSlack(res, 128)+"`")
+	}
+	if uid := str(gt, "targetUid"); uid != "" {
+		wlParts = append(wlParts, "*UID:* `"+escSlack(uid, 80)+"`")
+	}
+	if len(wlParts) > 0 {
+		gtLines = append(gtLines, strings.Join(wlParts, "  |  "))
+	}
+	gtLines = append(gtLines, fmt.Sprintf("*Event:* `%s`  |  *Status:* %s", escSlack(str(gt, "eventType"), 64), escSlack(cmp.Or(str(gt, "status"), "-"), 48)))
+	var idParts []string
+	if runID := str(gt, "runId"); runID != "" {
+		idParts = append(idParts, "*Run ID:* `"+escSlack(runID, 80)+"`")
+	}
+	if ver := str(gt, "version"); ver != "" {
+		idParts = append(idParts, "*Version:* `"+escSlack(ver, 64)+"`")
+	}
+	if len(idParts) > 0 {
+		gtLines = append(gtLines, strings.Join(idParts, "  |  "))
+	}
+	if dig := str(gt, "exactDigest"); dig != "" {
+		gtLines = append(gtLines, fmt.Sprintf("*Exact Digest:* `%s`", escSlack(dig, 200)))
+	}
+	if diffs, ok := gt["diffSummary"].([]string); ok && len(diffs) > 0 {
+		var clean []string
+		for _, d := range diffs[:min(len(diffs), 8)] {
+			clean = append(clean, "`"+escSlack(d, 140)+"`")
+		}
+		gtLines = append(gtLines, "*Managed Diff:* "+strings.Join(clean, "; "))
+	}
+	if dc := str(gt, "dataCompatibility"); dc != "" {
+		if fwd, _ := gt["forwardOnlyWarning"].(bool); fwd {
+			gtLines = append(gtLines, "*DataCompatibility:* :warning: *FORWARD-ONLY* (`forwardOnly` — irreversible data; auto-rollback forbidden, freeze on anomaly)")
+		} else {
+			gtLines = append(gtLines, fmt.Sprintf("*DataCompatibility:* `%s`", escSlack(dc, 32)))
+		}
+	}
+	if pw := str(gt, "partitionOrWave"); pw != "" {
+		gtLines = append(gtLines, fmt.Sprintf("*Partition / Wave:* `%s`", escSlack(pw, 80)))
+	}
+	if rh, _ := gt["requireHuman"].(bool); rh {
+		gtLines = append(gtLines, "*Human Gate:* `requireHuman=true` (ServiceAccounts blocked)")
+	}
+	if hooks, ok := gt["hookEvidence"].([]map[string]any); ok && len(hooks) > 0 {
+		var hParts []string
+		for _, h := range hooks[:min(len(hooks), 6)] {
+			seg := fmt.Sprintf("%s=%s", escSlack(cmp.Or(str(h, "stage"), "hook"), 32), escSlack(cmp.Or(str(h, "outcome"), "-"), 32))
+			if tmpl := str(h, "template"); tmpl != "" {
+				seg += "(" + escSlack(tmpl, 48) + ")"
+			}
+			if sum := str(h, "summary"); sum != "" {
+				seg += ": " + escSlack(sum, 120)
+			}
+			hParts = append(hParts, seg)
+		}
+		gtLines = append(gtLines, "*Hook Snapshot Evidence (fail-closed):* "+strings.Join(hParts, "; "))
+	}
+	var wParts []string
+	if win := str(gt, "utcWindow"); win != "" {
+		seg := "*UTC Window:* " + escSlack(win, 48)
+		if rem := str(gt, "remainingWindow"); rem != "" {
+			seg += " (" + escSlack(rem, 24) + " left)"
+		}
+		wParts = append(wParts, seg)
+	}
+	if dl := str(gt, "remainingDeadline"); dl != "" {
+		wParts = append(wParts, "*Deadline:* "+escSlack(dl, 64))
+	}
+	if len(wParts) > 0 {
+		gtLines = append(gtLines, strings.Join(wParts, "  |  "))
+	}
+	if rc.Event.Code != "" {
+		gtLines = append(gtLines, fmt.Sprintf("*Code:* `%s`", escSlack(rc.Event.Code, 64)))
+	}
+
+	ai := dp.AIAssessment
+	aiSubj, aiRec, aiSum := str(ai, "subject"), str(ai, "recommendation"), str(ai, "summary")
+	aiRefs, _ := ai["evidenceRefs"].([]string)
+	aiLines := []string{"*[Panel 2] AI Agent Assessment — verify independently*"}
+	if aiSubj == "" && aiRec == "" && aiSum == "" && len(aiRefs) == 0 {
+		aiLines = append(aiLines, "_No AI agent assessment attached yet._")
+	} else {
+		if aiSubj != "" {
+			aiLines = append(aiLines, fmt.Sprintf("*Agent Subject:* `%s`", escSlack(aiSubj, 128)))
+		}
+		if aiRec != "" {
+			aiLines = append(aiLines, fmt.Sprintf("*Recommendation:* `%s`", escSlack(aiRec, 32)))
+		}
+		if aiSum != "" {
+			aiLines = append(aiLines, fmt.Sprintf("*Summary:* %s", escSlack(aiSum, 512)))
+		}
+		if len(aiRefs) > 0 {
+			var refs []string
+			for _, ref := range aiRefs[:min(len(aiRefs), 8)] {
+				refs = append(refs, "`"+escSlack(ref, 256)+"`")
+			}
+			aiLines = append(aiLines, "*Evidence Refs:* "+strings.Join(refs, ", "))
+		}
+	}
+	return truncateSlackMrkdwn(strings.Join(gtLines, "\n"), 3000), truncateSlackMrkdwn(strings.Join(aiLines, "\n"), 3000)
+}
+
 func formatIMTitleAndFooter(rc RenderContext) (title, banner, footer string) {
 	ev := rc.Event
 	_, banner = eventVerificationBanner(ev)
@@ -208,15 +415,14 @@ func renderSlackPayload(rc RenderContext) map[string]any {
 	})
 	if isDualPanelEvent(rc) {
 		dp := buildDualPanelData(rc)
-		gtText := "*" + escSlack(banner, 200) + "*\n" + escSlack(strings.Join(dp.GTLines, "\n"), 2400)
-		aiText := escSlack(strings.Join(dp.AILines, "\n"), 2400)
+		gtText, aiText := formatSlackDualPanelLines(rc, banner, dp)
 		blocks = append(blocks,
 			map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": gtText}},
 			map[string]any{"type": "divider"},
 			map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": aiText}},
 		)
 	} else {
-		body := escSlack(strings.Join(formatGenericMDLines(rc, banner), "\n"), 2800)
+		body := truncateSlackMrkdwn(strings.Join(formatSlackGenericLines(rc, banner), "\n"), 3000)
 		blocks = append(blocks, map[string]any{
 			"type": "section",
 			"text": map[string]any{"type": "mrkdwn", "text": body},
@@ -279,9 +485,9 @@ func (s *DingTalkSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
 	if u.EscapedPath() != u.Path || u.Path != DingTalkPath {
 		return errors.New("invalid_dingtalk_path")
 	}
-	q := u.Query()
+	q, qerr := url.ParseQuery(u.RawQuery)
 	tok := q.Get("access_token")
-	if tok == "" || len(q["access_token"]) != 1 || strings.ContainsAny(tok, " \t\r\n/\\") {
+	if qerr != nil || len(q) != 1 || tok == "" || len(q["access_token"]) != 1 || strings.ContainsAny(tok, " \t\r\n/\\") {
 		return errors.New("invalid_dingtalk_token")
 	}
 	if creds.SigningSecret == "" && !creds.AllowUnsigned {
@@ -396,9 +602,9 @@ func (s *WeComSink) ValidateURL(u *url.URL, creds ResolvedCreds) error {
 	if u.EscapedPath() != u.Path || u.Path != WeComPath {
 		return errors.New("invalid_wecom_path")
 	}
-	q := u.Query()
+	q, qerr := url.ParseQuery(u.RawQuery)
 	key := q.Get("key")
-	if key == "" || len(q["key"]) != 1 || strings.ContainsAny(key, " \t\r\n/\\") {
+	if qerr != nil || len(q) != 1 || key == "" || len(q["key"]) != 1 || strings.ContainsAny(key, " \t\r\n/\\") {
 		return errors.New("invalid_wecom_key")
 	}
 	if _, ok := imHostAllowed(u.Hostname(), DefaultWeComHosts, s.Egress, creds); !ok {
@@ -412,7 +618,7 @@ func renderWeComPayload(rc RenderContext) map[string]any {
 	if rc.Template == "summary" {
 		return map[string]any{
 			"msgtype": "text",
-			"text":    map[string]any{"content": strings.Join(formatPlainSummaryLines(rc, title, banner, footer), "\n")},
+			"text":    map[string]any{"content": truncateUTF8Bytes(strings.Join(formatPlainSummaryLines(rc, title, banner, footer), "\n"), 2000)},
 		}
 	}
 	var lines []string
@@ -427,14 +633,7 @@ func renderWeComPayload(rc RenderContext) map[string]any {
 		lines = append(lines, formatGenericMDLines(rc, banner)...)
 	}
 	lines = append(lines, "> "+escLark(footer, 200))
-	content := strings.Join(lines, "\n")
-	if len(content) > 4000 {
-		cut := 4000
-		for cut > 0 && !utf8.RuneStart(content[cut]) {
-			cut--
-		}
-		content = content[:cut]
-	}
+	content := truncateUTF8Bytes(strings.Join(lines, "\n"), 4000)
 	return map[string]any{
 		"msgtype":  "markdown",
 		"markdown": map[string]any{"content": content},

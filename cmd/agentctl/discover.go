@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	v "agentcd/api/v1alpha1"
 	"agentcd/internal/workflow"
@@ -319,6 +320,14 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 	}
 
 	// Classify Deployments.
+	existingDeploys := make(map[string]bool, len(deploys.Items))
+	for _, d := range deploys.Items {
+		existingDeploys[d.Name] = true
+	}
+	existingSvcs := make(map[string]bool, len(svcByName))
+	for name := range svcByName {
+		existingSvcs[name] = true
+	}
 	for _, d := range deploys.Items {
 		svcs := workloadServices["Deployment/"+d.Name]
 		res := classifyDeployment(d, svcs, svcTargets, hpaByTarget["Deployment/"+d.Name])
@@ -352,7 +361,7 @@ func ScanNamespace(ctx context.Context, cs kubernetes.Interface, namespace, cont
 		report.Resources = append(report.Resources, res)
 		if res.Readiness != "red" {
 			appName := claimApp(d.Name, "-deploy")
-			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, appName, d, svcs, res.Autoscaling, hpa)...)
+			report.Drafts = append(report.Drafts, buildDeploymentDrafts(namespace, controlPlaneNS, appName, d, svcs, res.Autoscaling, hpa, existingDeploys, existingSvcs)...)
 		}
 	}
 
@@ -442,10 +451,10 @@ func detectExternalManagers(meta metav1.ObjectMeta) externalManagers {
 		"helm.toolkit.fluxcd.io/namespace",
 	} {
 		if val, ok := meta.Labels[k]; ok && val != "" {
-			out.fluxMarkers = append(out.fluxMarkers, "label:"+k+"="+val)
+			out.fluxMarkers = append(out.fluxMarkers, "label:"+k+"="+sanitizeTerminal(val, 128))
 		}
 		if val, ok := meta.Annotations[k]; ok && val != "" {
-			out.fluxMarkers = append(out.fluxMarkers, "annotation:"+k+"="+val)
+			out.fluxMarkers = append(out.fluxMarkers, "annotation:"+k+"="+sanitizeTerminal(val, 128))
 		}
 	}
 	if len(out.fluxMarkers) > 0 {
@@ -454,11 +463,11 @@ func detectExternalManagers(meta metav1.ObjectMeta) externalManagers {
 	}
 	for _, k := range []string{"meta.helm.sh/release-name", "meta.helm.sh/release-namespace"} {
 		if val, ok := meta.Annotations[k]; ok && val != "" {
-			out.helmMarkers = append(out.helmMarkers, "annotation:"+k+"="+val)
+			out.helmMarkers = append(out.helmMarkers, "annotation:"+k+"="+sanitizeTerminal(val, 128))
 		}
 	}
 	if val, ok := meta.Labels["app.kubernetes.io/managed-by"]; ok && strings.EqualFold(val, "Helm") {
-		out.helmMarkers = append(out.helmMarkers, "label:app.kubernetes.io/managed-by="+val)
+		out.helmMarkers = append(out.helmMarkers, "label:app.kubernetes.io/managed-by="+sanitizeTerminal(val, 128))
 	}
 	if len(out.helmMarkers) > 0 {
 		out.helm = true
@@ -524,6 +533,59 @@ func podVolumesSummary(spec corev1.PodSpec) (pvcs []string, hostPaths []string) 
 	slices.Sort(pvcs)
 	slices.Sort(hostPaths)
 	return pvcs, hostPaths
+}
+
+func validDiscoverImage(img string) bool {
+	if img == "" || len(img) > 512 || strings.Contains(img, "*") {
+		return false
+	}
+	for _, r := range img {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff ||
+			r == 0x2028 || r == 0x2029 {
+			return false
+		}
+	}
+	return workflow.Repository(imageRepository(img))
+}
+
+func appendInvalidImageFindings(dst *[]DiscoverFinding, spec corev1.PodSpec) {
+	for _, c := range spec.Containers {
+		if !validDiscoverImage(c.Image) {
+			*dst = append(*dst, DiscoverFinding{
+				Severity: "blocker", Code: "INVALID_IMAGE_REF",
+				Message: fmt.Sprintf("container %q has invalid or unsafe image reference %q", c.Name, sanitizeTerminal(c.Image, 128)),
+			})
+		}
+	}
+}
+
+func safeDraftImageAndRepo(img string) (string, string) {
+	repo := imageRepository(img)
+	if !validDiscoverImage(img) || !workflow.Repository(repo) {
+		return "registry.example.org/app@sha256:REPLACE_WITH_DIGEST", "registry.example.org/app"
+	}
+	return img, repo
+}
+
+func sanitizeTerminalMultiline(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' {
+			b.WriteRune(r)
+			continue
+		}
+		if r == '\r' || r == 0x2028 || r == 0x2029 ||
+			r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			r == 0x061c || r == 0x200e || r == 0x200f ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func podImages(spec corev1.PodSpec) (all []string, mutable []string) {
@@ -597,6 +659,7 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 			Message: "Deployment pod template defines zero containers",
 		})
 	}
+	appendInvalidImageFindings(&res.Findings, d.Spec.Template.Spec)
 	if d.Spec.Selector != nil && len(d.Spec.Selector.MatchExpressions) > 0 {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "warning", Code: "SELECTOR_MATCH_EXPRESSIONS",
@@ -679,8 +742,20 @@ func classifyDeployment(d appsv1.Deployment, svcs []corev1.Service, svcTargets m
 					Message: fmt.Sprintf("Service %q is not a valid DNS-1123 label required by DeliveryApplication", svc.Name),
 				})
 			}
+			if serviceHasNonTCPPort(svc) {
+				res.Findings = append(res.Findings, DiscoverFinding{
+					Severity: "warning", Code: "NON_TCP_SERVICE_PORT",
+					Message: fmt.Sprintf("Service %s exposes non-TCP port(s); blueGreen supports TCP ports only", svc.Name),
+				})
+			}
 		}
 		eligible := eligibleDeploymentServices(svcs)
+		if len(eligible) == 0 {
+			res.Findings = append(res.Findings, DiscoverFinding{
+				Severity: "warning", Code: "NO_ELIGIBLE_SERVICE",
+				Message: fmt.Sprintf("none of the matching Services for Deployment %s are eligible for blueGreen adoption", d.Name),
+			})
+		}
 		if len(eligible) > workflow.MaxServices {
 			res.Findings = append(res.Findings, DiscoverFinding{
 				Severity: "warning", Code: "TOO_MANY_SERVICES",
@@ -757,6 +832,7 @@ func classifyStatefulSet(s appsv1.StatefulSet, svcByName map[string]corev1.Servi
 			Message: fmt.Sprintf("StatefulSet serviceName %q is not a valid DNS-1123 label required by AgentCD", s.Spec.ServiceName),
 		})
 	}
+	appendInvalidImageFindings(&res.Findings, s.Spec.Template.Spec)
 	if owner := controllerOwner(s.ObjectMeta); owner != nil {
 		res.RecommendedTrack = "DeliveryApplication(CustomResource)"
 		res.Strategy = "operator"
@@ -856,6 +932,7 @@ func classifyDaemonSet(ds appsv1.DaemonSet) DiscoverResource {
 			Message: fmt.Sprintf("DaemonSet name %q is not a valid DNS-1123 label required by AgentCD", ds.Name),
 		})
 	}
+	appendInvalidImageFindings(&res.Findings, ds.Spec.Template.Spec)
 	if owner := controllerOwner(ds.ObjectMeta); owner != nil {
 		res.Findings = append(res.Findings, DiscoverFinding{
 			Severity: "blocker", Code: "CONTROLLER_OWNED",
@@ -1206,9 +1283,9 @@ func collectDeploymentPorts(d appsv1.Deployment, container string, cPort int32, 
 	return ports, svcPortNames, conflicts
 }
 
-func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler) []DiscoverDraft {
+func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs []corev1.Service, scaler *v.Autoscaling, hpa *autoscalingv2.HorizontalPodAutoscaler, existingDeploys, existingSvcs map[string]bool) []DiscoverDraft {
 	container, img, cPort := primaryContainer(d.Spec.Template.Spec)
-	repo := imageRepository(img)
+	img, repo := safeDraftImageAndRepo(img)
 	replicas := int32(1)
 	if d.Spec.Replicas != nil && *d.Spec.Replicas > 0 {
 		replicas = *d.Spec.Replicas
@@ -1241,7 +1318,16 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 		}
 	}
 	greenName := dnsLabelWithSuffix(d.Name, "-green")
+	for i := 2; greenName == d.Name || existingDeploys[greenName]; i++ {
+		greenName = dnsLabelWithSuffix(d.Name, fmt.Sprintf("-green-%d", i))
+	}
+	if existingDeploys != nil {
+		existingDeploys[greenName] = true
+	}
 	takenSvc := map[string]bool{}
+	for name := range existingSvcs {
+		takenSvc[name] = true
+	}
 	for _, s := range eligible {
 		takenSvc[s.Name] = true
 	}
@@ -1251,6 +1337,9 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 	previewSvc := dnsLabelWithSuffix(svcName, "-preview")
 	for i := 2; takenSvc[previewSvc]; i++ {
 		previewSvc = dnsLabelWithSuffix(svcName, fmt.Sprintf("-preview-%d", i))
+	}
+	if existingSvcs != nil {
+		existingSvcs[previewSvc] = true
 	}
 
 	appSpec := map[string]any{
@@ -1385,7 +1474,7 @@ func buildDeploymentDrafts(ns, cpNS, appName string, d appsv1.Deployment, svcs [
 
 func buildStatefulSetDrafts(ns, cpNS, appName string, s appsv1.StatefulSet) []DiscoverDraft {
 	container, img, _ := primaryContainer(s.Spec.Template.Spec)
-	repo := imageRepository(img)
+	img, repo := safeDraftImageAndRepo(img)
 	replicas := int32(1)
 	if s.Spec.Replicas != nil && *s.Spec.Replicas > 0 {
 		replicas = *s.Spec.Replicas
@@ -1485,7 +1574,7 @@ func buildStatefulSetDrafts(ns, cpNS, appName string, s appsv1.StatefulSet) []Di
 
 func buildDaemonSetDrafts(ns, cpNS, appName string, ds appsv1.DaemonSet) []DiscoverDraft {
 	container, img, _ := primaryContainer(ds.Spec.Template.Spec)
-	repo := imageRepository(img)
+	img, repo := safeDraftImageAndRepo(img)
 	appDoc := map[string]any{
 		"apiVersion": "agentcd.io/v1alpha1",
 		"kind":       "DeliveryApplication",
@@ -1620,10 +1709,31 @@ func writeDiscoverDrafts(dir string, drafts []DiscoverDraft) error {
 	if err := os.MkdirAll(dir, 0750); err != nil {
 		return v.Err(500, "IO_ERROR", "create output directory %s: %v", dir, err)
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return v.Err(500, "IO_ERROR", "open output directory %s: %v", dir, err)
+	}
+	defer root.Close()
 	for _, d := range drafts {
-		path := filepath.Join(dir, d.Filename)
-		if err := os.WriteFile(path, []byte(d.YAML), 0640); err != nil {
-			return v.Err(500, "IO_ERROR", "write draft %s: %v", path, err)
+		if d.Filename == "" || d.Filename == "." || d.Filename == ".." ||
+			strings.ContainsAny(d.Filename, `/\`) || filepath.Base(d.Filename) != d.Filename {
+			return v.Err(400, "IO_ERROR", "unsafe draft filename %q", d.Filename)
+		}
+		if info, lerr := root.Lstat(d.Filename); lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return v.Err(400, "IO_ERROR", "refusing to overwrite non-regular file %q", d.Filename)
+			}
+		} else if !errors.Is(lerr, os.ErrNotExist) {
+			return v.Err(500, "IO_ERROR", "stat draft %s: %v", d.Filename, lerr)
+		}
+		f, oerr := root.OpenFile(d.Filename, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0640)
+		if oerr != nil {
+			return v.Err(500, "IO_ERROR", "write draft %s: %v", filepath.Join(dir, d.Filename), oerr)
+		}
+		_, werr := f.WriteString(d.YAML)
+		cerr := f.Close()
+		if werr != nil || cerr != nil {
+			return v.Err(500, "IO_ERROR", "write draft %s: %v", filepath.Join(dir, d.Filename), cmp.Or(werr, cerr))
 		}
 	}
 	return nil
@@ -1664,12 +1774,12 @@ func readinessBadge(level string) string {
 
 func renderDiscoverText(r DiscoverReport, includeDrafts bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "AgentCD Read-Only Migration Discovery — Namespace: %s\n", r.Namespace)
+	fmt.Fprintf(&b, "AgentCD Read-Only Migration Discovery — Namespace: %s\n", sanitizeTerminal(r.Namespace, 64))
 	fmt.Fprintf(&b, "Summary: total=%d  green=%d  yellow=%d  red=%d\n", r.Summary.Total, r.Summary.Green, r.Summary.Yellow, r.Summary.Red)
 	if len(r.Warnings) > 0 {
 		b.WriteString("\nScanner Warnings:\n")
 		for _, w := range r.Warnings {
-			fmt.Fprintf(&b, "  ! [%s] %s\n", w.Code, w.Message)
+			fmt.Fprintf(&b, "  ! [%s] %s\n", sanitizeTerminal(w.Code, 64), sanitizeTerminal(w.Message, 512))
 		}
 	}
 	b.WriteString("\nResources:\n")
@@ -1694,14 +1804,14 @@ func renderDiscoverText(r DiscoverReport, includeDrafts bool) string {
 		if len(res.GitOpsManagers) == 0 && res.ArgoManaged {
 			extra += " [ArgoCD]"
 		}
-		fmt.Fprintf(&b, "  %s %-12s %-28s -> %s\n", readinessBadge(res.Readiness), res.Kind, res.Name, extra)
+		fmt.Fprintf(&b, "  %s %-12s %-28s -> %s\n", readinessBadge(res.Readiness), sanitizeTerminal(res.Kind, 32), sanitizeTerminal(res.Name, 128), sanitizeTerminal(extra, 128))
 		if len(res.MatchedServices) > 0 || len(res.HPAs) > 0 || len(res.PVCs) > 0 {
 			var meta []string
 			if len(res.MatchedServices) > 0 {
-				meta = append(meta, "services="+strings.Join(res.MatchedServices, ","))
+				meta = append(meta, "services="+sanitizeTerminal(strings.Join(res.MatchedServices, ","), 256))
 			}
 			if len(res.HPAs) > 0 {
-				meta = append(meta, "hpa="+strings.Join(res.HPAs, ","))
+				meta = append(meta, "hpa="+sanitizeTerminal(strings.Join(res.HPAs, ","), 256))
 			}
 			if len(res.PVCs) > 0 {
 				meta = append(meta, "pvcs="+strconv.Itoa(len(res.PVCs)))
@@ -1715,7 +1825,7 @@ func renderDiscoverText(r DiscoverReport, includeDrafts bool) string {
 			} else if f.Severity == "blocker" {
 				mark = "X"
 			}
-			fmt.Fprintf(&b, "           %s [%s] %s\n", mark, f.Code, f.Message)
+			fmt.Fprintf(&b, "           %s [%s] %s\n", mark, sanitizeTerminal(f.Code, 64), sanitizeTerminal(f.Message, 512))
 		}
 	}
 	if includeDrafts && len(r.Drafts) > 0 {
@@ -1724,7 +1834,7 @@ func renderDiscoverText(r DiscoverReport, includeDrafts bool) string {
 			if i > 0 {
 				b.WriteString("---\n")
 			}
-			b.WriteString(d.YAML)
+			b.WriteString(sanitizeTerminalMultiline(d.YAML))
 		}
 	}
 	return b.String()

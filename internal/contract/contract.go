@@ -276,7 +276,6 @@ func blank(s string) bool                     { return strings.TrimSpace(s) == "
 func Core(name string) bool                   { return opOf(opIndex, name).role == "core" }
 func ValidUntil(s string) bool                { return strings.Contains(untils, " "+s+" ") }
 func NestedTarget(op Operation) bool          { return strings.Contains(nestedKinds, " "+op.Kind+" ") }
-func CommandFields(kind string) []string      { return slices.Clone(opOf(kindInfo, kind).names) }
 func ToolRole(name string) string             { return opOf(opIndex, name).role }
 func (op Operation) SupportsPreview() bool {
 	return OneOf(op.Kind, "adopt", "repair", "rebaseline", "reconcileTemplate", "bundleAdopt", "bundleRepair", "environment")
@@ -765,7 +764,8 @@ func infer(t reflect.Type) schema {
 	res := schema{"type": "object", "properties": p, "additionalProperties": false}
 	PutIf(res, len(req) > 0, "required", any(req))
 	if t == reflect.TypeFor[v.TemplateChange]() {
-		p["previousDigest"], p["proposedDigest"] = parseType("hex"), parseType("hex")
+		dig := schema{"type": "string", "pattern": "^(sha256:)?[0-9a-f]{64}$"}
+		p["previousDigest"], p["proposedDigest"] = dig, dig
 	}
 	if t == reflect.TypeFor[v.EventSummary]() {
 		// A completed operation can have no caller verdict. Decision inputs cannot supply this value.

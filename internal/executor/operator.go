@@ -537,7 +537,8 @@ func buildCRSSAPayload(a v.Action, live *obj, marker string, after v.Patch, allo
 // keys across every declared map path, and preserve the entire live value when
 // replacing an atomic map, even on the first write to a map owned by another manager.
 func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.Patch) v.Patch {
-	scalarPaths := map[string]bool{strings.TrimPrefix(fields.PrimaryPath(), "."): true}
+	primary := fields.PrimaryPath()
+	scalarPaths := map[string]string{strings.TrimPrefix(primary, "."): primary}
 	mapPaths := map[string]string{}
 	if fields.ConfigPath != "" {
 		mapPaths[strings.TrimPrefix(fields.ConfigPath, ".")] = fields.ConfigPath
@@ -547,7 +548,7 @@ func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.
 		if f.Type == "map" {
 			mapPaths[trimmed] = f.Path
 		} else {
-			scalarPaths[trimmed] = true
+			scalarPaths[trimmed] = f.Path
 		}
 	}
 	hasPrefix := func(prefix string) bool {
@@ -566,11 +567,19 @@ func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.
 	}
 
 	settings := make(map[string]M, len(mapPaths))
+	scalars := map[string]any{}
 	wholeMap := make(map[string]bool, len(mapPaths))
 	granular := make(map[string]bool, len(mapPaths))
 	var visit func(string, M, bool)
 	visit = func(path string, owned M, ours bool) {
-		if scalarPaths[path] {
+		if orig, isScalar := scalarPaths[path]; isScalar {
+			if ours {
+				if _, explicit := after[orig]; !explicit {
+					if val := readCRPath(o, orig); val != nil {
+						scalars[orig] = val
+					}
+				}
+			}
 			return
 		}
 		if orig, isMap := mapPaths[path]; isMap {
@@ -613,6 +622,12 @@ func crApplyFields(o *obj, manager string, fields *v.ManagedFieldsSpec, after v.
 		}
 	}
 	var patch v.Patch
+	for orig, val := range scalars {
+		if patch == nil {
+			patch = maps.Clone(after)
+		}
+		patch[orig] = val
+	}
 	for _, orig := range mapPaths {
 		cur := settings[orig]
 		if wholeMap[orig] && !granular[orig] {

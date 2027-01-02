@@ -259,9 +259,10 @@ type reviewContextDoc struct {
 			ArtifactDigest string `json:"artifactDigest"`
 		} `json:"stable"`
 	} `json:"release"`
-	Hooks          []reviewHook   `json:"hooks"`
-	Reviews        []reviewGate   `json:"reviews"`
-	Actions        []reviewAction `json:"actions"`
+	Bundle         *v.BundleRecord `json:"bundle,omitempty"`
+	Hooks          []reviewHook    `json:"hooks"`
+	Reviews        []reviewGate    `json:"reviews"`
+	Actions        []reviewAction  `json:"actions"`
 	AppliedChanges []struct {
 		OperationID string `json:"operationId"`
 		StepID      string `json:"stepId"`
@@ -527,7 +528,13 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 
 	if snap.Inspect == nil {
 		if op, ok := contract.Lookup("bundle_inspect"); ok {
-			if raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, View: "all"}); err == nil {
+			raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App, View: "all"})
+			if err != nil {
+				var fault *v.Error
+				if !errors.As(err, &fault) || (fault.Status != 404 && fault.Status != 501) {
+					return snap, err
+				}
+			} else {
 				var doc reviewBundleInspectDoc
 				if uerr := json.Unmarshal(raw, &doc); uerr != nil {
 					return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode bundle_inspect response: %v", uerr)
@@ -538,11 +545,18 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 	}
 
 	if op, ok := contract.Lookup("approval_get"); ok {
-		if raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App}); err == nil {
-			var doc reviewApprovalDoc
-			if json.Unmarshal(raw, &doc) == nil {
-				snap.Approval = &doc
+		raw, err := c.Call(ctx, op, contract.Args{Namespace: target.Namespace, App: target.App})
+		if err != nil {
+			var fault *v.Error
+			if !errors.As(err, &fault) || fault.Status != 404 {
+				return snap, err
 			}
+		} else {
+			var doc reviewApprovalDoc
+			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+				return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode approval_get response: %v", uerr)
+			}
+			snap.Approval = &doc
 		}
 	}
 
@@ -612,8 +626,13 @@ func fetchReviewSnapshot(ctx context.Context, c reviewCaller, target v.Target, r
 					if !bundleFallbackRun {
 						return snap, v.Err(502, "INVALID_RESPONSE", "cannot decode run_context response: %v", uerr)
 					}
-				} else if !bundleFallbackRun || !doc.Finished {
-					snap.Context = &doc
+				} else {
+					if (doc.Target.Namespace != "" || doc.Target.App != "") && doc.Target != target {
+						return snap, v.Err(400, "TARGET_MISMATCH", "run %s belongs to %s, not %s", doc.RunID, doc.Target.String(), target.String())
+					}
+					if !bundleFallbackRun || !doc.Finished {
+						snap.Context = &doc
+					}
 				}
 			}
 		}
@@ -669,10 +688,38 @@ func (s reviewSnapshot) waitingDecisionAction() *reviewAction {
 			return &s.Context.Actions[i]
 		}
 	}
+	for i := range s.Context.Actions {
+		act := &s.Context.Actions[i]
+		if (act.Tool == "release_rollback" || act.Tool == "run_review") && act.Arguments["stepId"] != nil {
+			return act
+		}
+	}
 	return nil
 }
 
-func (s reviewSnapshot) highRiskReasons(action string) []string {
+func (s reviewSnapshot) waitingGate() (stepID string, iteration int) {
+	if act := s.waitingDecisionAction(); act != nil {
+		if st, ok := act.Arguments["stepId"].(string); ok {
+			stepID = st
+		}
+		if n, ok := contract.ExactInt(act.Arguments["iteration"]); ok {
+			iteration = n
+		}
+		if stepID != "" && iteration > 0 {
+			return stepID, iteration
+		}
+	}
+	if s.Context != nil {
+		for _, g := range s.Context.Reviews {
+			if g.StepID != "" && g.Iteration > 0 && contract.OneOf(g.Status, "Pending", "Approved", "Advisory") {
+				return cmp.Or(stepID, g.StepID), cmp.Or(iteration, g.Iteration)
+			}
+		}
+	}
+	return stepID, iteration
+}
+
+func (s reviewSnapshot) highRiskReasons(action, explicitStepID string) []string {
 	var reasons []string
 	dc := s.dataCompatibility()
 	if dc == "forwardOnly" {
@@ -685,14 +732,26 @@ func (s reviewSnapshot) highRiskReasons(action string) []string {
 	if action == "rollback" {
 		reasons = append(reasons, "rollback modifies live traffic/revision state")
 	}
-	if act := s.waitingDecisionAction(); act != nil {
-		stepID, _ := act.Arguments["stepId"].(string)
-		if stepID == "review100" || stepID == "reviewPartition-0" || strings.HasSuffix(stepID, "-0") {
-			reasons = append(reasons, "final cutover / partition-0 gate ("+sanitizeTerminal(stepID, 48)+")")
-		}
+	stepID := explicitStepID
+	if stepID == "" {
+		stepID, _ = s.waitingGate()
+	}
+	if stepID == "review100" || stepID == "reviewPartition-0" || strings.HasSuffix(stepID, "-0") {
+		reasons = append(reasons, "final cutover / partition-0 gate ("+sanitizeTerminal(stepID, 48)+")")
 	}
 	if s.Context != nil && s.Context.ConfiguredTrafficPercent != nil && *s.Context.ConfiguredTrafficPercent == 100 {
 		reasons = append(reasons, "100% traffic cutover gate")
+	}
+	if s.Context != nil && s.Context.Bundle != nil {
+		b := s.Context.Bundle
+		if b.Prune {
+			reasons = append(reasons, "ManifestBundle prune=true will delete removed managed objects")
+		}
+		hasDeferred := slices.ContainsFunc(b.Candidate.Resources, func(r v.BundleManifestDigest) bool { return r.DeferredDryRun }) ||
+			(b.Summary != nil && slices.ContainsFunc(b.Summary.Diffs, func(d v.BundleResourceDiff) bool { return d.DeferredDryRun }))
+		if hasDeferred {
+			reasons = append(reasons, "ManifestBundle includes deferred dry-run objects whose Namespace or CRD did not exist at preview")
+		}
 	}
 	if s.Context != nil {
 		for _, h := range s.Context.Hooks {
@@ -881,6 +940,50 @@ func renderDualPanelReview(snap reviewSnapshot) string {
 				fmt.Fprintf(&b, "Current Stable:    version=%s  image=%s\n",
 					sanitizeTerminal(c.Release.Stable.Version, 64),
 					sanitizeTerminal(c.Release.Stable.Image, 200))
+			}
+		}
+		if c.Bundle != nil {
+			fmt.Fprintf(&b, "Bundle Candidate:  version=%s  digest=%s\n",
+				sanitizeTerminal(c.Bundle.Candidate.Version, 64),
+				sanitizeTerminal(c.Bundle.Candidate.Digest, 200))
+			if c.Bundle.Stable != nil && c.Bundle.Stable.Version != "" {
+				fmt.Fprintf(&b, "Bundle Stable:     version=%s  digest=%s\n",
+					sanitizeTerminal(c.Bundle.Stable.Version, 64),
+					sanitizeTerminal(c.Bundle.Stable.Digest, 200))
+			}
+			if c.Bundle.Prune {
+				b.WriteString("Bundle Prune:      ENABLED (prune=true — removed objects will be deleted)\n")
+			}
+			if c.Bundle.Summary != nil && len(c.Bundle.Summary.Diffs) > 0 {
+				b.WriteString("Bundle Diffs:\n")
+				for _, d := range c.Bundle.Summary.Diffs {
+					flags := ""
+					if d.DeferredDryRun {
+						flags += " [DEFERRED DRY-RUN]"
+					}
+					if d.Op == v.BundleOpPrune {
+						flags += " [PRUNE]"
+					}
+					fmt.Fprintf(&b, "  - [%s] %s %s/%s%s\n",
+						sanitizeTerminal(d.Op, 16),
+						sanitizeTerminal(d.GVK.String(), 64),
+						cmp.Or(sanitizeTerminal(d.Namespace, 48), "_cluster"),
+						sanitizeTerminal(d.Name, 64),
+						flags)
+				}
+			} else if len(c.Bundle.Candidate.Resources) > 0 {
+				b.WriteString("Bundle Candidate Resources:\n")
+				for _, r := range c.Bundle.Candidate.Resources {
+					flags := ""
+					if r.DeferredDryRun {
+						flags = " [DEFERRED DRY-RUN]"
+					}
+					fmt.Fprintf(&b, "  - %s %s/%s%s\n",
+						sanitizeTerminal(r.GVK.String(), 64),
+						cmp.Or(sanitizeTerminal(r.Namespace, 48), "_cluster"),
+						sanitizeTerminal(r.Name, 64),
+						flags)
+				}
 			}
 		}
 		if c.ConfiguredTrafficPercent != nil {
@@ -1087,8 +1190,9 @@ func runReviewDecide(ctx context.Context, argv []string, caller reviewCaller, st
 		res, err := c.Call(ctx, op, args)
 		if err != nil && args.CancelActive {
 			var fault *v.Error
-			if errors.As(err, &fault) && fault.Status == 403 {
+			if errors.As(err, &fault) && fault.Status == 403 && fault.Code == "FORBIDDEN" {
 				args.CancelActive = false
+				args.RequestID = ""
 				res, err = c.Call(ctx, op, args)
 			}
 		}
@@ -1100,16 +1204,12 @@ func runReviewDecide(ctx context.Context, argv []string, caller reviewCaller, st
 	}
 
 	// Resolve waiting gate stepId & iteration when omitted.
-	if act := snap.waitingDecisionAction(); act != nil {
+	if defStep, defIter := snap.waitingGate(); defStep != "" || defIter > 0 {
 		if stepID == "" {
-			if s, ok := act.Arguments["stepId"].(string); ok {
-				stepID = s
-			}
+			stepID = defStep
 		}
 		if iteration == 0 {
-			if n, ok := contract.ExactInt(act.Arguments["iteration"]); ok {
-				iteration = n
-			}
+			iteration = defIter
 		}
 	}
 	if doContinue && (stepID == "" || iteration < 1) {
@@ -1120,7 +1220,7 @@ func runReviewDecide(ctx context.Context, argv []string, caller reviewCaller, st
 	}
 
 	// Require explicit human confirmation for forwardOnly or high-risk steps!
-	riskReasons := snap.highRiskReasons(actionName)
+	riskReasons := snap.highRiskReasons(actionName, stepID)
 	if len(riskReasons) > 0 {
 		if errOut != nil {
 			_, _ = io.WriteString(errOut, renderDualPanelReview(snap))

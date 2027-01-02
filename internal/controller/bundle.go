@@ -103,6 +103,8 @@ func (e *Engine) decodeBundleEnt(row store.Record, t v.Target) (ent *bundleEnt, 
 }
 
 func (e *Engine) fetchBundleObjects(ctx context.Context, b v.ManifestBundle, digest string) ([]*unstructured.Unstructured, error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	ref := digest
 	if !strings.Contains(ref, "@") {
 		ref = b.Source.Repository + "@" + digest
@@ -110,9 +112,9 @@ func (e *Engine) fetchBundleObjects(ctx context.Context, b v.ManifestBundle, dig
 	var fetched *registry.Bundle
 	var err error
 	if e.BundleFetcher != nil {
-		fetched, err = e.BundleFetcher(ctx, b.Target, ref)
+		fetched, err = e.BundleFetcher(fetchCtx, b.Target, ref)
 	} else {
-		fetched, err = e.Registry.FetchBundle(ctx, b.Target, ref)
+		fetched, err = e.Registry.FetchBundle(fetchCtx, b.Target, ref)
 	}
 	if err != nil {
 		return nil, err

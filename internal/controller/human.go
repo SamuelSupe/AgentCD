@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,47 +63,60 @@ func isAIDraftedRelease(r *v.Run) bool {
 	return r != nil && r.Release != nil && isAIDraftedProposal(r.Release.Approval)
 }
 
-func isAIDraftedRun(r *v.Run) bool {
-	if r == nil {
-		return false
-	}
-	if r.Release != nil && isAIDraftedProposal(r.Release.Approval) {
-		return true
-	}
-	if r.Bundle != nil && isAIDraftedProposal(r.Bundle.Approval) {
-		return true
-	}
-	return isAIDraftedProposal(r.Approval)
-}
-
 // targetApprovalPolicy looks up the configured ApprovalPolicy for a target,
 // checking DeliveryApplication first and ManifestBundle second.
-func (e *Engine) targetApprovalPolicy(ctx context.Context, t v.Target) (v.ApprovalPolicy, bool) {
-	if app, _, err := e.appSpec(ctx, t); err == nil {
-		return app.Approval, true
+// Non-NotFound errors (transient store failures or invalid declarations) are
+// returned so callers fail closed rather than bypassing requireHuman.
+func (e *Engine) targetApprovalPolicy(ctx context.Context, t v.Target) (v.ApprovalPolicy, bool, error) {
+	name := applicationName(t)
+	appRow, appRowErr := e.DB.Get(ctx, store.Applications, name)
+	if appRowErr != nil && !errors.Is(appRowErr, store.NotFound) {
+		return v.ApprovalPolicy{}, false, appRowErr
 	}
-	if b, _, err := e.bundleSpec(ctx, t); err == nil {
-		return b.Approval, true
+	bndRow, bndRowErr := e.DB.Get(ctx, store.Bundles, name)
+	if bndRowErr != nil && !errors.Is(bndRowErr, store.NotFound) {
+		return v.ApprovalPolicy{}, false, bndRowErr
 	}
-	return v.ApprovalPolicy{}, false
+	if appRowErr == nil && bndRowErr == nil {
+		return v.ApprovalPolicy{}, false, v.Err(409, v.CodeOwnershipConflict, "%s is declared as both a DeliveryApplication and a ManifestBundle", t)
+	}
+	if appRowErr == nil {
+		ent, err := e.decodeAppEnt(appRow, t)
+		if err != nil {
+			return v.ApprovalPolicy{}, false, err
+		}
+		return ent.spec.Approval, true, nil
+	}
+	if bndRowErr == nil {
+		ent, err := e.decodeBundleEnt(bndRow, t)
+		if err != nil {
+			return v.ApprovalPolicy{}, false, err
+		}
+		return ent.spec.Approval, true, nil
+	}
+	return v.ApprovalPolicy{}, false, nil
 }
 
-func (e *Engine) runApprovalPolicy(ctx context.Context, r *v.Run) v.ApprovalPolicy {
+func (e *Engine) runApprovalPolicy(ctx context.Context, r *v.Run) (v.ApprovalPolicy, error) {
 	if r != nil {
 		if r.Release != nil {
-			return r.Release.ApprovalPolicy
+			return r.Release.ApprovalPolicy, nil
 		}
 		if r.Bundle != nil {
-			return r.Bundle.ApprovalPolicy
+			return r.Bundle.ApprovalPolicy, nil
 		}
 		if r.Approval != nil {
-			return r.Approval.Policy
+			return r.Approval.Policy, nil
 		}
-		if p, ok := e.targetApprovalPolicy(ctx, r.Target); ok {
-			return p
+		p, ok, err := e.targetApprovalPolicy(ctx, r.Target)
+		if err != nil {
+			return v.ApprovalPolicy{}, err
+		}
+		if ok {
+			return p, nil
 		}
 	}
-	return v.ApprovalPolicy{}
+	return v.ApprovalPolicy{}, nil
 }
 
 func isReadOnlyDiagnosticJob(grant policy.Grant, action *v.Action) bool {
@@ -114,6 +128,9 @@ func isReadOnlyDiagnosticJob(grant policy.Grant, action *v.Action) bool {
 // diagnostic jobs, proposal drafting (propose), withdrawal of own drafts, non-binding gate
 // assessments (run_review mode=assess), and read/catalog/inbox operations.
 func (e *Engine) enforceHumanCommand(ctx context.Context, reqRow v.Request, actionGrant policy.Grant, existingRun *v.Run) {
+	if e.isHuman(ctx, reqRow.Subject) {
+		return
+	}
 	kind, inp, who := reqRow.Command.Kind, reqRow.Command.Input, reqRow.Subject
 	switch kind {
 	case "propose", "register", "bundleRegister", "inboxAck", "subscribe", "unsubscribe", "delivery", "notifyControl":
@@ -122,24 +139,24 @@ func (e *Engine) enforceHumanCommand(ctx context.Context, reqRow v.Request, acti
 		if inp.Mode == "withdraw" {
 			return
 		}
-		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
+		if p, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required to approve or reject this proposal")
 		}
 	case "vote":
 		if inp.Mode == "assess" {
 			return
 		}
-		p := e.runApprovalPolicy(ctx, existingRun)
+		p := ct.Must(e.runApprovalPolicy(ctx, existingRun))
 		if !p.RequireHuman {
-			if tp, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok {
+			if tp, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok {
 				p = tp
 			}
 		}
 		e.requireHuman(ctx, who, p.RequireHuman, "human identity required to approve or reject this gate")
 	case "decide", "control", "coordinate":
-		p := e.runApprovalPolicy(ctx, existingRun)
+		p := ct.Must(e.runApprovalPolicy(ctx, existingRun))
 		if !p.RequireHuman {
-			if tp, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok {
+			if tp, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok {
 				p = tp
 			}
 		}
@@ -150,11 +167,11 @@ func (e *Engine) enforceHumanCommand(ctx context.Context, reqRow v.Request, acti
 		if inp.Prune {
 			e.requireHuman(ctx, who, true, "human identity required for "+kind+" with prune=true")
 		}
-		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
+		if p, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for "+kind+" on this target")
 		}
 	case "release", "adopt", "repair", "rebaseline", reconcileTemplate, "manage", "bundleAdopt", "bundleRepair":
-		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
+		if p, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for "+kind+" on this target")
 		}
 	case "operation":
@@ -162,16 +179,19 @@ func (e *Engine) enforceHumanCommand(ctx context.Context, reqRow v.Request, acti
 			return
 		}
 		if inp.Action != nil && inp.Action.Type == "rollback" && inp.Action.SourceRunID != "" {
-			if src, err := e.readRun(ctx, inp.Action.SourceRunID); err == nil {
-				if e.runApprovalPolicy(ctx, src).RequireHuman {
-					e.requireHuman(ctx, who, true, "human identity required to roll back a human-gated run")
+			src, rerr := e.readRun(ctx, inp.Action.SourceRunID)
+			if rerr != nil {
+				if !errors.Is(rerr, store.NotFound) {
+					ct.Check(rerr)
 				}
+			} else if src.Target == reqRow.Target && ct.Must(e.runApprovalPolicy(ctx, src)).RequireHuman {
+				e.requireHuman(ctx, who, true, "human identity required to roll back a human-gated run")
 			}
 		}
-		if existingRun != nil && e.runApprovalPolicy(ctx, existingRun).RequireHuman {
+		if existingRun != nil && ct.Must(e.runApprovalPolicy(ctx, existingRun)).RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for mutating operations on a human-gated run")
 		}
-		if p, ok := e.targetApprovalPolicy(ctx, reqRow.Target); ok && p.RequireHuman {
+		if p, ok := ct.Must2(e.targetApprovalPolicy(ctx, reqRow.Target)); ok && p.RequireHuman {
 			e.requireHuman(ctx, who, true, "human identity required for mutating operations on this target")
 		}
 	}

@@ -122,6 +122,9 @@ func (k *Kubernetes) daemonPods(ctx context.Context, t v.Target, ds *obj) []obj 
 	for i := range list.Items {
 		pod := &list.Items[i]
 		if owner(pod, "DaemonSet") == dsUID {
+			if phase := textAt(pod, "status", "phase"); phase == "Failed" || phase == "Succeeded" {
+				continue
+			}
 			out = append(out, *pod)
 		}
 	}
@@ -604,6 +607,9 @@ func (k *Kubernetes) inspectDaemonAdoption(ctx context.Context, app v.Applicatio
 	if ref.ConfigMap != "" {
 		c.Ensure(unprefixedConfig(ct) == ref.ConfigMap, adoptErr(r, "DaemonSet container ConfigMap does not match declared version"))
 	}
+	if app.Secret != "" {
+		c.Ensure(unprefixedSecret(ct) == app.Secret, adoptErr(r, "DaemonSet container Secret reference does not match application spec"))
+	}
 
 	pods := k.daemonPods(ctx, t, ds)
 	issue := k.stablePodIssue(ds, pods, app, ref)
@@ -641,6 +647,9 @@ func (k *workloadView) checkDaemonStable(ctx context.Context, app v.Application,
 		k.owned(ctx, t, cmRes, cfg)
 		c.Ensure(matchesConfig(cfg, ref.ConfigDigest), drift(cmRes, "stable ConfigMap changed"))
 	}
+	if app.Secret != "" {
+		c.Ensure(unprefixedSecret(ct) == app.Secret, drift(r, "DaemonSet Secret reference drifted"))
+	}
 	c.Ensure(daemonStableReady(o), drift(r, "stable DaemonSet is not ready"))
 	issue := k.stablePodIssue(o, k.daemonPods(ctx, t, o), app, ref)
 	c.Ensure(issue == "", drift(r, issue))
@@ -658,12 +667,16 @@ func (k *Kubernetes) observeDaemonStable(ctx context.Context, app v.Application,
 	x.ObservedReplicas = &desired
 	x.ready = daemonStrategyType(o) == "OnDelete" && daemonStableReady(o)
 	if ct := container(o, app.Container, false); ct != nil {
-		img, cfg := at[string](ct, "image"), unprefixedConfig(ct)
+		img, cfg, sec := at[string](ct, "image"), unprefixedConfig(ct), unprefixedSecret(ct)
 		x.ObservedImage, x.ObservedConfig = c.Pick(len(img) > 384, displayField("image", img), img), cfg
-		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap), ref.Version, "")
+		x.ObservedVersion = c.Pick(img == ref.Image && (ref.ConfigMap == "" || cfg == ref.ConfigMap) && (app.Secret == "" || sec == app.Secret), ref.Version, "")
 		x.diff(img != ref.Image, r, o, "image", ref.Image, img, false, false)
 		if ref.ConfigMap != "" {
 			x.diff(cfg != ref.ConfigMap, r, o, "configMap", ref.ConfigMap, cfg, false, false)
+		}
+		if app.Secret != "" && sec != app.Secret {
+			x.diff(true, r, o, "extraConfiguration", app.Secret, sec, false, false)
+			x.ObservedVersion, x.ready = "", false
 		}
 	} else {
 		x.diff(true, r, o, "container", app.Container, "missing", false, false)

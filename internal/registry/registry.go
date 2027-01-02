@@ -34,6 +34,7 @@ import (
 const (
 	maxConcurrentReads, maxManifestBatch, pollTimeout, mergeReserve = 4, 256, 45 * time.Second, 5 * time.Second
 	maxRedirects, maxTokenResponseBytes, maxHostPatterns            = 3, 64 << 10, 32
+	maxTokenCacheEntries, maxRealmLength, maxResponseHeaderBytes    = 64, 2048, 32 << 10
 	ociManifest, ociIndex, dockerManifest, dockerList               = "application/vnd.oci.image.manifest.v1+json", "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.v2+json", "application/vnd.docker.distribution.manifest.list.v2+json"
 	accept                                                          = ociManifest + ", " + ociIndex + ", " + dockerManifest + ", " + dockerList
 )
@@ -267,7 +268,7 @@ func newClient(s Source) (out *client, err error) {
 	}
 	contract.Ensuref(workflow.Target(s.Target) == nil && workflow.Repository(s.Repository) && s.Interval >= 5 && s.Interval <= 86400 && (s.Username == "") == (s.Password == "") && (s.Username == "" || s.BearerToken == "") && !strings.ContainsAny(s.BearerToken, "\r\n") && !strings.Contains(s.Username, ":") && (!s.PlainHTTP || s.BearerToken == "" && s.Username == "" && s.CAFile == "" && !s.UseSystemRoots) && (!s.UseSystemRoots || s.CAFile != "") && validHosts(s.AuthHosts) && validHosts(s.RedirectHosts), "invalid registry source configuration")
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig, tr.MaxIdleConnsPerHost = &tls.Config{MinVersion: tls.VersionTLS12}, maxConcurrentReads
+	tr.TLSClientConfig, tr.MaxIdleConnsPerHost, tr.MaxResponseHeaderBytes = &tls.Config{MinVersion: tls.VersionTLS12}, maxConcurrentReads, maxResponseHeaderBytes
 	if s.CAFile != "" {
 		ca, rerr := os.ReadFile(s.CAFile)
 		var roots *x509.CertPool
@@ -339,13 +340,17 @@ func (p *Poller) Status(t v.Target) (Status, bool) {
 	return s, ok
 }
 func (p *Poller) Run(ctx context.Context, catalog Catalog, signals *telemetry.Signals) {
+	defer func() {
+		for _, c := range p.clients {
+			c.http.CloseIdleConnections()
+			c.egressTransport.CloseIdleConnections()
+		}
+	}()
 	slots := make(chan struct{}, maxConcurrentReads)
 	var wg sync.WaitGroup
 	for _, c := range p.clients {
 		if !c.source.VerifyOnly {
 			wg.Go(func() {
-				defer c.http.CloseIdleConnections()
-				defer c.egressTransport.CloseIdleConnections()
 				timer := time.NewTimer(0)
 				defer timer.Stop()
 				for ; ; timer.Reset(time.Duration(c.source.Interval) * time.Second) {
@@ -436,7 +441,6 @@ func parseBearerChallenge(headers []string) (realm, service, scope string, ok bo
 					break
 				}
 				key := hdr[kStart:i]
-				ws := i
 				for i < n && isHTTPWhitespace(hdr[i]) {
 					i++
 				}
@@ -445,7 +449,6 @@ func parseBearerChallenge(headers []string) (realm, service, scope string, ok bo
 					i = kStart
 					break
 				}
-				_ = ws
 				// RFC 7235 token68 (e.g., Negotiate base64==) for non-Bearer challenges:
 				// trailing '=' padding followed by OWS, ',' or EOF is not an auth-param.
 				if !isBearer {
@@ -563,11 +566,11 @@ func (c *client) dynamicHTTPClient() *http.Client {
 	return c.http
 }
 func (c *client) validateChallenge(realm, service, scope string) (*url.URL, error) {
-	if len(service) > 256 || len(scope) > 512 || strings.ContainsAny(service+scope, "\r\n\x00") {
+	if len(realm) == 0 || len(realm) > maxRealmLength || len(service) > 256 || len(scope) > 512 || strings.ContainsAny(realm+service+scope, "\r\n\x00") {
 		return nil, errors.New("invalid bearer challenge parameters")
 	}
 	u, err := url.Parse(realm)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
 		return nil, errors.New("invalid bearer realm URL")
 	}
 	if !c.source.PlainHTTP && u.Scheme != "https" || c.source.PlainHTTP && u.Scheme != "http" && u.Scheme != "https" {
@@ -586,7 +589,7 @@ func (c *client) validateChallenge(realm, service, scope string) (*url.URL, erro
 			return nil, errors.New("unsupported bearer token scope")
 		}
 	}
-	q := u.Query()
+	q := url.Values{}
 	if service != "" {
 		q.Set("service", service)
 	}
@@ -635,6 +638,10 @@ func (c *client) exchangeToken(ctx context.Context, realm, service, scope, rejec
 	}
 	call := c.inflight[cacheKey]
 	if call == nil {
+		if len(c.inflight) >= maxConcurrentReads {
+			c.tokenMu.Unlock()
+			return "", errors.New("too many concurrent token exchanges")
+		}
 		call = &tokenCall{done: make(chan struct{})}
 		c.inflight[cacheKey] = call
 		timeout := c.http.Timeout
@@ -648,10 +655,26 @@ func (c *client) exchangeToken(ctx context.Context, realm, service, scope, rejec
 			c.tokenMu.Lock()
 			delete(c.inflight, cacheKey)
 			if ferr == nil {
-				exp := c.nowUTC().Add(ttl)
+				nowStore := c.nowUTC()
+				exp := nowStore.Add(ttl)
+				defKey := c.defaultScopeKey()
+				if len(c.tokens) >= maxTokenCacheEntries {
+					for k, ct := range c.tokens {
+						if !nowStore.Before(ct.expires) {
+							delete(c.tokens, k)
+						}
+					}
+					if len(c.tokens) >= maxTokenCacheEntries {
+						for k := range c.tokens {
+							if k != defKey {
+								delete(c.tokens, k)
+							}
+						}
+					}
+				}
 				c.tokens[cacheKey] = cachedToken{token: tok, expires: exp}
-				if scope != "" || !c.hasValidTokenLocked(c.defaultScopeKey(), c.nowUTC()) {
-					c.tokens[c.defaultScopeKey()] = cachedToken{token: tok, expires: exp}
+				if scope != "" || !c.hasValidTokenLocked(defKey, nowStore) {
+					c.tokens[defKey] = cachedToken{token: tok, expires: exp}
 				}
 			} else if rejected != "" {
 				if cur, ok := c.tokens[cacheKey]; ok && cur.token == rejected {

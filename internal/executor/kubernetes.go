@@ -2483,9 +2483,21 @@ func ownerRef(o *obj, kind string) metav1.OwnerReference {
 	return metav1.OwnerReference{}
 }
 func (k *Kubernetes) podOwners(ctx context.Context, t v.Target, allowed map[string]bool, name string) map[string]*obj {
-	opts := metav1.ListOptions{FieldSelector: c.Pick(name != "", fields.OneTermEqualSelector("metadata.name", name).String(), "")}
-	sets, out := c.Must(k.client(t, "ReplicaSet").List(ctx, opts)), map[string]*obj{}
-	c.EachPtr(sets.Items, func(s *obj) { c.PutIf(out, s.GetUID() != "" && allowed[owner(s, "Deployment")], uid(s), s) })
+	opts := metav1.ListOptions{
+		FieldSelector: c.Pick(name != "", fields.OneTermEqualSelector("metadata.name", name).String(), ""),
+		Limit:         128,
+	}
+	out := map[string]*obj{}
+	for {
+		sets := c.Must(k.client(t, "ReplicaSet").List(ctx, opts))
+		for i := range sets.Items {
+			s := sets.Items[i]
+			c.PutIf(out, s.GetUID() != "" && allowed[owner(&s, "Deployment")], uid(&s), &s)
+		}
+		if opts.Continue = sets.GetContinue(); opts.Continue == "" {
+			break
+		}
+	}
 	return out
 }
 func (view *workloadView) Live() any { return view.live }
@@ -2580,11 +2592,18 @@ func (k *Kubernetes) Observe(ctx context.Context, t v.Target, bindings []BoundRe
 		if hasDeployment[ns] {
 			sets = k.podOwners(ctx, scope, allowed, "")
 		}
-		for i, list := 0, c.Must(k.client(scope, "Pod").List(ctx, metav1.ListOptions{})); i < len(list.Items) && len(pods) < 100; i++ {
-			if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil || allowed[owner(o, "StatefulSet")] || allowed[owner(o, "DaemonSet")] {
-				facts := M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")}
-				c.PutIf(facts, bundle, "namespace", any(ns))
-				pods = append(pods, facts)
+		opts := metav1.ListOptions{Limit: 128}
+		for len(pods) < 100 {
+			list := c.Must(k.client(scope, "Pod").List(ctx, opts))
+			for i := 0; i < len(list.Items) && len(pods) < 100; i++ {
+				if o := &list.Items[i]; sets[owner(o, "ReplicaSet")] != nil || allowed[owner(o, "StatefulSet")] || allowed[owner(o, "DaemonSet")] {
+					facts := M{"name": o.GetName(), "phase": field(o, "status", "phase"), "ready": podReady(o), "ip": field(o, "status", "podIP")}
+					c.PutIf(facts, bundle, "namespace", any(ns))
+					pods = append(pods, facts)
+				}
+			}
+			if opts.Continue = list.GetContinue(); opts.Continue == "" {
+				break
 			}
 		}
 	}
@@ -3214,6 +3233,17 @@ func unprefixedConfig(ct M) (name string) {
 	}
 	return name
 }
+func unprefixedSecret(ct M) (name string) {
+	for _, raw := range at[[]any](ct, "envFrom") {
+		if e := c.As[M](raw); (e["prefix"] == nil || e["prefix"] == "") && e["secretRef"] != nil {
+			if name != "" {
+				return "[multiple]"
+			}
+			name = at[string](at[M](e, "secretRef"), "name")
+		}
+	}
+	return name
+}
 func (x *stableCheck) runningPods(dep *obj, ready map[string]string, pods []obj) {
 	type rev struct {
 		image, config string
@@ -3566,15 +3596,68 @@ func (x *projection) step(ctx context.Context, s v.Step, im *v.Impact) {
 		c.Ensure(o != nil && !del(o), drift(r, "CustomResource missing or deleting"))
 		c.Ensure(o.GetLabels()[appLabel] == "" || o.GetLabels()[appLabel] == p.Target.App, v.Err(409, v.CodeOwnershipConflict, "%s is labelled for a different app", r))
 		allowedPaths := allowedCRWritePaths(a.ManagedFields)
-		after := v.Patch{a.ManagedFields.ImagePath: a.Image}
-		before := v.Patch{a.ManagedFields.ImagePath: readCRPath(o, a.ManagedFields.ImagePath)}
+		primary := a.ManagedFields.PrimaryPath()
+		after := v.Patch{primary: a.Image}
+		before := v.Patch{primary: readCRPath(o, primary)}
+		mapPathSet := map[string]bool{}
 		if a.ManagedFields.ConfigPath != "" && len(a.Data) > 0 {
+			mapPathSet[a.ManagedFields.ConfigPath] = true
 			after[a.ManagedFields.ConfigPath] = canonical(a.Data)
-			before[a.ManagedFields.ConfigPath] = readCRPath(o, a.ManagedFields.ConfigPath)
+			liveCfg := c.As[M](readCRPath(o, a.ManagedFields.ConfigPath))
+			beforeCfg := make(M, len(a.Data))
+			for key := range a.Data {
+				if liveCfg != nil {
+					beforeCfg[key] = liveCfg[key]
+				} else {
+					beforeCfg[key] = nil
+				}
+			}
+			before[a.ManagedFields.ConfigPath] = beforeCfg
+		}
+		if len(a.Fields) > 0 {
+			ruleTypes := make(map[string]string, len(a.ManagedFields.Fields))
+			for _, rf := range a.ManagedFields.Fields {
+				ruleTypes[rf.Path] = cmp.Or(rf.Type, "scalar")
+			}
+			for path, rawVal := range a.Fields {
+				typ, ok := ruleTypes[path]
+				c.Ensure(ok, v.Err(403, v.CodeUnsupportedResource, "field path %q is not in whitelisted managedFields.fields", path))
+				val := canonical(rawVal)
+				if typ == "map" {
+					mval, isMap := val.(M)
+					c.Ensure(isMap && len(mval) > 0, v.Err(422, "INVALID_ACTION", "CustomResource map field %q requires a non-empty object", path))
+					mapPathSet[path] = true
+					after[path] = mval
+					liveMap := c.As[M](readCRPath(o, path))
+					beforeMap := make(M, len(mval))
+					for key := range mval {
+						if liveMap != nil {
+							beforeMap[key] = liveMap[key]
+						} else {
+							beforeMap[key] = nil
+						}
+					}
+					before[path] = beforeMap
+				} else {
+					after[path] = val
+					before[path] = readCRPath(o, path)
+				}
+			}
 		}
 		im.Effect, im.Recovery, im.Before, im.After, im.UID = "ssa", "restoreFields", before, after, uid(o)
 		next := o.DeepCopy()
 		for path, val := range after {
+			if mapPathSet[path] {
+				if mval := c.As[M](val); mval != nil {
+					merged := maps.Clone(c.As[M](readCRPath(next, path)))
+					if merged == nil {
+						merged = make(M, len(mval))
+					}
+					maps.Copy(merged, mval)
+					setNestedWritePath(next.Object, allowedPaths[path], merged)
+					continue
+				}
+			}
 			setNestedWritePath(next.Object, allowedPaths[path], val)
 		}
 		setMarker(next, "<preview>")

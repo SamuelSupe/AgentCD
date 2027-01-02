@@ -6,7 +6,7 @@
   <a href="https://samuelsupe.github.io/AgentCD/zh/#demo"><strong>体验交互演示</strong></a> ·
   <a href="docs/zh/quickstart.md">快速上手</a> ·
   <a href="https://samuelsupe.github.io/AgentCD/zh/docs/">中文文档</a> ·
-  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.2">下载 v1.2.2</a> ·
+  <a href="https://github.com/SamuelSupe/AgentCD/releases/tag/v1.2.3">下载 v1.2.3</a> ·
   <a href="README.md">English</a>
 </p>
 
@@ -21,7 +21,7 @@
 在 Linux 中准备 Git、Go 1.27.5 或更高版本、Docker、Kind、kubectl、GNU Make、Bash、OpenSSL、curl、jq 和 Python 3.9 或更高版本。macOS 上可在 OrbStack 的 Linux 虚拟机内运行。有现成集群时，可直接按[安装指南](docs/zh/operations.md)选择 AMD64 或 ARM64 发行包。
 
 ```bash
-git clone --branch v1.2.2 --depth 1 https://github.com/SamuelSupe/AgentCD.git
+git clone --branch v1.2.3 --depth 1 https://github.com/SamuelSupe/AgentCD.git
 cd AgentCD
 make demo-agent
 ```
@@ -93,7 +93,7 @@ agentctl openapi
 | `make site-check` | 构建双语文档站，检查接口查询、链接和演示 |
 | `make package-all` | 生成 Linux 发行包、源码、技能、静态站、接口契约和校验文件 |
 
-**1.2.2** 在 1.2.1 基础上完成控制面生态泛化与第三轮正确性加固——抽离共享 SSRF/DNS 重绑定防护包（`internal/egress`），在 `feishu` 与增强版通用 `webhook` 之外内置 `slack`、`dingtalk` 与 `wecom` 通知通道，将 `TemplatePolicy` 泛化为通用 `readonlySecretMounts`（支持 `secret-items-digest`），扩展 Operator CR 多路径 `managedFields`（`versionPath` + `fields[]`），为 `agentctl discover` 新增 Flux 与 Helm 归属探测，沉淀厂商中立的 Feature Flags `FlagProvider` 契约骨架，并进一步加固 `ManifestBundle` 同包 Namespace/CRD `DeferredDryRun` 与准入漂移校验、StatefulSet `PVCIdentityDigest`、Operator CR 条件选择器、`idleSlot`/DaemonSet 可用性护栏以及通知与请求恢复路径（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
+**1.2.3** 在 1.2.2 基础上完成两轮全代码库正确性、稳定性与安全性深度审查与修复（共 63 项修复、清理多处历史死代码并新增 17 组回归测试集，覆盖控制器、执行器、策略、工作流、通知、镜像仓库、SSRF 出站、Feature Flags、HTTP 传输、契约与 CLI）——重点修复 StatefulSet 变更 ConfigMap 时的分区推进误判、`ManifestBundle` `DeferredDryRun` 真实集群默认字段兼容与 Webhook 注入/`FieldsV1` 校验、待处理清单包恢复防 CrashLoop 与指数退避、`worker()` 永久 4xx 落盘防死循环与载荷裁剪、`PatrolBundle` 并发巡检、`Compact()` 无全局写锁孤立 Revision 回收、人工紧急控制放行与委托态/`evidence` `requireHuman` 闭环、Kubernetes 列表分页、HA 备节点负缓存单飞、Registry Bearer 挑战注入与缓存上限，以及 `agentctl discover`/`review` 安全护栏（默认 15 个 / 共 51 个 MCP 工具、50 个 HTTP 操作、12 类 CRD）。
 
 启用有状态工作负载、`ManifestBundle`、`spec.autoscaling`、`spec.idleSlot` 或 `spec.templateReconciliation` 前，请先[升级 12 类 CRD、RBAC、两个控制器副本和 CLI](docs/zh/operations.md#主备切换和维护)。详见[验收记录](docs/zh/verification.md)。
 
