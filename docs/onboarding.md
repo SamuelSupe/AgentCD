@@ -309,7 +309,7 @@ spec:
 ```
 
 - For an **HTTP startup probe**, declare `startupProbe` with a public, canonical HTTP GET path and a declared numeric container port on the main container. The optional `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds` and `failureThreshold` default to 0, 1, 10 and 3. Custom headers, hosts and query strings are unsupported. For an **exec startup probe**, replace that declaration with `execStartupProbe`. For **bounded non-topological edits** (such as `minReadySeconds`, `resources`, probes, non-sensitive literal `env`, or bounded disk-backed `emptyDir` scratch volumes), use `reviewedDigest` instead of `startupProbe` or `execStartupProbe`.
-- For **telemetry**, use one non-optional (`optional` omitted or `false`) Secret volume with `defaultMode` defaulting to `0644` (or a declared [restrictive read-only `defaultMode` and/or reviewed `itemsDigest`](#review-telemetry-secret-mode-and-items)), and one main-container mount with `readOnly: true` at the exact non-root path. The Secret must be in the workload namespace and have `immutable: true`. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to that Secret. Telemetry Secret mounts never enter `reviewedDigest` and can be combined with `reviewedDigest`.
+- For **read-only immutable Secret mounts**, prefer `spec.templateReconciliation.readonlySecretMounts` (1–4 non-overlapping mounts for TLS certificates, configs or telemetry agents; legacy single-mount `telemetry` remains supported as an alias and cannot be set alongside `readonlySecretMounts`). Each mount uses one non-optional (`optional` omitted or `false`) Secret volume with `defaultMode` defaulting to `0644` (or a declared [restrictive read-only `defaultMode` and/or reviewed `itemsDigest`](#review-telemetry-secret-mode-and-items)), and one main-container mount with `readOnly: true` at an exact non-root path. Every referenced Secret must be in the workload namespace, have `immutable: true`, and be explicitly granted under `resources.Secret` in the `reconcileTemplate` rule. Avoid overlapping paths, `subPath`, projections, extra consumers and environment references to those Secrets. Read-only Secret mounts never enter `reviewedDigest` and can be combined with `reviewedDigest`.
 - **At least one field must be new.** Previously confirmed settings carry forward and cannot be replaced or removed here. Keep images, configuration, replicas, selectors, routes and unrelated fields unchanged. AgentCD removes the additions and restores any previous artifact pins on an in-memory copy of the Deployment. The result must match the original fingerprint.
 - Use the **current catalog version** for a template-only change. To also confirm a new literal artifact pin, follow the [artifact checks](#verify-the-live-artifact) and grant `rebaseline` too. For a [shared pin](#share-a-pin-with-an-init-container), preserve the loader binding and verify both values on every backend.
 
@@ -340,7 +340,7 @@ After confirmation, a mismatch on even one serving Pod causes drift. Inspection 
 
 ### Review telemetry Secret mode and items
 
-When a telemetry Secret volume uses a restrictive file mode or projects selected keys with `items`, declare `defaultMode` and/or `itemsDigest` under `spec.templateReconciliation.telemetry`:
+When any entry under `spec.templateReconciliation.readonlySecretMounts` (or legacy `spec.templateReconciliation.telemetry`) uses a restrictive file mode or projects selected keys with `items`, declare `defaultMode` and/or `itemsDigest` on that mount:
 
 - **`defaultMode`** (optional integer): allows only owner-readable, non-executable modes without group or other write bits—octal `0400` (256), `0404` (260), `0440` (288), `0444` (292), `0600` (384), `0604` (388), `0640` (416) or `0644` (420). Omitting `defaultMode` keeps the legacy Kubernetes `0644` requirement; declaring any mode other than `0644` requires the exact `defaultMode` field to be explicitly set on the Deployment and every serving Pod.
 - **`itemsDigest`** (optional `sha256:` digest): binds a reviewed `secret.items` array without placing Secret key names, item paths or file contents into `DeliveryApplication`, proposals, previews, audit records or logs. When `itemsDigest` is omitted, `secret.items` must be absent.
@@ -351,17 +351,17 @@ Review the complete `items` array from a trusted manifest (either as a JSON arra
 [{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]
 ```
 
-Run `agentctl telemetry-items-digest -f reviewed-items.json` (or `-f -` for stdin). Input is limited to 2 MiB and rejects duplicate JSON keys, floating-point numbers, unknown fields, `optional: true`, absolute or `..` traversal paths, duplicate or overlapping item paths, and non-restrictive per-item `mode` values. The digest hashes the normalized array in declared order with compact, sorted-key JSON. Merge the result into `DeliveryApplication`:
+Run `agentctl secret-items-digest -f reviewed-items.json` (or `-f -` for stdin; legacy alias `agentctl telemetry-items-digest` remains supported). Input is limited to 2 MiB and rejects duplicate JSON keys, floating-point numbers, unknown fields, `optional: true`, absolute or `..` traversal paths, duplicate or overlapping item paths, and non-restrictive per-item `mode` values. The digest hashes the normalized array in declared order with compact, sorted-key JSON. Merge the result into `DeliveryApplication` (1–4 mounts under `readonlySecretMounts`):
 
 ```yaml
 spec:
   templateReconciliation:
-    telemetry:
-      volumeName: telemetry
-      secretName: shipping-telemetry
-      mountPath: /etc/telemetry
-      defaultMode: 288
-      itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
+    readonlySecretMounts:
+      - volumeName: telemetry
+        secretName: shipping-telemetry
+        mountPath: /etc/telemetry
+        defaultMode: 288
+        itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
 ```
 
 During verification, AgentCD checks that the Deployment and every serving Pod match both `defaultMode` and `itemsDigest`, and verifies that every projected key exists in the fetched immutable Secret's `data` map without recording any key name or value.
@@ -379,7 +379,7 @@ AgentCD splits the Deployment `spec` fail-closed into two cryptographic digests:
   1. `spec.minReadySeconds` (`0..600`, defaulted to `0`) and optional `spec.template.spec.terminationGracePeriodSeconds` (`1..3600`, preserving omitted vs explicit).
   2. Main container `resources` (`requests` and `limits` only, valid non-negative Kubernetes quantities).
   3. Main container `startupProbe`, `readinessProbe`, and `livenessProbe` (`exec`, `httpGet`, `tcpSocket`, or `grpc`; `startupProbe` requires `successThreshold: 1`, and an `exec` `startupProbe` records `hasExecStartupProbe: true` so every subsequent managed release continues to require `independent` or `dual` approval).
-  4. Main container non-sensitive literal `env` entries (`valueFrom == nil` and `name != versionEnv`), canonicalized by variable name. Duplicate names and credential/secret patterns are rejected, and literal values are never written to errors, previews, proposals or logs.
+  4. Main container non-sensitive literal `env` entries (`valueFrom == nil` and `name != versionEnv`), canonicalized by variable name. Duplicate names, credential/secret patterns, execution-hijacking variables (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH`, `AGENTCD_*`) and `$(...)` variable expansion stay in `coreDigest` or are rejected, and literal values are never written to errors, previews, proposals or logs.
   5. Bounded disk-backed `emptyDir` scratch volumes with empty `medium` and explicit `sizeLimit` (`> 0` and `<= 1Gi`), mounted only on the main container at a canonical non-root `mountPath` with no `subPath`/`subPathExpr` and no overlap with any other mount (including telemetry mounts). Unbounded `emptyDir` volumes are rejected.
 
 Compute the digest offline from a trusted Deployment (or `DeploymentSpec`) JSON file up to 2 MiB:

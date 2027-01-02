@@ -29,7 +29,7 @@ AgentCD 通过双轨模型将工作负载渐进式发布与静态基础设施清
 在部署控制器时通过 `AGENTCD_HUMAN_PREFIXES`（`-human-prefixes`）与 `AGENTCD_HUMAN_GROUPS`（`-human-groups`）声明可信人类 OIDC/SSO 主体匹配规则（详见[安装与运维](operations.md)），并通过 `agentctl identity get` 查看 `isHuman` 与 `principalClass`。
 
 - 任何以 `system:serviceaccount:` 开头的主体（含大小写与空白变体）、`system:anonymous`，以及归属于 `system:serviceaccounts` / `system:serviceaccounts:*` 组的调用方**永久判定为非人类**，不受服务端参数或上下文覆盖。
-- 当 `approval.requireHuman: true` 时，非人类主体调用 `approval_review`、`run_review(approve|reject)` 或受控写操作一律返回 `403 HUMAN_APPROVAL_REQUIRED`。
+- 当 `approval.requireHuman: true` 时，非人类主体调用 `approval_review`、`run_review(approve|reject)` 或受控写操作一律返回 `403 HUMAN_APPROVAL_REQUIRED`。独立与委托态（`runId != ""`）的变更类 `operation_submit` 同样受目标/任务的审批策略约束（在 `independent`/`dual` 模式下拒绝未审批变更，在 `evidence`/时间窗策略下校验 UTC 窗口与证据，只读 `observe` 与 `readOnly: true` 诊断 Job 不受阻塞）；已认证人类发起紧急 `pause`/`cancel`/`rollback` 时不受目标声明异常阻断。
 - `StatefulSet`、Operator `CustomResource` 与 `DaemonSet` 声明**强制要求** `approval.mode` 为 `independent` 或 `dual`、`approval.requireHuman: true` 并配置 UTC 维护窗口（`startUTC`、`endUTC`）；声明 `autonomous` 或 `evidence` 将在校验阶段直接拒绝。
 
 ### 三层权限与单步审批
@@ -185,7 +185,7 @@ spec:
 
 ### 白名单 SSA 与就绪校验
 
-- **严格 `.spec.*` 白名单**：`crPatch` 仅对声明的 `imagePath`、`configPath` 受管键与操作标记注解发起 Server-Side Apply（`application/apply-patch+yaml`、`force=true`，独立字段管理者 `agentcd.io/operator:<ns>.<app>`），保留 Operator 默认填充的同级键；遇到仅 `/status` 并发刷新引发的 `409 Conflict` 时，在确认 UID、代次、操作标记与完整 `spec` 未变的前提下自动有界重试。
+- **严格 `.spec.*` 白名单与多路径字段**：`crPatch` 仅对声明的主路径（`imagePath` 或与之互斥的 `versionPath`，例如 Strimzi `Kafka` 的 `.spec.kafka.version`）、可选 `configPath`、至多 16 条受限 `fields[]`（`path` 与 `type: scalar|map`）及操作标记注解发起 Server-Side Apply（`application/apply-patch+yaml`、`force=true`，独立字段管理者 `agentcd.io/operator:<ns>.<app>`），保留 Operator 默认填充的同级键；遇到仅 `/status` 并发刷新引发的 `409 Conflict` 时仅在确认 UID、代次、标记与 `spec` 未变的前提下有界重试，回退原本缺失的字段时可干净移除。`artifactPolicy` 仅适用于 `imagePath`（在 `versionPath` 模式下校验拒绝，因 OCI 摘要核验需要镜像引用）。
 - **禁建禁删**：`crPatch` 仅更新已存在的命名空间级 CR，创建或删除 CR 一律返回 `403 PROTECTED_RESOURCE`。
 - **标量与代际新鲜度校验**：`crReady` 校验顶层 `status.observedGeneration`（存在时）、条件级 `observedGeneration`、标量 `readiness.imagePath` 及全部 `readiness.conditions`，拒绝 `nil` 或非标量节点。
 - 条件可使用 `.status.health.status` 这样的嵌套字段，也可按类型选取 `.status.conditions[type=Ready].status` 或 `.status.conditions[type=example.org/Ready].status`。选中路径上每层已报告的 `observedGeneration` 都必须是整数，且不能落后于当前资源代次。选择器仅适用于只读条件。
@@ -281,6 +281,7 @@ spec:
 ### 就绪检查、手动清理与硬性禁区
 
 - **内置就绪检查（`waitReady: true`）**：原生核验 `Deployment`、`StatefulSet`、`DaemonSet`、`Pod`、`PVC`、`Namespace`、`LoadBalancer Service`、`Job`（遇到 `Failed=True` 立即失败）、`CRD`（同时要求 `Established=True`、`NamesAccepted=True` 且 `Terminating!=True`）、`Gateway`（`Programmed=True`）、`HTTPRoute`/`GRPCRoute`（全部 `parentRefs` 的 `Accepted=True` 与 `ResolvedRefs=True`）、以及 `ExternalSecret`/`SecretStore`/`ClusterSecretStore`（当前代际 `Ready=True`），并支持补充自定义标量 `.status` `healthChecks`。
+- **延迟 dry-run 与 Webhook 注入防护**：当同清单包创建新的 `Namespace` 或 `CustomResourceDefinition` 及依赖对象（`DeferredDryRun`）时，控制器在前提就绪后执行服务端 dry-run 并核验准入逻辑未篡改已声明值、未追加条目、未注入清单未声明的安全敏感字段（`initContainers`、`env`/`envFrom`、`hostNetwork`/`hostPID`/`hostIPC`、`securityContext` 提权、未审查注解或伪造 `kube-api-access-*` 投影卷），且通过解析 `FieldsV1` 拦截除纯 finalizer 外的外部字段管理者。
 - **安全硬禁区**：永久禁止 `v1/Secret` 与 `"*"` GVK 通配（`403 UNSUPPORTED_RESOURCE`）；永久禁止删除 `PVC`/`PV`/`Namespace`/`CRD`（`403 PROTECTED_RESOURCE`）；若对象已由 `DeliveryApplication` 或其他清单包绑定则阻断返回 `409 OWNERSHIP_CONFLICT`。
 - **最小权限与退出管理**：提交已审核清单包只需 `bundleApply`（无需 `bundlePlan`），显式回退只需 `bundleRollback`。回退清理与退出交还流程详见 [ManifestBundle 就绪检查与回退清理](applications.md#manifestbundle-就绪检查与回退清理) 与 [退出 ManifestBundle 管理](applications.md#退出-manifestbundle-管理)。
 
@@ -292,6 +293,6 @@ spec:
 agentctl discover --namespace shop --output text --out-dir ./agentcd-drafts
 ```
 
-`agentctl discover` 自动扫描 `Deployment`、`StatefulSet`、`DaemonSet`、`CronJob`、`Service`、`HPA`、`PVC`、`PDB` 与 `NetworkPolicy`，自动归一化 Docker Hub 短镜像名（`nginx:1.25` → `docker.io/library/nginx`），同时匹配 Deployment 与 DaemonSet 的关联 Service（含多端口与 `targetPort`），标注 Argo CD、Flux 与 Helm 归属追踪标记、可变镜像标签、`RollingUpdate` DaemonSet 或不支持的 Service 类型（输出绿/黄/红就绪评估），并生成可直接编辑的 `DeliveryApplication`、`ReleasePolicy` 与 `ManifestBundle` YAML 草案。
+`agentctl discover` 自动扫描 `Deployment`、`StatefulSet`、`DaemonSet`、`CronJob`、`Service`、`HPA`、`PVC`、`PDB` 与 `NetworkPolicy`，自动归一化 Docker Hub 短镜像名（`nginx:1.25` → `docker.io/library/nginx`），拒绝含通配符或控制字符的非法镜像引用（`INVALID_IMAGE_REF`），同时匹配 Deployment 与 DaemonSet 的关联 Service（含多端口与 `targetPort`），标注 Argo CD、Flux 与 Helm 归属追踪标记、可变镜像标签、`RollingUpdate` DaemonSet 或不支持的 Service 类型（输出绿/黄/红就绪评估），对终端草稿剥离控制转义序列，并通过 `os.OpenRoot` 安全写入 `DeliveryApplication`、`ReleasePolicy` 与 `ManifestBundle` YAML 草案（拒绝符号链接与路径穿越）。
 
 关于非级联 Argo CD 交接、发布门禁换主、回退与安全交还，详见[真实 Argo CD 双向交接](verification.md#真实-argo-cd-双向交接)与 [Agent 接入契约](api.md)。

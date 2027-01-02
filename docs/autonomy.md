@@ -143,6 +143,8 @@ spec:
 | `independent` | Evidence and one other identity's approval | One independent affirmative vote |
 | `dual` | Evidence and two other identities' approvals | Two distinct independent votes |
 
+When `requireHuman: true` is set, standalone and delegated (`runId != ""`) mutating `operation_submit` calls also enforce the target or run approval policy, UTC change window (rechecked before dispatch) and `evidence` requirements; read-only `observe` and `readOnly: true` diagnostic Jobs remain unrestricted.
+
 ### Assign permissions
 
 Merge the following rules into `ReleasePolicy.spec.rules`. Give each reviewer a separate audience-bound token. Reviewers can read proposals, runs and events and vote without deployment rights.

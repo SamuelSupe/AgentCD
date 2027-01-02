@@ -137,11 +137,19 @@ agentctl event unsubscribe shop/catalog --subscription reviewer
 
 ## 通知策略与飞书投递
 
-管理员可在 `agentcd` 命名空间声明 `NotificationPolicy`，将受管或独立目标的事件并行扇出到每个目标至多 8 个独立目的地，支持加签飞书自定义机器人（`type: feishu`，内置 `release-card` 交互卡片或 `summary` 文本模板）以及 HTTPS Webhook（`type: webhook`，`envelope` 或 `summary` 模板，支持 `Authorization: Bearer` 与 `X-Agentcd-Signature-256` HMAC-SHA256 签名）。示例见 [production-feishu.yaml](../../examples/notifications/production-feishu.yaml)。
+管理员可在 `agentcd` 命名空间声明 `NotificationPolicy`，将受管或独立目标的事件并行扇出到每个目标至多 8 个独立目的地，内置以下通道类型：
 
-- **确定性三级路由**。策略必须列出显式 `targets.namespaces`（禁止 `*`），可按 `apps`/`excludeApps`、`matchLabels`（匹配 `DeliveryApplication.spec.labels`）、`kinds`（`managed`/`standalone`）与 `eventTypes` 过滤。优先级严格遵循 `exact`（精确应用）> `label`（标签）> `wildcard`（`apps: ["*"]`），按 `(type, secretRef)` 去重防止重复推送。若集群配置了策略但目标未命中，在 `release_plan` 与 `app_inspect(view=diagnosis)` 中提示 `NO_NOTIFICATION_COVERAGE`。
-- **加签飞书机器人与 HTTP 200 非零业务码检测**。飞书通道使用 `timestamp + "\n" + signingSecret` 计算 HMAC-SHA256 签名，内置非图灵完备卡片模板以视觉区分已核验的受管转正（绿色）与未经健康核验的独立操作（蓝色，绝不使用绿色）。针对飞书机器人返回 HTTP 200 但响应 JSON 含非零 `code` 或 `StatusCode` 的情况，控制器解析响应体并将非零业务码或非法 JSON 判定为可重试失败（`FEISHU_CODE_<n>` / `INVALID_BOT_RESPONSE`）。
-- **控制面 Secret 隔离与 SSRF 防护**。通知凭据仅保存在 `agentcd` 控制面命名空间——既可使用带标签 `agentcd.io/secret-role: notification-destination` 且 `type: agentcd.io/notification-destination` 的控制面 Secret（配合 `AGENTCD_NOTIFICATION_SECRETS=1`），也可通过 `-notification-secrets-dir` 以 `os.OpenRoot` 从只读卷挂载（无需授予 Secrets API 权限）。拨号前校验全部 DNS 解析 IP，拦截回环、链路本地、云元数据（`169.254.169.254` / `fd00:ec2::254`）、私网/CGNAT、Kubernetes API 与 Pod IP；飞书默认仅允许 `open.feishu.cn` 与 `open.larksuite.com`，私有网关须配合 `-notification-allowed-hosts` 与自签 `caPEM`。
+- **`type: feishu`**：加签飞书/Lark 自定义机器人（`release-card` 交互卡片或 `summary` 文本模板，默认允许域名 `open.feishu.cn`、`open.larksuite.com`）。
+- **`type: slack`**：Slack Incoming Webhook（Block Kit 结构化消息或纯文本，默认允许域名 `hooks.slack.com`、路径前缀 `/services/`）。
+- **`type: dingtalk`**：钉钉自定义机器人（默认允许域名 `oapi.dingtalk.com`、路径 `/robot/send`），采用 HMAC-SHA256 时间戳签名（强制要求 `signingSecret`，除非凭据 Secret 显式设置 `allowUnsigned: true`）。
+- **`type: wecom`**：企业微信群机器人（默认允许域名 `qyapi.weixin.qq.com`、路径 `/cgi-bin/webhook/send`），发送 Markdown/文本并校验响应体 `errcode`。
+- **`type: webhook`**：通用 HTTPS Webhook（`envelope` 或 `summary` 模板），支持 `Authorization: Bearer`（`token`）、HMAC-SHA256 签名（`signingSecret`，可自定义 `signatureHeader` / `timestampHeader`，默认 `X-Agentcd-Signature-256` 与 `X-Agentcd-Timestamp`）以及最多 8 个来自 Secret 的 `customHeaders`（禁止覆盖保留传输头）。
+
+示例见 [production-feishu.yaml](../../examples/notifications/production-feishu.yaml)。
+
+- **确定性三级路由**。策略必须列出显式 `targets.namespaces`（禁止 `*`），可按 `apps`/`excludeApps`、`matchLabels`（匹配 `DeliveryApplication.spec.labels` 或 `ManifestBundle.spec.labels`）、`kinds`（`managed`/`standalone`）与 `eventTypes` 过滤。优先级严格遵循 `exact`（精确应用）> `label`（标签）> `wildcard`（`apps: ["*"]`），按 `(type, secretRef)` 去重防止重复推送。若集群配置了策略但目标未命中，在 `release_plan` 与 `app_inspect(view=diagnosis)` 中提示 `NO_NOTIFICATION_COVERAGE`。
+- **加签 IM 机器人与 HTTP 200 非零业务码检测**。加签机器人使用 `timestamp + "\n" + signingSecret` 计算 HMAC-SHA256 签名，内置非图灵完备模板以视觉区分已核验的受管转正（绿色）与未经健康核验的独立操作（蓝色，绝不使用绿色）。针对飞书、钉钉与企业微信机器人返回 HTTP 200 但响应 JSON 含非零业务码（`code`/`StatusCode`/`errcode`）的情况，控制器解析响应体并将非零业务码或非法 JSON 判定为可重试失败（`FEISHU_CODE_<n>` / `DINGTALK_CODE_<n>` / `WECOM_CODE_<n>` / `INVALID_BOT_RESPONSE`）。
+- **控制面 Secret 隔离与共享 SSRF 防护**。通知凭据仅保存在 `agentcd` 控制面命名空间——既可使用带标签 `agentcd.io/secret-role: notification-destination` 且 `type: agentcd.io/notification-destination` 的控制面 Secret（配合 `AGENTCD_NOTIFICATION_SECRETS=1`），也可通过 `-notification-secrets-dir` 以 `os.OpenRoot` 从只读卷挂载（无需授予 Secrets API 权限）。拨号前经由共享包 `internal/egress` 校验全部 DNS 解析 IP，拦截回环、链路本地、云元数据（`169.254.169.254` / `fd00:ec2::254`）、私网/CGNAT、Kubernetes API 与 Pod IP；私有 IM 网关须配合 `-notification-allowed-hosts` 与自签 `caPEM`。
 - **独立目的地状态与诊断**。每个 `(target, policy, destination)` 拥有独立的 `NotificationDelivery` 资源及 `standard`/`incident` 双通道。使用 `notification_preview`、`notification_status` 和 `notification_control` 排障，见[NotificationPolicy 诊断与分目标恢复](autonomy.md#notificationpolicy-诊断与分目标恢复)。
 
 ## Webhook 投递
@@ -213,4 +221,4 @@ agentctl app inspect shop/catalog --view live
 
 ## 验收
 
-在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。结果见 [1.1.1 验收报告](https://github.com/SamuelSupe/AgentCD/blob/v1.1.1/docs/zh/verification.md)。
+在 Linux 环境按[快速开始](quickstart.md) 准备工具与本地 Distribution 仓库二进制，执行 `AGENTCD_REGISTRY_BIN=/path/to/registry make e2e-maintenance`。脚本只操作自己创建并校验过身份的一次性 Kind 集群。测试用历史时间和合成绑定加速回收验证。发布、巡检、切主、入库、投递、删除和恢复均使用实际服务。详见[验收记录](verification.md)。

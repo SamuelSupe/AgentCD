@@ -38,7 +38,7 @@ AgentCD 控制面（安全护栏与执行器）
 | 资源类别 | 迁移去向 | 说明 |
 | --- | --- | --- |
 | 无状态 `Deployment`、`ClusterIP` / 已有 `LoadBalancer` `Service`、专用 `HTTPRoute`、版本化不可变 `ConfigMap` | **迁入 AgentCD** | 接受蓝绿/灰度发布、外部业务门禁、超时保护与逆序回退 |
-| `Namespace`、`ServiceAccount`、`Role`/`RoleBinding`、`Secret`/`ExternalSecret`、`PDB`、`NetworkPolicy`、`Ingress`/`Gateway` 基座 | **留在静态基础设施管道**（Helm / Kustomize / Terraform / CI `kubectl apply`） | 低频基础设施变更，不需要放量门禁与业务指标评审 |
+| `Namespace`、`ServiceAccount`、`Role`/`RoleBinding`、`Secret`/`ExternalSecret`、`PDB`、`NetworkPolicy`、`Ingress`/`Gateway` 基座 | **留在静态基础设施管道，或非 Secret 清单交由 Track B `ManifestBundle`**（CI 渲染后推送不可变 OCI 制品） | 低频基础设施变更，不需要放量门禁与业务指标评审；明文 `v1/Secret` 仍由外部 Secret 管理体系处理 |
 | `StatefulSet`、`DaemonSet` 和自定义资源 | 按工作负载逐项验证 | 使用[分区、分波或 Operator 路径](applications.md#statefulset-起始序号与自定义资源)。在独立集群验证卷身份和回退。普通静态资源可经 CI 渲染为受限的 OCI ManifestBundle，先建立 API 与授权范围 |
 | Argo Rollouts（`Rollout` CRD） | **先转回原生 `Deployment` 再迁** | 双槽接管要求原生无状态 `Deployment`，不能直接接管第三方控制器拥有的子资源 |
 
@@ -54,7 +54,7 @@ AgentCD 控制面（安全护栏与执行器）
 | `PreSync` 数据库迁移 Job | `ReleasePolicy` 登记 `purpose: migration` 模板 + `operation_submit` | AI Agent + 外部核验 | 强制 `effect.verification=externalReceipt`，禁止仅凭退出码重跑；明确告知 K8s 回退不能撤销数据库变更 |
 | 人离线或忘记回滚导致故障扩大 | 持久化 `decisionDeadline` + `onDecisionTimeout: rollback` + `agent_inbox` 跨会话接管 | 控制面兜底 + 接替 Agent | Agent 断线后门禁继续计时，其他获授权 Agent 可认领续办，到期按策略自动回退 |
 | 单控制面 Hub-Spoke 管多集群 | 每集群独立控制面（唯一 `AGENTCD_CLUSTER_ID`） | 外部 AI Agent 编排 | 故障域按集群物理隔离；多集群发布顺序与状态汇总由外部 AI Agent 调度 |
-| 在 Argo UI 查看通知与状态 | `NotificationPolicy`（加签飞书卡片 / HTTPS Webhook）+ `agent_inbox` + `app_inspect` | 控制面推送 + AI Agent 查询 | 区分已核验转正（绿色）与独立操作（蓝色），每个目的地状态与死信独立隔离 |
+| 在 Argo UI 查看通知与状态 | `NotificationPolicy`（飞书 / Slack / 钉钉 / 企业微信 / HTTPS Webhook）+ `agent_inbox` + `app_inspect` | 控制面推送 + AI Agent 查询 | 区分已核验转正（绿色）与独立操作（蓝色），每个目的地状态与死信独立隔离 |
 
 ### 1.4 迁移禁令（绝对不要这样用 AgentCD）
 
@@ -363,7 +363,7 @@ agentctl release history shop/checkout
 ### Day-2 常见变更如何处置
 
 - **外部紧急热修后想保留现场版本**：逐个独立核实后端实际运行制品，由具备 `rebaseline` 权限的 Agent 执行 [`app_rebaseline`](onboarding.md#重新确认已接管应用的基线)（支持与初始化容器共享制品版本），不重启 Pod、不切流。
-- **外部新增 HTTP / exec 启动探针或只读遥测 Secret 挂载**：先用 `agentctl exec-probe-digest` 离线审核探针摘要（如适用），经独立/双人审批后执行 [`app_reconcile_template`](onboarding.md#确认已接管应用的模板变更)。
+- **外部新增非拓扑字段、探针或只读不可变 Secret 挂载**：用 `agentctl template-digest` 离线计算 `reviewedDigest`、用 `agentctl secret-items-digest` 计算 `readonlySecretMounts[].itemsDigest`（旧版 exec 探针仍可用 `agentctl exec-probe-digest`），经独立/双人审批后执行 [`app_reconcile_template`](onboarding.md#确认已接管应用的模板变更)。
 - **基础设施或非受管资源变更**（Secret、RBAC、PDB、Ingress 域名规则）：继续走原有静态基础设施管道，不经 AgentCD。
 - **多集群迁移**：逐集群部署 AgentCD 并分配独立 `AGENTCD_CLUSTER_ID`（先 Staging 集群，再 Production 集群），由外部 AI Agent 按集群顺序逐个推进，单个集群控制面故障不会扩散到其他集群。
 

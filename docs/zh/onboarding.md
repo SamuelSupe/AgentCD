@@ -311,7 +311,7 @@ spec:
 ```
 
 - 主容器的 **HTTP 启动探针**用 `startupProbe` 声明，指定公开、规范的 HTTP GET 路径和已声明的数字容器端口。`initialDelaySeconds`、`timeoutSeconds`、`periodSeconds` 和 `failureThreshold` 分别默认为 0、1、10 和 3。不支持自定义请求头、主机或查询参数。对于 **exec 启动探针**，改用 `execStartupProbe`。若需确认**受限非拓扑变更**（如 `minReadySeconds`、`resources`、探针、非敏感字面量 `env` 或有界磁盘 `emptyDir` 临时卷），改用 `reviewedDigest`（与 `startupProbe`、`execStartupProbe` 互斥）。
-- **遥测挂载**须使用工作负载所在命名空间中 `immutable: true` 的 Secret。卷须为非可选（省略 `optional` 或设为 `false`），默认权限 `0644` 且不设 `items`，也可显式声明[受限只读 `defaultMode` 与/或审核过的 `itemsDigest`](#审核遥测-secret-权限与条目投影)。只有主容器可以在指定的非根路径挂载一次，且 `readOnly: true`。不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用该 Secret。遥测 Secret 挂载绝不进入 `reviewedDigest`，且可与 `reviewedDigest` 组合声明。
+- **只读不可变 Secret 挂载**推荐使用通用的 `spec.templateReconciliation.readonlySecretMounts`（1 至 4 组互不重叠的挂载，适用于 TLS 证书、只读配置或遥测代理；旧版单挂载 `telemetry` 仍作为别名向下兼容，不能与 `readonlySecretMounts` 同时设置）。每组挂载须引用工作负载所在命名空间中 `immutable: true` 的 Secret，卷须为非可选（省略 `optional` 或设为 `false`），默认权限 `0644` 且不设 `items`，也可显式声明[受限只读 `defaultMode` 与/或审核过的 `itemsDigest`](#审核遥测-secret-权限与条目投影)，并在 `reconcileTemplate` 规则的 `resources.Secret` 中明确列出全部 Secret 名。仅主容器可在精确非根路径只读挂载，不得重叠挂载路径、设置 `subPath`，或通过投射卷、其他容器和环境变量重复引用这些 Secret。只读 Secret 挂载绝不进入 `reviewedDigest`，且可与 `reviewedDigest` 组合声明。
 - 探针和挂载中**至少有一项是新增的**。已确认的配置自动沿用，不能在这里替换或删除。保持镜像、配置、副本数、选择器、路由和其他字段不变。AgentCD 在内存中复制 Deployment，反向移除新增字段并还原制品版本变量。还原后的指纹必须与原记录一致。
 - 只改模板时，**制品版本**填版本目录中的当前版本。如要同时确认字面量版本变量的变化，须按[制品核验步骤](#核对现场和制品)检查并另授 `rebaseline` 权限。[与初始化容器共享制品版本](#与初始化容器共享制品版本)时须保持原绑定，逐个核实后端的两处版本值。
 
@@ -342,7 +342,7 @@ spec:
 
 ### 审核遥测 Secret 权限与条目投影
 
-当遥测 Secret 卷使用更严格的文件权限或通过 `items` 投影指定键时，可在 `spec.templateReconciliation.telemetry` 下声明 `defaultMode` 与/或 `itemsDigest`：
+当 `spec.templateReconciliation.readonlySecretMounts` 中的任一项（或旧版 `spec.templateReconciliation.telemetry`）使用更严格的文件权限或通过 `items` 投影指定键时，可在该挂载项下声明 `defaultMode` 与/或 `itemsDigest`：
 
 - **`defaultMode`**（可选整数）：仅允许属主可读、无执行位且无组/其他写位的受限只读权限——八进制 `0400`（256）、`0404`（260）、`0440`（288）、`0444`（292）、`0600`（384）、`0604`（388）、`0640`（416）或 `0644`（420）。省略时沿用原有 `0644` 要求；声明非 `0644` 权限时，Deployment 与每个提供服务的 Pod 均须显式设置完全一致的 `defaultMode`。
 - **`itemsDigest`**（可选 `sha256:` 摘要）：绑定经审核的 `secret.items` 数组，同时确保 Secret 键名、挂载相对路径与文件内容绝不进入 `DeliveryApplication`、提案、预览、审计记录或日志。省略 `itemsDigest` 时，现场卷不得包含 `items`。
@@ -353,17 +353,17 @@ spec:
 [{"key":"agent.yaml","path":"agent.yaml"},{"key":"tls.crt","path":"certs/tls.crt","mode":256}]
 ```
 
-运行 `agentctl telemetry-items-digest -f reviewed-items.json`（或 `-f -` 从标准输入读取）。输入上限 2 MiB，自动拒绝重复 JSON 键、浮点数、未知字段、`optional: true`、绝对路径或含 `..` 的路径穿越、重复或重叠的相对路径以及非受限单条目 `mode`。摘要按声明顺序对规范化数组生成紧凑、键有序的 JSON 并计算 SHA-256。将结果合并到 `DeliveryApplication`：
+运行 `agentctl secret-items-digest -f reviewed-items.json`（或 `-f -` 从标准输入读取；旧别名 `agentctl telemetry-items-digest` 继续兼容）。输入上限 2 MiB，自动拒绝重复 JSON 键、浮点数、未知字段、`optional: true`、绝对路径或含 `..` 的路径穿越、重复或重叠的相对路径以及非受限单条目 `mode`。摘要按声明顺序对规范化数组生成紧凑、键有序的 JSON 并计算 SHA-256。将结果合并到 `DeliveryApplication`（`readonlySecretMounts` 支持 1 至 4 组挂载）：
 
 ```yaml
 spec:
   templateReconciliation:
-    telemetry:
-      volumeName: telemetry
-      secretName: shipping-telemetry
-      mountPath: /etc/telemetry
-      defaultMode: 288
-      itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
+    readonlySecretMounts:
+      - volumeName: telemetry
+        secretName: shipping-telemetry
+        mountPath: /etc/telemetry
+        defaultMode: 288
+        itemsDigest: sha256:3f27d6dec7355691df69a983c480d8a0e00ad651c8f9672f73dc3013a9b7614e
 ```
 
 核验期间，AgentCD 要求 Deployment 与所有提供服务的 Pod 同时满足 `defaultMode` 与 `itemsDigest`，并检查每个被投影的键都存在于所读取的不可变 Secret 的 `data` 映射中，同时不记录任何键名或内容。
@@ -381,7 +381,7 @@ AgentCD 按默认拒绝原则将 Deployment `spec` 拆分为两份密码学摘�
   1. `spec.minReadySeconds`（`0..600`，默认 `0`）以及可选的 `spec.template.spec.terminationGracePeriodSeconds`（`1..3600`，区分省略与显式设置）。
   2. 主容器 `resources`（仅允许 `requests` 与 `limits`，且为合法的非负 Kubernetes 数量字符串）。
   3. 主容器 `startupProbe`、`readinessProbe` 与 `livenessProbe`（`exec`、`httpGet`、`tcpSocket` 或 `grpc`；`startupProbe` 要求 `successThreshold: 1`，若 `startupProbe` 使用 `exec`，将记录 `hasExecStartupProbe: true`，后续托管发布仍强制要求 `independent` 或 `dual` 审批）。
-  4. 主容器非敏感字面量 `env`（`valueFrom == nil` 且 `name != versionEnv`），按变量名规范化排序。重复变量名及凭据/密钥特征一律拒绝，字面量值绝不进入报错、预览、提案或日志。
+  4. 主容器非敏感字面量 `env`（`valueFrom == nil` 且 `name != versionEnv`），按变量名规范化排序。重复变量名、凭据/密钥特征、执行劫持类变量（`LD_PRELOAD`、`LD_LIBRARY_PATH`、`PATH`、`AGENTCD_*`）及含 `$(...)` 变量展开的条目留在 `coreDigest` 或直接拒绝，字面量值绝不进入报错、预览、提案或日志。
   5. 有界磁盘 `emptyDir` 临时卷（`medium` 为空且显式声明 `sizeLimit` 满足 `> 0` 且 `<= 1Gi`），仅允许主容器在规范的非根 `mountPath` 挂载，禁止 `subPath`/`subPathExpr`，且不得与主容器上的任何其他挂载（含遥测挂载）路径重叠。无界 `emptyDir` 一律拒绝。
 
 从可信 Deployment（或 `DeploymentSpec`）JSON 文件（上限 2 MiB）离线计算摘要：
